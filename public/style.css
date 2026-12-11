@@ -16,6 +16,8 @@ body {
   position: relative;
   z-index: 10;
   padding: 8px;
+  flex-wrap: wrap;
+  align-items: flex-start;
 }
 
 .tools {
@@ -34,12 +36,14 @@ body {
 }
 
 .pagenumbers {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  min-width: 60px;
+  min-height: 1.4em;
+  padding: 2px 6px;
+  outline: 1px solid rgba(128, 128, 128, 0.5);
   cursor: pointer;
   white-space: nowrap;
+  font-family: monospace;
+  font-size: 12px;
 }
 
 .pagenumbers.disabled {
@@ -47,28 +51,27 @@ body {
   cursor: default;
 }
 
-.book > .url {
-  align-self: stretch;
-  min-height: 1.4em;
-  padding: 2px 6px;
-  margin-top: 8px;
+.publish-form {
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.publish-form.open {
+  display: inline-flex;
+}
+
+.publish-slug {
+  width: 130px;
+  padding: 1px 6px;
+  border: none;
   outline: 1px solid rgba(128, 128, 128, 0.5);
+  background: none;
+  color: inherit;
   font-family: monospace;
   font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.book > .url:empty::before {
-  content: "url";
-  opacity: 0.5;
-  pointer-events: none;
-}
-
-.book > .publish {
-  align-self: flex-start;
-  margin-top: 8px;
-  cursor: pointer;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .book {
@@ -93,11 +96,28 @@ body {
 }
 
 .toplevelbuttons {
-  display: grid;
-  grid-auto-flow: column;
-  grid-template-rows: repeat(auto-fill, 24px);
-  height: 120px;
-  align-content: start;
+  display: flex;
+  align-items: center;
+  flex: 1 0 100%;
+}
+
+.toplevelbuttons button {
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.toplevelbuttons a {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: inherit;
+  text-decoration: none;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13.333px;
+  padding: 1px 6px;
 }
 
 .tools,
@@ -371,16 +391,43 @@ body.trash-open .trash {
 .share-preview .trashbutton,
 .share-preview .new,
 .share-preview .url,
-.share-preview .publish {
+.share-preview .publish,
+.share-preview .publish-form,
+body.preview-mode .bookbuttons,
+body.preview-mode .tools,
+body.preview-mode .classes,
+body.preview-mode .r2,
+body.preview-mode .r2-tooltip,
+body.preview-mode .storage,
+body.preview-mode .trash,
+body.preview-mode .trashbutton,
+body.preview-mode .authbtn,
+body.preview-mode .share,
+body.preview-mode .pdf,
+body.preview-mode .new,
+body.preview-mode .url,
+body.preview-mode .publish,
+body.preview-mode .publish-form {
   display: none;
 }
 
-.share-preview .toplevelbuttons {
+.share-preview .toplevelbuttons,
+body.preview-mode .toplevelbuttons {
   height: auto;
 }
 
 .share-preview .book {
   display: flex;
+}
+
+.share-preview .spread,
+body.preview-mode .spread {
+  margin: 50px 0;
+}
+
+body.preview-mode .book * {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .share-message {

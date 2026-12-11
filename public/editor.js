@@ -2,6 +2,8 @@
   const { EditorStorage, exportPagesToPdf, cloud } = window.BookApp;
   const shareParam = new URLSearchParams(window.location.search).get('share');
   const isSharePreview = Boolean(shareParam);
+  const host = window.location.hostname;
+  const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
 
   const MAX_HISTORY = 50;
   const INPUT_SELECTOR = '.input';
@@ -251,20 +253,55 @@
   const topLevelButtons = document.createElement('div');
   topLevelButtons.className = 'toplevelbuttons';
 
+  const indexLink = document.createElement('a');
+  indexLink.className = 'indexlink';
+  indexLink.href = isDevHost ? './?home' : './';
+  indexLink.textContent = 'index';
+
   const pdfBtn = document.createElement('button');
   pdfBtn.type = 'button';
   pdfBtn.className = 'pdf';
-  pdfBtn.textContent = 'pdf';
+  pdfBtn.textContent = 'save as pdf';
 
   const darkModeBtn = document.createElement('button');
   darkModeBtn.type = 'button';
   darkModeBtn.className = 'darkmode';
+
+  const previewBtn = document.createElement('button');
+  previewBtn.type = 'button';
+  previewBtn.className = 'preview';
+  previewBtn.textContent = 'preview';
+  previewBtn.setAttribute('aria-pressed', 'false');
 
   const shareBtn = document.createElement('button');
   shareBtn.type = 'button';
   shareBtn.className = 'share';
   shareBtn.textContent = 'share';
   shareBtn.style.display = 'none';
+
+  const publishBtn = document.createElement('button');
+  publishBtn.type = 'button';
+  publishBtn.className = 'publish';
+  publishBtn.textContent = 'publish';
+  publishBtn.style.display = 'none';
+
+  const publishForm = document.createElement('form');
+  publishForm.className = 'publish-form';
+
+  const publishSlugInput = document.createElement('input');
+  publishSlugInput.type = 'text';
+  publishSlugInput.className = 'publish-slug';
+  publishSlugInput.placeholder = 'slug';
+  publishSlugInput.spellcheck = false;
+  publishSlugInput.autocomplete = 'off';
+  publishSlugInput.setAttribute('aria-label', 'Publish URL slug');
+
+  const publishSubmitBtn = document.createElement('button');
+  publishSubmitBtn.type = 'submit';
+  publishSubmitBtn.className = 'publish-go';
+  publishSubmitBtn.textContent = 'ok';
+
+  publishForm.append(publishSlugInput, publishSubmitBtn);
 
   const authBtn = document.createElement('button');
   authBtn.type = 'button';
@@ -280,14 +317,11 @@
   const pageToSpreadBtn = document.createElement('button');
   pageToSpreadBtn.type = 'button';
   pageToSpreadBtn.className = 'pagetospread';
-  pageToSpreadBtn.textContent = 'spread';
+  pageToSpreadBtn.textContent = 'make spread';
 
-  const pageNumbersLabel = document.createElement('label');
-  pageNumbersLabel.className = 'pagenumbers disabled';
-  const pageNumbersCheckbox = document.createElement('input');
-  pageNumbersCheckbox.type = 'checkbox';
-  pageNumbersCheckbox.disabled = true;
-  pageNumbersLabel.append(pageNumbersCheckbox, 'page numbers');
+  const pageNumbersBtn = document.createElement('div');
+  pageNumbersBtn.className = 'pagenumbers disabled';
+  pageNumbersBtn.textContent = 'page numbers';
 
   const bookButtonsContainer = document.createElement('div');
   bookButtonsContainer.className = 'bookbuttons';
@@ -314,10 +348,20 @@
 
   if (isSharePreview) {
     document.body.classList.add('share-preview');
-    topLevelButtons.append(darkModeBtn);
+    topLevelButtons.append(indexLink, darkModeBtn);
   } else {
-    topLevelButtons.append(pdfBtn, darkModeBtn, trashBtn, shareBtn, authBtn);
-    toolsContainer.append(pageToSpreadBtn, pageNumbersLabel, classesContainer);
+    topLevelButtons.append(
+      indexLink,
+      darkModeBtn,
+      previewBtn,
+      authBtn,
+      shareBtn,
+      publishBtn,
+      publishForm,
+      trashBtn,
+      pdfBtn
+    );
+    toolsContainer.append(pageToSpreadBtn, pageNumbersBtn, classesContainer);
   }
   topLevel.append(topLevelButtons, bookButtonsContainer, r2Stats);
 
@@ -340,6 +384,7 @@
   if (!isSharePreview) document.body.appendChild(r2Tooltip);
 
   // Editor state
+  let isEditorPreview = false;
   let selectedEl = null;
   let selectedEls = [];
   let selectionAnchor = null;
@@ -370,7 +415,9 @@
   function setColorScheme(scheme) {
     const mode = scheme === 'dark' ? 'dark' : 'light';
     colorSchemeMeta.content = mode;
-    darkModeBtn.textContent = mode === 'dark' ? 'Light' : 'Dark';
+    darkModeBtn.textContent = mode === 'dark' ? '☀︎' : '☾';
+    darkModeBtn.setAttribute('aria-label', mode === 'dark' ? 'Light mode' : 'Dark mode');
+    darkModeBtn.title = mode === 'dark' ? 'Light' : 'Dark';
   }
   setColorScheme(colorSchemeMeta.content.trim().toLowerCase());
 
@@ -522,46 +569,21 @@
     return spread;
   }
 
-  function createBookUrlDiv() {
-    const urlDiv = document.createElement('div');
-    urlDiv.className = 'url';
-    urlDiv.contentEditable = isSharePreview ? 'false' : 'true';
-    urlDiv.spellcheck = false;
-    return urlDiv;
-  }
-
-  function ensureBookUrl(bookEl) {
-    let urlEl = bookEl.querySelector(':scope > .url');
-    if (!urlEl) {
-      urlEl = createBookUrlDiv();
-      bookEl.prepend(urlEl);
-    } else {
-      if (bookEl.firstElementChild !== urlEl) bookEl.prepend(urlEl);
-      urlEl.contentEditable = isSharePreview ? 'false' : 'true';
-      urlEl.spellcheck = false;
+  function migrateLegacyBookUrl(bookEl) {
+    if (!bookEl) return;
+    const legacyUrl = bookEl.querySelector(':scope > .url');
+    if (legacyUrl) {
+      const legacySlug = (legacyUrl.textContent || '')
+        .replace(/[\r\n]+/g, '')
+        .trim()
+        .replace(/^\/+/, '')
+        .replace(/\.html?$/i, '');
+      if (legacySlug && !bookEl.dataset.publishSlug) {
+        bookEl.dataset.publishSlug = legacySlug;
+      }
+      legacyUrl.remove();
     }
-    return urlEl;
-  }
-
-  function createBookPublishBtn() {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'publish';
-    btn.textContent = 'publish';
-    return btn;
-  }
-
-  function ensureBookPublishBtn(bookEl, urlEl = null) {
-    if (isSharePreview) return null;
-    const anchorUrl = urlEl || ensureBookUrl(bookEl);
-    let btn = bookEl.querySelector(':scope > .publish');
-    if (!btn) {
-      btn = createBookPublishBtn();
-      anchorUrl.after(btn);
-    } else if (anchorUrl.nextElementSibling !== btn) {
-      anchorUrl.after(btn);
-    }
-    return btn;
+    bookEl.querySelectorAll(':scope > .publish').forEach((btn) => btn.remove());
   }
 
   function createNewWrapper() {
@@ -834,26 +856,14 @@
     if (isSharePreview) return;
     const targets = getSelectedPageNumberTargets();
     if (targets.length === 0) {
-      pageNumbersCheckbox.disabled = true;
-      pageNumbersCheckbox.checked = false;
-      pageNumbersCheckbox.indeterminate = false;
-      pageNumbersLabel.classList.add('disabled');
+      pageNumbersBtn.classList.remove('selected');
+      pageNumbersBtn.classList.add('disabled');
       return;
     }
 
-    const shownCount = targets.filter((p) => p.dataset.noPageNumber !== '1').length;
-    pageNumbersCheckbox.disabled = false;
-    pageNumbersLabel.classList.remove('disabled');
-    if (shownCount === targets.length) {
-      pageNumbersCheckbox.checked = true;
-      pageNumbersCheckbox.indeterminate = false;
-    } else if (shownCount === 0) {
-      pageNumbersCheckbox.checked = false;
-      pageNumbersCheckbox.indeterminate = false;
-    } else {
-      pageNumbersCheckbox.checked = true;
-      pageNumbersCheckbox.indeterminate = true;
-    }
+    const anyShown = targets.some((p) => p.dataset.noPageNumber !== '1');
+    pageNumbersBtn.classList.remove('disabled');
+    pageNumbersBtn.classList.toggle('selected', anyShown);
   }
 
   function layoutSpreads(bookEl, realPages, spreadsList) {
@@ -875,9 +885,8 @@
       spread.replaceChildren(allPages[i * 2], allPages[i * 2 + 1], ...nonPageChildren);
     }
 
-    const urlEl = ensureBookUrl(bookEl);
-    const publishBtn = ensureBookPublishBtn(bookEl, urlEl);
-    bookEl.replaceChildren(...(publishBtn ? [urlEl, publishBtn] : [urlEl]), ...spreads);
+    migrateLegacyBookUrl(bookEl);
+    bookEl.replaceChildren(...spreads);
     syncNewButtons(bookEl);
     syncPageNumbers(bookEl);
   }
@@ -891,8 +900,7 @@
 
   function isPristineNewBook(bookEl) {
     if (!bookEl || !bookEl.classList.contains('newbook')) return false;
-    const urlEl = bookEl.querySelector(':scope > .url');
-    if (urlEl && !isContentEmpty(urlEl)) return false;
+    if (bookEl.dataset.publishSlug) return false;
     const spreads = getSpreads(bookEl);
     const realPages = getRealPages(bookEl);
     if ((realPages.length !== 1 && realPages.length !== 2) || spreads.length !== realPages.length) {
@@ -1130,10 +1138,9 @@
     const clone = inertDoc.importNode(booksContainer, true);
     stripTransientClasses(clone);
     storage.dehydrateImages(clone);
-    clone.querySelectorAll('.book > .publish').forEach((btn) => btn.remove());
-    clone.querySelectorAll(`${INPUT_SELECTOR}, .url`).forEach((el) => {
+    clone.querySelectorAll('.book > .url, .book > .publish').forEach((n) => n.remove());
+    clone.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
       el.contentEditable = 'false';
-      delete el.dataset.prevUrlValue;
     });
     return clone.innerHTML;
   }
@@ -1268,8 +1275,7 @@
       ensureTrailingBook();
     }
     getBooks().forEach((b) => {
-      const urlEl = ensureBookUrl(b);
-      ensureBookPublishBtn(b, urlEl);
+      migrateLegacyBookUrl(b);
       syncPageNumbers(b);
     });
     booksContainer.querySelectorAll('.page img').forEach((img) => {
@@ -1792,11 +1798,7 @@
       return null;
     }
 
-    if (
-      topEl &&
-      topEl.closest &&
-      (topEl.closest('.new') || topEl.closest('.url') || topEl.closest('.publish'))
-    ) {
+    if (topEl && topEl.closest && topEl.closest('.new')) {
       return null;
     }
     if (document.body.classList.contains('trash-open')) return null;
@@ -2298,17 +2300,17 @@
     clone.removeAttribute('draggable');
     delete clone.dataset.pageNumber;
     delete clone.dataset.shareId;
+    delete clone.dataset.publishSlug;
     clone.querySelectorAll('.page[data-page-number]').forEach((p) => {
       delete p.dataset.pageNumber;
     });
-    if (clone.matches(INPUT_SELECTOR) || clone.classList.contains('url')) clone.contentEditable = 'false';
+    if (clone.matches(INPUT_SELECTOR)) clone.contentEditable = 'false';
     stripTransientClasses(clone);
     storage.dehydrateImages(clone);
-    clone.querySelectorAll('.book > .publish').forEach((btn) => btn.remove());
+    clone.querySelectorAll('.book > .url, .book > .publish').forEach((n) => n.remove());
     clone.querySelectorAll('.selected, .writeable').forEach((c) => c.classList.remove('selected', 'writeable'));
-    clone.querySelectorAll(`${INPUT_SELECTOR}, .url`).forEach((c) => {
+    clone.querySelectorAll(INPUT_SELECTOR).forEach((c) => {
       c.contentEditable = 'false';
-      delete c.dataset.prevUrlValue;
     });
     return clone;
   }
@@ -2774,8 +2776,7 @@
               cursorBook.after(newBook);
               cursorBook = newBook;
             }
-            const pastedUrlEl = ensureBookUrl(newBook);
-            ensureBookPublishBtn(newBook, pastedUrlEl);
+            migrateLegacyBookUrl(newBook);
             syncNewButtons(newBook);
             syncPageNumbers(newBook);
             createdBooks.push(newBook);
@@ -3061,19 +3062,16 @@
     return null;
   }
 
-  function getActiveUrl() {
-    const active = document.activeElement;
-    if (active && active !== document.body && active.isContentEditable) {
-      const found = active.closest && active.closest('.url');
-      if (found && booksContainer.contains(found)) return found;
-    }
-    return null;
-  }
-
   function isTextInsertionMode() {
     const active = document.activeElement;
-    if (active && active !== document.body && active.isContentEditable) return true;
-    return Boolean(getActiveEditableInput() || getActiveEditableClass() || getActiveUrl());
+    if (
+      active &&
+      active !== document.body &&
+      (active.isContentEditable || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')
+    ) {
+      return true;
+    }
+    return Boolean(getActiveEditableInput() || getActiveEditableClass());
   }
 
   // Event listeners
@@ -3122,7 +3120,7 @@
     } catch (err) {
       console.error('PDF export failed:', err);
     } finally {
-      pdfBtn.textContent = 'pdf';
+      pdfBtn.textContent = 'save as pdf';
       pdfBtn.disabled = false;
       pdfExporting = false;
     }
@@ -3133,6 +3131,32 @@
     const isDark = colorSchemeMeta.content.trim().toLowerCase() === 'dark';
     setColorScheme(isDark ? 'light' : 'dark');
     if (!isSharePreview) scheduleSaveToDB();
+  });
+
+  function setEditorPreview(active) {
+    if (isSharePreview) return;
+    const next = Boolean(active);
+    isEditorPreview = next;
+    document.body.classList.toggle('preview-mode', next);
+    previewBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    if (next) {
+      closePublishPrompt();
+      document.body.classList.remove('trash-open');
+      setWritable(null);
+      setSelected(null);
+      clearPreselected();
+      clearDragState();
+      hideR2Tooltip();
+      setCurrentBook();
+      if (document.activeElement instanceof HTMLElement && document.activeElement !== previewBtn) {
+        document.activeElement.blur();
+      }
+    }
+  }
+
+  previewBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setEditorPreview(!isEditorPreview);
   });
 
   if (isSharePreview) {
@@ -3291,22 +3315,39 @@
     'cname',
   ]);
 
-  function flashPublishLabel(btn, text, delay = 2000) {
-    btn.textContent = text;
+  let publishBusy = false;
+  let publishTargetBook = null;
+
+  function flashPublishLabel(text, delay = 2000) {
+    publishBtn.textContent = text;
     setTimeout(() => {
-      if (btn.isConnected && btn.textContent === text) {
-        btn.textContent = 'publish';
+      if (publishBtn.isConnected && publishBtn.textContent === text) {
+        publishBtn.textContent = 'publish';
       }
     }, delay);
   }
 
-  async function handlePublishBook(publishBtn) {
-    if (!publishBtn || publishBtn.dataset.busy === '1') return;
-    const bookEl = publishBtn.closest('.book');
-    if (!bookEl || bookEl.classList.contains('newbook')) return;
+  function closePublishPrompt() {
+    publishForm.classList.remove('open');
+    publishTargetBook = null;
+    if (document.activeElement === publishSlugInput) {
+      publishSlugInput.blur();
+    }
+  }
 
-    const urlEl = ensureBookUrl(bookEl);
-    const rawSlug = (urlEl.textContent || '')
+  function openPublishPrompt(bookEl) {
+    publishTargetBook = bookEl;
+    publishSlugInput.value = bookEl.dataset.publishSlug || '';
+    publishForm.classList.add('open');
+    setWritable(null);
+    publishSlugInput.focus();
+    publishSlugInput.select();
+  }
+
+  async function handlePublishBook(bookEl, inputSlug) {
+    if (publishBusy || !bookEl || !bookEl.isConnected || bookEl.classList.contains('newbook')) return;
+
+    const rawSlug = (inputSlug || '')
       .replace(/[\r\n]+/g, '')
       .trim()
       .replace(/^\/+/, '')
@@ -3314,34 +3355,37 @@
 
     if (!rawSlug || !PUBLISH_SLUG_RE.test(rawSlug) || RESERVED_PUBLISH_SLUGS.has(rawSlug.toLowerCase())) {
       publishBtn.title = 'Enter a valid URL slug (letters, numbers, hyphens, or underscores)';
-      flashPublishLabel(publishBtn, rawSlug ? 'invalid url' : 'enter url', 1800);
-      urlEl.focus();
+      flashPublishLabel(rawSlug ? 'invalid slug' : 'enter slug', 1800);
+      publishSlugInput.focus();
+      publishSlugInput.select();
       return;
     }
 
     if (isOffline) {
-      flashPublishLabel(publishBtn, 'offline', 1800);
+      closePublishPrompt();
+      flashPublishLabel('offline', 1800);
       return;
     }
 
     const user = cloud ? cloud.getCurrentUser() : null;
     if (!user || !user.emailVerified) {
-      flashPublishLabel(publishBtn, 'sign in', 1800);
+      closePublishPrompt();
+      flashPublishLabel('sign in', 1800);
       return;
     }
 
-    publishBtn.dataset.busy = '1';
+    closePublishPrompt();
+    publishBusy = true;
     publishBtn.disabled = true;
     publishBtn.textContent = '...';
 
     try {
-      const uploaded = await storage.uploadLocalImagesInRoot(bookEl);
-      if (uploaded > 0) {
-        syncStorageFromBooks();
-        history[historyIndex] = makeSnapshot();
-        saveToDB().catch(() => {});
-        scheduleCloudSync(true);
-      }
+      bookEl.dataset.publishSlug = rawSlug;
+      await storage.uploadLocalImagesInRoot(bookEl);
+      syncStorageFromBooks();
+      history[historyIndex] = makeSnapshot();
+      saveToDB().catch(() => {});
+      scheduleCloudSync(true);
 
       const bookClone = cloneCleanElement(bookEl);
       bookClone.classList.remove('newbook');
@@ -3374,19 +3418,61 @@
         }
       } catch (_) {}
 
-      flashPublishLabel(publishBtn, 'published', 2500);
+      flashPublishLabel('published', 2500);
     } catch (err) {
       console.error('Publish failed:', err);
       publishBtn.title = err instanceof Error ? err.message : 'Publish failed';
-      flashPublishLabel(publishBtn, 'error', 2500);
+      flashPublishLabel('error', 2500);
     } finally {
       publishBtn.disabled = false;
-      delete publishBtn.dataset.busy;
+      publishBusy = false;
     }
   }
 
+  publishBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (publishBusy) return;
+    if (publishForm.classList.contains('open')) {
+      closePublishPrompt();
+      return;
+    }
+    const bookEl = getSelectedBookForShare();
+    if (!bookEl || bookEl.classList.contains('newbook')) return;
+    if (isOffline) {
+      flashPublishLabel('offline', 1800);
+      return;
+    }
+    const user = cloud ? cloud.getCurrentUser() : null;
+    if (!user || !user.emailVerified) {
+      flashPublishLabel('sign in', 1800);
+      return;
+    }
+    openPublishPrompt(bookEl);
+  });
+
+  publishForm.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+
+  publishForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const targetBook =
+      publishTargetBook && publishTargetBook.isConnected ? publishTargetBook : getSelectedBookForShare();
+    handlePublishBook(targetBook, publishSlugInput.value);
+  });
+
+  publishSlugInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePublishPrompt();
+    }
+  });
+
   trashBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    closePublishPrompt();
     const opening = !document.body.classList.contains('trash-open');
     document.body.classList.toggle('trash-open', opening);
     setWritable(null);
@@ -3527,14 +3613,15 @@
     convertSelectedPagesToSpreads();
   });
 
-  pageNumbersCheckbox.addEventListener('change', (e) => {
+  pageNumbersBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const targets = getSelectedPageNumberTargets();
     if (targets.length === 0) {
       syncPageNumbersToggleUI();
       return;
     }
-    const show = pageNumbersCheckbox.checked;
+    const anyShown = targets.some((p) => p.dataset.noPageNumber !== '1');
+    const show = !anyShown;
     const affectedBooks = new Set();
     recordChange(() => {
       for (const page of targets) {
@@ -3545,7 +3632,6 @@
       }
       affectedBooks.forEach((b) => syncPageNumbers(b));
     });
-    pageNumbersCheckbox.blur();
   });
 
   let emptyTrashBusy = false;
@@ -3592,7 +3678,7 @@
   });
 
   document.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || isTextInsertionMode()) return;
+    if (isEditorPreview || e.button !== 0 || isTextInsertionMode()) return;
 
     const el = getTargetAtPoint(e.clientX, e.clientY, {
       hasModifier: false,
@@ -3683,6 +3769,7 @@
   });
 
   document.addEventListener('mousemove', (e) => {
+    if (isEditorPreview) return;
     clearPreselected();
     const el = getTargetAtPoint(e.clientX, e.clientY, {
       hasModifier: e.shiftKey || e.metaKey || e.ctrlKey,
@@ -3696,19 +3783,15 @@
   });
 
   document.addEventListener('click', (e) => {
+    if (isEditorPreview) return;
     const targetNode = e.target;
-    const clickedPublish = targetNode && targetNode.closest ? targetNode.closest('.book > .publish') : null;
-    if (clickedPublish && booksContainer.contains(clickedPublish)) {
-      e.stopPropagation();
-      setWritable(null);
-      handlePublishBook(clickedPublish);
-      return;
-    }
-    const clickedUrl = targetNode && targetNode.closest ? targetNode.closest('.url') : null;
-    if (clickedUrl && booksContainer.contains(clickedUrl)) {
-      setWritable(null);
-      setSelected(null);
-      return;
+    if (
+      publishForm.classList.contains('open') &&
+      targetNode &&
+      !publishForm.contains(targetNode) &&
+      targetNode !== publishBtn
+    ) {
+      closePublishPrompt();
     }
     const clickedInput = targetNode && targetNode.closest ? targetNode.closest(INPUT_SELECTOR) : null;
     if (clickedInput && booksContainer.contains(clickedInput) && writableEl === clickedInput) {
@@ -3905,6 +3988,7 @@
   });
 
   booksContainer.addEventListener('dblclick', (e) => {
+    if (isEditorPreview) return;
     const targetNode = e.target;
     const clickedInput =
       targetNode && targetNode.closest ? targetNode.closest(INPUT_SELECTOR) : null;
@@ -3951,22 +4035,6 @@
       return;
     }
 
-    if (target.classList.contains('url') && booksContainer.contains(target)) {
-      const cleaned = (target.textContent || '').replace(/[\r\n]+/g, '').trim();
-      if (target.textContent !== cleaned) target.textContent = cleaned;
-      const prevVal = target.dataset.prevUrlValue;
-      delete target.dataset.prevUrlValue;
-      if (prevVal !== undefined && prevVal !== cleaned) {
-        target.textContent = prevVal;
-        recordChange(() => {
-          target.textContent = cleaned;
-        });
-      } else {
-        scheduleSaveToDB();
-      }
-      return;
-    }
-
     if (target.matches(INPUT_SELECTOR) && booksContainer.contains(target)) {
       if (isContentEmpty(target)) {
         recordChange(() => {
@@ -3981,19 +4049,7 @@
     }
   });
 
-  booksContainer.addEventListener('focusin', (e) => {
-    const urlEl = e.target && e.target.closest ? e.target.closest('.url') : null;
-    if (urlEl && booksContainer.contains(urlEl)) {
-      urlEl.dataset.prevUrlValue = (urlEl.textContent || '').replace(/[\r\n]+/g, '').trim();
-    }
-  });
-
   booksContainer.addEventListener('input', (e) => {
-    const urlEl = e.target && e.target.closest ? e.target.closest('.url') : null;
-    if (urlEl && booksContainer.contains(urlEl)) {
-      scheduleSaveToDB();
-      return;
-    }
     const inputEl = e.target && e.target.closest ? e.target.closest(INPUT_SELECTOR) : null;
     if (inputEl && !checkForImgSrc(inputEl)) {
       syncBookButtons();
@@ -4011,7 +4067,7 @@
   });
 
   document.addEventListener('copy', (e) => {
-    if (isTextInsertionMode()) return;
+    if (isEditorPreview || isTextInsertionMode()) return;
     const clip = buildClipboardDataForSelection(false);
     if (!clip) return;
 
@@ -4022,7 +4078,7 @@
   });
 
   document.addEventListener('cut', (e) => {
-    if (isTextInsertionMode() || !canDeleteSelectedElement()) return;
+    if (isEditorPreview || isTextInsertionMode() || !canDeleteSelectedElement()) return;
     const clip = buildClipboardDataForSelection(true);
     if (!clip) return;
 
@@ -4040,15 +4096,14 @@
   });
 
   document.addEventListener('paste', (e) => {
-    const dt = e.clipboardData;
-    const activeUrl = getActiveUrl();
-    if (activeUrl) {
-      e.preventDefault();
-      const plain = (dt ? dt.getData('text/plain') : '').replace(/[\r\n]+/g, '');
-      insertPlainTextAtSelection(plain);
-      scheduleSaveToDB();
+    if (isEditorPreview) return;
+    if (
+      document.activeElement &&
+      (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')
+    ) {
       return;
     }
+    const dt = e.clipboardData;
 
     const activeClass = getActiveEditableClass();
     if (activeClass) {
@@ -4147,6 +4202,7 @@
 
   // Drag & Drop
   document.addEventListener('dragstart', (e) => {
+    if (isEditorPreview) return;
     if (pendingDragEl && isManagedElement(pendingDragEl)) {
       draggedEl = pendingDragEl;
       if (selectedEls.length > 1 && selectedEls.includes(pendingDragEl)) {
@@ -4204,6 +4260,7 @@
   });
 
   window.addEventListener('dragover', (e) => {
+    if (isEditorPreview) return;
     e.preventDefault();
     const target = getDropTargetAtPoint(e.clientX, e.clientY);
     if (target && target !== draggedEl && !draggedEls.includes(target)) {
@@ -4222,6 +4279,7 @@
   document.addEventListener('dragend', () => clearDragState());
 
   window.addEventListener('drop', (e) => {
+    if (isEditorPreview) return;
     e.preventDefault();
     const target = getDropTargetAtPoint(e.clientX, e.clientY);
     const movingEls = (draggedEls.length > 0 ? draggedEls.slice() : draggedEl ? [draggedEl] : []).filter(
@@ -4314,17 +4372,18 @@
 
   // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
+    if (isEditorPreview) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setEditorPreview(false);
+      }
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
 
     if (isTextInsertionMode()) {
-      const activeUrl = getActiveUrl();
-      if (activeUrl) {
-        if (e.key === 'Enter' || e.key === 'Escape') {
-          e.preventDefault();
-          activeUrl.blur();
-          const sel = window.getSelection();
-          if (sel) sel.removeAllRanges();
-        }
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
         return;
       }
 
@@ -4873,6 +4932,7 @@
           authBtn.textContent = 'sign out';
           authBtn.title = user.email || user.displayName || 'Signed in';
           shareBtn.style.display = '';
+          publishBtn.style.display = '';
           startR2Polling();
           syncWithCloudOnSignIn(user);
         } else {
@@ -4880,6 +4940,8 @@
           authBtn.textContent = 'sign in';
           authBtn.title = 'Sign in with Google';
           shareBtn.style.display = 'none';
+          publishBtn.style.display = 'none';
+          closePublishPrompt();
           stopR2Polling();
         }
       })

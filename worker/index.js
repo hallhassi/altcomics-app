@@ -874,7 +874,7 @@ function buildPublishedBookDocument({ slug, title, bookHtml, classesCss, colorSc
   const scheme = colorScheme === 'dark' ? 'dark' : 'light';
   const safeTitle = escapeHtml(title || slug);
   const safeCss = String(classesCss || '').replace(/<\/style/gi, '<\\/style');
-  const toggleLabel = scheme === 'dark' ? 'Light' : 'Dark';
+  const toggleLabel = scheme === 'dark' ? '☀︎' : '☾';
 
   return `<!doctype html>
 <html lang="en">
@@ -889,7 +889,8 @@ function buildPublishedBookDocument({ slug, title, bookHtml, classesCss, colorSc
   <body class="share-preview">
     <div class="toplevel">
       <div class="toplevelbuttons">
-        <button type="button" class="darkmode">${toggleLabel}</button>
+        <a class="indexlink" href="./">index</a>
+        <button type="button" class="darkmode" aria-label="${scheme === 'dark' ? 'Light mode' : 'Dark mode'}" title="${scheme === 'dark' ? 'Light' : 'Dark'}">${toggleLabel}</button>
       </div>
     </div>
     <div class="books">${bookHtml}</div>
@@ -901,7 +902,9 @@ function buildPublishedBookDocument({ slug, title, bookHtml, classesCss, colorSc
           btn.addEventListener('click', () => {
             const isDark = meta.content.trim().toLowerCase() === 'dark';
             meta.content = isDark ? 'light' : 'dark';
-            btn.textContent = isDark ? 'Dark' : 'Light';
+            btn.textContent = isDark ? '☾' : '☀︎';
+            btn.setAttribute('aria-label', isDark ? 'Dark mode' : 'Light mode');
+            btn.title = isDark ? 'Dark' : 'Light';
           });
         }
         document.addEventListener(
