@@ -360,13 +360,13 @@
       indexLink,
       darkModeBtn,
       previewBtn,
-      authBtn,
       shareBtn,
       publishBtn,
       publishForm,
       siteBtn,
       trashBtn,
-      pdfBtn
+      pdfBtn,
+      authBtn
     );
     toolsContainer.append(pageToSpreadBtn, pageNumbersBtn, classesContainer);
   }
