@@ -260,7 +260,7 @@
       }
     }
 
-    async publishBookToGitHub({ slug, title, bookHtml, classesCss, colorScheme }) {
+    async getWorkerAuthToken() {
       if (isBrowserOffline()) {
         throw new Error('Offline');
       }
@@ -269,10 +269,13 @@
       if (!user || !user.emailVerified || typeof cloud.getIdToken !== 'function') {
         throw new Error('Sign in first');
       }
-
       const token = await cloud.getIdToken();
       if (!token) throw new Error('Sign in first');
+      return token;
+    }
 
+    async publishBookToGitHub({ slug, title, bookHtml, classesCss, colorScheme }) {
+      const token = await this.getWorkerAuthToken();
       const res = await fetch(`${getWorkerBaseUrl()}/publish`, {
         method: 'POST',
         headers: {
@@ -292,6 +295,59 @@
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error((data && data.error) || `Publish failed (${res.status})`);
+      }
+      return data;
+    }
+
+    async fetchPublishedSite() {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/published`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Load failed (${res.status})`);
+      }
+      return data;
+    }
+
+    async fetchPublishedBook(slug) {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/published/${encodeURIComponent(slug)}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Load book failed (${res.status})`);
+      }
+      return data;
+    }
+
+    async saveIndexHtmlToGitHub(html) {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/index`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ html }),
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Save index failed (${res.status})`);
       }
       return data;
     }

@@ -10,14 +10,24 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="color-scheme" content="light" />
+    <link rel="stylesheet" href="./style.css" />
     <style id="user-classes-style"></style>
     <style>
-      html[data-app-mode] #site { display: none !important; }
+      html[data-app-mode] #site,
+      html[data-app-mode] .site-toplevel { display: none !important; }
       main#site { text-align: center; }
       main#site > * { display: block; padding: 1em; }
+      main#site img { display: inline-block; flex: none; object-fit: contain; }
     </style>
     <script>
       (() => {
+        try {
+          const saved = localStorage.getItem('altcomics-color-scheme');
+          if (saved === 'dark' || saved === 'light') {
+            const meta = document.querySelector('meta[name="color-scheme"]');
+            if (meta) meta.content = saved;
+          }
+        } catch (_) {}
         const params = new URLSearchParams(location.search);
         const host = location.hostname;
         const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
@@ -27,16 +37,20 @@
         window.__ALTCOMICS_MODE__ = mode;
         if (mode !== 'site') {
           document.documentElement.dataset.appMode = mode;
-          const link = document.createElement('link');
-          link.rel = 'stylesheet';
-          link.href = './style.css';
-          document.head.appendChild(link);
         }
       })();
     </script>
   </head>
   <body>
+    <!-- SITE_TOPLEVEL_START -->
+    <div class="toplevel site-toplevel">
+      <div class="toplevelbuttons">
+        <button type="button" class="darkmode" aria-label="Dark mode" title="Dark">☾</button>
+      </div>
+    </div>
+    <!-- SITE_TOPLEVEL_END -->
     <main id="site">
+      <!-- SITE_CONTENT_START -->
       <h1>altcomics</h1>
       <p>altcomics is seeking submissions for its christmas issue. due dates are dec 12 for print (USA only) and dec 18 for web. email blaiselarmee@gmail.com</p>
       <h2>issues</h2>
@@ -44,11 +58,36 @@
       <h2>links</h2>
       <a href="https://altcomics.tumblr.com">tumblr</a>
       <a href="https://instagram.com/altcomics2">instagram</a>
+      <!-- SITE_CONTENT_END -->
     </main>
     <script>
       (() => {
         const mode = window.__ALTCOMICS_MODE__;
-        if (mode === 'site') return;
+        if (mode === 'site') {
+          const meta = document.querySelector('meta[name="color-scheme"]');
+          const btn = document.querySelector('.site-toplevel .darkmode');
+          if (meta && btn) {
+            const syncBtn = () => {
+              const isDark = meta.content.trim().toLowerCase() === 'dark';
+              btn.textContent = isDark ? '☀︎' : '☾';
+              btn.setAttribute('aria-label', isDark ? 'Light mode' : 'Dark mode');
+              btn.title = isDark ? 'Light' : 'Dark';
+            };
+            syncBtn();
+            btn.addEventListener('click', () => {
+              const isDark = meta.content.trim().toLowerCase() === 'dark';
+              const next = isDark ? 'light' : 'dark';
+              meta.content = next;
+              try {
+                localStorage.setItem('altcomics-color-scheme', next);
+              } catch (_) {}
+              syncBtn();
+            });
+          }
+          return;
+        }
+        const siteTop = document.querySelector('.site-toplevel');
+        if (siteTop) siteTop.remove();
         const site = document.getElementById('site');
         if (site) site.remove();
         const scripts =

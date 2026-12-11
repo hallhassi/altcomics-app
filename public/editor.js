@@ -303,6 +303,12 @@
 
   publishForm.append(publishSlugInput, publishSubmitBtn);
 
+  const siteBtn = document.createElement('button');
+  siteBtn.type = 'button';
+  siteBtn.className = 'sitebutton';
+  siteBtn.textContent = 'site';
+  siteBtn.style.display = 'none';
+
   const authBtn = document.createElement('button');
   authBtn.type = 'button';
   authBtn.className = 'authbtn';
@@ -358,6 +364,7 @@
       shareBtn,
       publishBtn,
       publishForm,
+      siteBtn,
       trashBtn,
       pdfBtn
     );
@@ -380,7 +387,50 @@
   emptyTrashBtn.textContent = 'empty trash';
   trashContainer.appendChild(emptyTrashBtn);
 
-  document.body.prepend(topLevel, toolsContainer, booksContainer, storageContainer, trashContainer);
+  const sitePanel = document.createElement('div');
+  sitePanel.className = 'sitepanel';
+
+  const siteIndexHeading = document.createElement('div');
+  siteIndexHeading.className = 'sitepanel-label';
+  siteIndexHeading.textContent = 'index';
+
+  const siteIndexTextarea = document.createElement('textarea');
+  siteIndexTextarea.className = 'site-index-input';
+  siteIndexTextarea.spellcheck = false;
+  siteIndexTextarea.rows = 10;
+
+  const siteIndexActions = document.createElement('div');
+  siteIndexActions.className = 'sitepanel-actions';
+
+  const saveIndexBtn = document.createElement('button');
+  saveIndexBtn.type = 'button';
+  saveIndexBtn.className = 'saveindex';
+  saveIndexBtn.textContent = 'save index';
+  siteIndexActions.appendChild(saveIndexBtn);
+
+  const siteBooksHeading = document.createElement('div');
+  siteBooksHeading.className = 'sitepanel-label';
+  siteBooksHeading.textContent = 'published';
+
+  const siteBooksList = document.createElement('div');
+  siteBooksList.className = 'site-books-list';
+
+  sitePanel.append(
+    siteIndexHeading,
+    siteIndexTextarea,
+    siteIndexActions,
+    siteBooksHeading,
+    siteBooksList
+  );
+
+  document.body.prepend(
+    topLevel,
+    toolsContainer,
+    booksContainer,
+    storageContainer,
+    trashContainer,
+    sitePanel
+  );
   if (!isSharePreview) document.body.appendChild(r2Tooltip);
 
   // Editor state
@@ -412,14 +462,29 @@
   let pdfExporting = false;
   let shareBusy = false;
 
-  function setColorScheme(scheme) {
+  const COLOR_SCHEME_STORAGE_KEY = 'altcomics-color-scheme';
+
+  function getSavedColorScheme() {
+    try {
+      const saved = localStorage.getItem(COLOR_SCHEME_STORAGE_KEY);
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch (_) {}
+    return null;
+  }
+
+  function setColorScheme(scheme, persist = false) {
     const mode = scheme === 'dark' ? 'dark' : 'light';
     colorSchemeMeta.content = mode;
     darkModeBtn.textContent = mode === 'dark' ? '☀︎' : '☾';
     darkModeBtn.setAttribute('aria-label', mode === 'dark' ? 'Light mode' : 'Dark mode');
     darkModeBtn.title = mode === 'dark' ? 'Light' : 'Dark';
+    if (persist) {
+      try {
+        localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, mode);
+      } catch (_) {}
+    }
   }
-  setColorScheme(colorSchemeMeta.content.trim().toLowerCase());
+  setColorScheme(getSavedColorScheme() || colorSchemeMeta.content.trim().toLowerCase());
 
   function pruneClipboardPool() {
     const referenced = new Set();
@@ -1798,10 +1863,16 @@
       return null;
     }
 
+    if (topEl && sitePanel.contains(topEl)) return null;
     if (topEl && topEl.closest && topEl.closest('.new')) {
       return null;
     }
-    if (document.body.classList.contains('trash-open')) return null;
+    if (
+      document.body.classList.contains('trash-open') ||
+      document.body.classList.contains('site-open')
+    ) {
+      return null;
+    }
 
     const visibleBooks = getBooks().filter((b) => {
       if (b.classList.contains('newbook')) return false;
@@ -3129,7 +3200,7 @@
   darkModeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const isDark = colorSchemeMeta.content.trim().toLowerCase() === 'dark';
-    setColorScheme(isDark ? 'light' : 'dark');
+    setColorScheme(isDark ? 'light' : 'dark', true);
     if (!isSharePreview) scheduleSaveToDB();
   });
 
@@ -3141,7 +3212,7 @@
     previewBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
     if (next) {
       closePublishPrompt();
-      document.body.classList.remove('trash-open');
+      document.body.classList.remove('trash-open', 'site-open');
       setWritable(null);
       setSelected(null);
       clearPreselected();
@@ -3172,7 +3243,9 @@
           msg.textContent = 'Shared book not found.';
           return;
         }
-        setColorScheme(data.colorScheme || 'light');
+        if (!getSavedColorScheme()) {
+          setColorScheme(data.colorScheme || 'light');
+        }
         userClassesStyle.textContent = data.classesCss || '';
 
         const temp = document.createElement('div');
@@ -3470,9 +3543,237 @@
     }
   });
 
+  let siteLoading = false;
+  let siteIndexSaving = false;
+
+  function renderPublishedBooksList(books) {
+    siteBooksList.replaceChildren();
+    if (!Array.isArray(books) || books.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'sitepanel-empty';
+      empty.textContent = 'no published books yet';
+      siteBooksList.appendChild(empty);
+      return;
+    }
+    for (const item of books) {
+      if (!item || !item.slug) continue;
+      const row = document.createElement('div');
+      row.className = 'site-book-row';
+
+      const link = document.createElement('a');
+      link.href = item.url || `./${item.slug}.html`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = item.slug;
+
+      const existingBook = getRealBooks().find((b) => b.dataset.publishSlug === item.slug);
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.textContent = existingBook ? 'open' : 'edit';
+      editBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const localMatch = getRealBooks().find((b) => b.dataset.publishSlug === item.slug);
+        if (localMatch) {
+          document.body.classList.remove('site-open');
+          setCurrentBook(localMatch);
+          setSelected(getButtonForBook(localMatch));
+          scrollToBookInstant(localMatch);
+          return;
+        }
+        if (editBtn.disabled) return;
+        editBtn.disabled = true;
+        editBtn.textContent = '...';
+        try {
+          const published = await storage.fetchPublishedBook(item.slug);
+          importPublishedBookIntoEditor(published);
+        } catch (err) {
+          console.error('Load published book failed:', err);
+          editBtn.title = err instanceof Error ? err.message : 'Load failed';
+          editBtn.textContent = 'error';
+          setTimeout(() => {
+            if (editBtn.isConnected) editBtn.textContent = 'edit';
+          }, 2000);
+        } finally {
+          editBtn.disabled = false;
+        }
+      });
+
+      row.append(link, editBtn);
+      siteBooksList.appendChild(row);
+    }
+  }
+
+  function importPublishedBookIntoEditor(data) {
+    if (!data || !data.bookHtml) return;
+    const temp = document.createElement('div');
+    temp.appendChild(parseHtmlForLiveDom(data.bookHtml));
+    const parsedBook = temp.querySelector('.book');
+    if (!parsedBook) return;
+
+    const classRules = new Map();
+    const cssText = typeof data.classesCss === 'string' ? data.classesCss : '';
+    const ruleRe = /\.([a-zA-Z0-9_-]+)\s*\{([^}]*)\}/g;
+    let match;
+    while ((match = ruleRe.exec(cssText))) {
+      const clsName = match[1];
+      const body = match[2].trim();
+      if (clsName && body) classRules.set(clsName, body);
+    }
+
+    const usedClasses = new Set();
+    parsedBook.querySelectorAll('[class]').forEach((el) => {
+      for (const cls of el.classList) {
+        if (classRules.has(cls)) usedClasses.add(cls);
+      }
+    });
+
+    const normalizeCss = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const existingByCss = new Map();
+    for (const el of getUserClassElements()) {
+      const cls = el.dataset.className;
+      const norm = normalizeCss(el.textContent);
+      if (cls && norm && !existingByCss.has(norm)) {
+        existingByCss.set(norm, cls);
+      }
+    }
+
+    let importedBook = null;
+    recordChange(
+      () => {
+        const remap = new Map();
+        const newClassEl = classesContainer.querySelector(':scope > .newclass');
+        for (const origCls of usedClasses) {
+          const body = classRules.get(origCls);
+          const norm = normalizeCss(body);
+          if (existingByCss.has(norm)) {
+            remap.set(origCls, existingByCss.get(norm));
+          } else {
+            const freshName = generateUserClassName();
+            const div = document.createElement('div');
+            div.className = 'userclass';
+            div.dataset.className = freshName;
+            div.contentEditable = 'false';
+            div.textContent = body;
+            if (newClassEl) newClassEl.before(div);
+            else classesContainer.appendChild(div);
+            existingByCss.set(norm, freshName);
+            remap.set(origCls, freshName);
+          }
+        }
+
+        if (remap.size > 0) {
+          parsedBook.querySelectorAll('[class]').forEach((el) => {
+            const toAdd = [];
+            const toRemove = [];
+            for (const [origCls, mappedCls] of remap.entries()) {
+              if (origCls !== mappedCls && el.classList.contains(origCls)) {
+                toRemove.push(origCls);
+                toAdd.push(mappedCls);
+              }
+            }
+            toRemove.forEach((c) => el.classList.remove(c));
+            toAdd.forEach((c) => el.classList.add(c));
+          });
+        }
+
+        parsedBook.classList.remove('newbook', 'currentbook');
+        parsedBook.dataset.publishSlug = data.slug;
+        migrateLegacyBookUrl(parsedBook);
+        parsedBook.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
+          el.contentEditable = 'false';
+        });
+        parsedBook.querySelectorAll('.page img').forEach((img) => {
+          img.draggable = false;
+        });
+
+        const trailingNew = getBooks().find((b) => isPristineNewBook(b));
+        if (trailingNew) trailingNew.before(parsedBook);
+        else booksContainer.appendChild(parsedBook);
+
+        storage.hydrateImages(parsedBook);
+        syncNewButtons(parsedBook);
+        syncPageNumbers(parsedBook);
+        importedBook = parsedBook;
+      },
+      () => {
+        if (importedBook) {
+          document.body.classList.remove('site-open', 'trash-open');
+          setCurrentBook(importedBook);
+          setSelected(getButtonForBook(importedBook));
+          scrollToBookInstant(importedBook);
+        }
+      }
+    );
+  }
+
+  async function refreshSitePanel() {
+    if (siteLoading) return;
+    siteLoading = true;
+    saveIndexBtn.disabled = true;
+    siteBooksList.replaceChildren();
+    const loading = document.createElement('div');
+    loading.className = 'sitepanel-empty';
+    loading.textContent = 'loading...';
+    siteBooksList.appendChild(loading);
+    try {
+      const data = await storage.fetchPublishedSite();
+      siteIndexTextarea.value = (data && typeof data.indexHtml === 'string' ? data.indexHtml : '').trimEnd();
+      renderPublishedBooksList(data && data.books);
+    } catch (err) {
+      console.error('Load site panel failed:', err);
+      siteBooksList.replaceChildren();
+      const errEl = document.createElement('div');
+      errEl.className = 'sitepanel-empty';
+      errEl.textContent = err instanceof Error ? err.message : 'failed to load';
+      siteBooksList.appendChild(errEl);
+    } finally {
+      saveIndexBtn.disabled = false;
+      siteLoading = false;
+    }
+  }
+
+  siteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closePublishPrompt();
+    const opening = !document.body.classList.contains('site-open');
+    document.body.classList.remove('trash-open');
+    document.body.classList.toggle('site-open', opening);
+    setWritable(null);
+    setSelected(null);
+    if (opening) {
+      refreshSitePanel();
+    }
+  });
+
+  saveIndexBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (siteIndexSaving) return;
+    siteIndexSaving = true;
+    saveIndexBtn.disabled = true;
+    saveIndexBtn.textContent = '...';
+    try {
+      await storage.saveIndexHtmlToGitHub(siteIndexTextarea.value);
+      saveIndexBtn.textContent = 'saved';
+      setTimeout(() => {
+        if (saveIndexBtn.isConnected) saveIndexBtn.textContent = 'save index';
+      }, 2000);
+    } catch (err) {
+      console.error('Save index failed:', err);
+      saveIndexBtn.title = err instanceof Error ? err.message : 'Save failed';
+      saveIndexBtn.textContent = 'error';
+      setTimeout(() => {
+        if (saveIndexBtn.isConnected) saveIndexBtn.textContent = 'save index';
+      }, 2500);
+    } finally {
+      saveIndexBtn.disabled = false;
+      siteIndexSaving = false;
+    }
+  });
+
   trashBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     closePublishPrompt();
+    document.body.classList.remove('site-open');
     const opening = !document.body.classList.contains('trash-open');
     document.body.classList.toggle('trash-open', opening);
     setWritable(null);
@@ -3480,7 +3781,12 @@
   });
 
   function convertSelectedPagesToSpreads() {
-    if (document.body.classList.contains('trash-open')) return;
+    if (
+      document.body.classList.contains('trash-open') ||
+      document.body.classList.contains('site-open')
+    ) {
+      return;
+    }
     const selectedPages = [];
     const selectedPageSet = new Set();
     const selectedChildrenByPage = new Map();
@@ -3793,6 +4099,7 @@
     ) {
       closePublishPrompt();
     }
+    if (targetNode && sitePanel.contains(targetNode)) return;
     const clickedInput = targetNode && targetNode.closest ? targetNode.closest(INPUT_SELECTOR) : null;
     if (clickedInput && booksContainer.contains(clickedInput) && writableEl === clickedInput) {
       return;
@@ -4630,7 +4937,7 @@
       if (res && res.exists && res.data && typeof res.data.booksHtml === 'string' && res.data.booksHtml.trim()) {
         isApplyingCloudState = true;
         try {
-          if (res.data.colorScheme) setColorScheme(res.data.colorScheme);
+          if (!getSavedColorScheme() && res.data.colorScheme) setColorScheme(res.data.colorScheme);
           applySnapshot(
             {
               html: res.data.booksHtml,
@@ -4686,7 +4993,7 @@
 
   // Boot local state first, then sync with Firebase Auth / Firestore
   storage.loadState().then((saved) => {
-    if (saved && saved.colorScheme) setColorScheme(saved.colorScheme);
+    if (!getSavedColorScheme() && saved && saved.colorScheme) setColorScheme(saved.colorScheme);
 
     if (saved && Array.isArray(saved.history) && saved.history.length > 0) {
       clipboardPool =
@@ -4933,6 +5240,7 @@
           authBtn.title = user.email || user.displayName || 'Signed in';
           shareBtn.style.display = '';
           publishBtn.style.display = '';
+          siteBtn.style.display = '';
           startR2Polling();
           syncWithCloudOnSignIn(user);
         } else {
@@ -4941,6 +5249,8 @@
           authBtn.title = 'Sign in with Google';
           shareBtn.style.display = 'none';
           publishBtn.style.display = 'none';
+          siteBtn.style.display = 'none';
+          document.body.classList.remove('site-open');
           closePublishPrompt();
           stopR2Polling();
         }

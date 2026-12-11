@@ -36,6 +36,7 @@ const GITHUB_REPO_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 const GITHUB_BRANCH_RE = /^[a-zA-Z0-9._\/-]{1,128}$/;
 const MAX_PUBLISH_HTML_BYTES = 1_000_000;
 const MAX_PUBLISH_CSS_BYTES = 100_000;
+const MAX_INDEX_HTML_BYTES = 100_000;
 const RESERVED_SLUGS = new Set([
   'index',
   '404',
@@ -870,63 +871,8 @@ function decodeBase64Utf8(base64Str) {
   return new TextDecoder().decode(bytes);
 }
 
-function buildPublishedBookDocument({ slug, title, bookHtml, classesCss, colorScheme }) {
-  const scheme = colorScheme === 'dark' ? 'dark' : 'light';
-  const safeTitle = escapeHtml(title || slug);
-  const safeCss = String(classesCss || '').replace(/<\/style/gi, '<\\/style');
-  const toggleLabel = scheme === 'dark' ? '☀︎' : '☾';
-
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${safeTitle} - altcomics</title>
-    <meta name="color-scheme" content="${scheme}" />
-    <link rel="stylesheet" href="./style.css" />
-    <style id="user-classes-style">${safeCss}</style>
-  </head>
-  <body class="share-preview">
-    <div class="toplevel">
-      <div class="toplevelbuttons">
-        <a class="indexlink" href="./">index</a>
-        <button type="button" class="darkmode" aria-label="${scheme === 'dark' ? 'Light mode' : 'Dark mode'}" title="${scheme === 'dark' ? 'Light' : 'Dark'}">${toggleLabel}</button>
-      </div>
-    </div>
-    <div class="books">${bookHtml}</div>
-    <script>
-      (() => {
-        const meta = document.querySelector('meta[name="color-scheme"]');
-        const btn = document.querySelector('.darkmode');
-        if (meta && btn) {
-          btn.addEventListener('click', () => {
-            const isDark = meta.content.trim().toLowerCase() === 'dark';
-            meta.content = isDark ? 'light' : 'dark';
-            btn.textContent = isDark ? '☾' : '☀︎';
-            btn.setAttribute('aria-label', isDark ? 'Dark mode' : 'Light mode');
-            btn.title = isDark ? 'Dark' : 'Light';
-          });
-        }
-        document.addEventListener(
-          'error',
-          (e) => {
-            const img = e.target;
-            if (!(img instanceof HTMLImageElement)) return;
-            const rawUrl = img.dataset.r2Url;
-            if (!rawUrl || img.dataset.r2RawFallback === '1') return;
-            const cur = img.getAttribute('src') || '';
-            if (cur.includes('/cdn-cgi/image/') && cur !== rawUrl) {
-              img.dataset.r2RawFallback = '1';
-              img.src = rawUrl;
-            }
-          },
-          true
-        );
-      })();
-    </script>
-  </body>
-</html>
-`;
+function stripScriptTags(html) {
+  return String(html || '').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
 }
 
 function insertIssueLinkIntoIndexHtml(indexHtml, slug) {
@@ -976,7 +922,14 @@ async function githubApiRequest(token, path, options = {}) {
   return res.json();
 }
 
-async function publishBookToGitHub(env, { slug, title, bookHtml, classesCss, colorScheme }) {
+function hasAllowedEmailsConfigured(env) {
+  return (env.ALLOWED_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean).length > 0;
+}
+
+async function resolveGitHubConfig(env) {
   const token = (env.GITHUB_TOKEN || '').trim();
   const repo = (env.GITHUB_REPO || '').trim().replace(/^["']|["']$/g, '');
   const rawBranch = (env.GITHUB_BRANCH || '').trim().replace(/^["']|["']$/g, '');
@@ -1007,6 +960,10 @@ async function publishBookToGitHub(env, { slug, title, bookHtml, classesCss, col
     throw err;
   }
 
+  return { token, repo, branch, siteBaseUrl };
+}
+
+async function commitFilesToGitHub({ token, repo, branch }, files, message) {
   const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
   const refData = await githubApiRequest(token, `/repos/${repo}/git/ref/heads/${encodedBranch}`);
   const headCommitSha = refData?.object?.sha;
@@ -1016,59 +973,21 @@ async function publishBookToGitHub(env, { slug, title, bookHtml, classesCss, col
   const baseTreeSha = headCommit?.tree?.sha;
   if (!baseTreeSha) throw new Error('Unable to resolve base tree');
 
-  const publishedDoc = buildPublishedBookDocument({
-    slug,
-    title,
-    bookHtml,
-    classesCss,
-    colorScheme,
-  });
-
-  const bookBlob = await githubApiRequest(token, `/repos/${repo}/git/blobs`, {
-    method: 'POST',
-    body: {
-      content: publishedDoc,
-      encoding: 'utf-8',
-    },
-  });
-
-  const treeEntries = [
-    {
-      path: `public/${slug}.html`,
+  const treeEntries = [];
+  for (const file of files) {
+    const blob = await githubApiRequest(token, `/repos/${repo}/git/blobs`, {
+      method: 'POST',
+      body: {
+        content: file.content,
+        encoding: 'utf-8',
+      },
+    });
+    treeEntries.push({
+      path: file.path,
       mode: '100644',
       type: 'blob',
-      sha: bookBlob.sha,
-    },
-  ];
-
-  let indexUpdated = false;
-  try {
-    const indexFile = await githubApiRequest(
-      token,
-      `/repos/${repo}/contents/index.html?ref=${encodeURIComponent(branch)}`
-    );
-    if (indexFile && typeof indexFile.content === 'string') {
-      const currentIndexHtml = decodeBase64Utf8(indexFile.content);
-      const { html: nextIndexHtml, changed } = insertIssueLinkIntoIndexHtml(currentIndexHtml, slug);
-      if (changed) {
-        const indexBlob = await githubApiRequest(token, `/repos/${repo}/git/blobs`, {
-          method: 'POST',
-          body: {
-            content: nextIndexHtml,
-            encoding: 'utf-8',
-          },
-        });
-        treeEntries.push({
-          path: 'index.html',
-          mode: '100644',
-          type: 'blob',
-          sha: indexBlob.sha,
-        });
-        indexUpdated = true;
-      }
-    }
-  } catch (err) {
-    if (err && err.status !== 404) throw err;
+      sha: blob.sha,
+    });
   }
 
   const newTree = await githubApiRequest(token, `/repos/${repo}/git/trees`, {
@@ -1082,7 +1001,7 @@ async function publishBookToGitHub(env, { slug, title, bookHtml, classesCss, col
   const newCommit = await githubApiRequest(token, `/repos/${repo}/git/commits`, {
     method: 'POST',
     body: {
-      message: `Publish ${slug}`,
+      message,
       tree: newTree.sha,
       parents: [headCommitSha],
     },
@@ -1096,12 +1015,139 @@ async function publishBookToGitHub(env, { slug, title, bookHtml, classesCss, col
     },
   });
 
+  return newCommit.sha;
+}
+
+async function readGitHubTextFile({ token, repo, branch }, filePath) {
+  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+  const res = await githubApiRequest(
+    token,
+    `/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`
+  );
+  if (!res || typeof res.content !== 'string') return null;
+  return decodeBase64Utf8(res.content);
+}
+
+async function publishBookToGitHub(env, { slug, title, bookHtml, classesCss, colorScheme }) {
+  const cfg = await resolveGitHubConfig(env);
+  const bookPayload = JSON.stringify(
+    {
+      slug,
+      title,
+      colorScheme: colorScheme === 'dark' ? 'dark' : 'light',
+      classesCss,
+      bookHtml,
+    },
+    null,
+    2
+  ) + '\n';
+
+  const filesToCommit = [
+    {
+      path: `content/books/${slug}.json`,
+      content: bookPayload,
+    },
+  ];
+
+  let indexUpdated = false;
+  try {
+    const currentIndexHtml = await readGitHubTextFile(cfg, 'content/index.html');
+    if (typeof currentIndexHtml === 'string') {
+      const { html: nextIndexHtml, changed } = insertIssueLinkIntoIndexHtml(currentIndexHtml, slug);
+      if (changed) {
+        filesToCommit.push({
+          path: 'content/index.html',
+          content: nextIndexHtml,
+        });
+        indexUpdated = true;
+      }
+    }
+  } catch (err) {
+    if (err && err.status !== 404) throw err;
+  }
+
+  const commitSha = await commitFilesToGitHub(cfg, filesToCommit, `Publish ${slug}`);
+
   return {
     slug,
-    path: `public/${slug}.html`,
-    url: `${siteBaseUrl}/${slug}.html`,
+    path: `content/books/${slug}.json`,
+    url: `${cfg.siteBaseUrl}/${slug}.html`,
     indexUpdated,
-    commitSha: newCommit.sha,
+    commitSha,
+  };
+}
+
+async function listPublishedSiteContent(env) {
+  const cfg = await resolveGitHubConfig(env);
+  let indexHtml = '';
+  try {
+    const text = await readGitHubTextFile(cfg, 'content/index.html');
+    if (typeof text === 'string') indexHtml = text;
+  } catch (err) {
+    if (err && err.status !== 404) throw err;
+  }
+
+  let books = [];
+  try {
+    const entries = await githubApiRequest(
+      cfg.token,
+      `/repos/${cfg.repo}/contents/content/books?ref=${encodeURIComponent(cfg.branch)}`
+    );
+    if (Array.isArray(entries)) {
+      books = entries
+        .filter((e) => e && e.type === 'file' && typeof e.name === 'string' && e.name.endsWith('.json'))
+        .map((e) => e.name.slice(0, -'.json'.length))
+        .map((s) => normalizePublishSlug(s))
+        .filter(Boolean)
+        .sort()
+        .reverse()
+        .map((slug) => ({
+          slug,
+          url: `${cfg.siteBaseUrl}/${slug}.html`,
+        }));
+    }
+  } catch (err) {
+    if (err && err.status !== 404) throw err;
+  }
+
+  return {
+    indexHtml,
+    books,
+    siteBaseUrl: cfg.siteBaseUrl,
+  };
+}
+
+async function getPublishedBookFromGitHub(env, slug) {
+  const cfg = await resolveGitHubConfig(env);
+  const raw = await readGitHubTextFile(cfg, `content/books/${slug}.json`);
+  if (typeof raw !== 'string') {
+    const err = new Error('Published book not found');
+    err.status = 404;
+    throw err;
+  }
+  const parsed = JSON.parse(raw);
+  return {
+    slug,
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : slug,
+    colorScheme: parsed.colorScheme === 'dark' ? 'dark' : 'light',
+    classesCss: typeof parsed.classesCss === 'string' ? parsed.classesCss : '',
+    bookHtml: typeof parsed.bookHtml === 'string' ? stripScriptTags(parsed.bookHtml) : '',
+    url: `${cfg.siteBaseUrl}/${slug}.html`,
+  };
+}
+
+async function saveIndexHtmlToGitHub(env, html) {
+  const cfg = await resolveGitHubConfig(env);
+  const normalized = stripScriptTags(html).replace(/\r\n/g, '\n').trimEnd() + '\n';
+  const commitSha = await commitFilesToGitHub(
+    cfg,
+    [{ path: 'content/index.html', content: normalized }],
+    'Update index'
+  );
+  return {
+    path: 'content/index.html',
+    url: `${cfg.siteBaseUrl}/`,
+    commitSha,
   };
 }
 
@@ -1238,13 +1284,95 @@ export default {
       return jsonResponse({ deleted: key }, 200, corsHeaders);
     }
 
-    // POST /publish -> commits public/<slug>.html and inserts link into index.html via GitHub API
+    // GET /published -> returns content/index.html and list of published book slugs
+    if (request.method === 'GET' && url.pathname === '/published') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+      try {
+        const result = await listPublishedSiteContent(env);
+        return jsonResponse(result, 200, corsHeaders);
+      } catch (err) {
+        const status = err && typeof err.status === 'number' && err.status >= 400 ? err.status : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to load published site content' },
+          status >= 500 ? 502 : status,
+          corsHeaders
+        );
+      }
+    }
+
+    // GET /published/<slug> -> returns content/books/<slug>.json for editing in the app
+    if (request.method === 'GET' && url.pathname.startsWith('/published/')) {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+      let rawSlug;
+      try {
+        rawSlug = decodeURIComponent(url.pathname.slice('/published/'.length));
+      } catch {
+        return jsonResponse({ error: 'Invalid slug' }, 400, corsHeaders);
+      }
+      const slug = normalizePublishSlug(rawSlug);
+      if (!slug) {
+        return jsonResponse({ error: 'Invalid slug' }, 400, corsHeaders);
+      }
+      try {
+        const book = await getPublishedBookFromGitHub(env, slug);
+        return jsonResponse(book, 200, corsHeaders);
+      } catch (err) {
+        const status = err && typeof err.status === 'number' && err.status >= 400 ? err.status : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to load published book' },
+          status >= 500 ? 502 : status,
+          corsHeaders
+        );
+      }
+    }
+
+    // POST /index -> updates content/index.html via GitHub API
+    if (request.method === 'POST' && url.pathname === '/index') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+      const html = body && typeof body.html === 'string' ? body.html : null;
+      if (html === null || html.length > MAX_INDEX_HTML_BYTES) {
+        return jsonResponse({ error: 'Index HTML is invalid or exceeds size limit' }, 400, corsHeaders);
+      }
+      try {
+        const result = await saveIndexHtmlToGitHub(env, html);
+        return jsonResponse(result, 200, corsHeaders);
+      } catch (err) {
+        const status = err && typeof err.status === 'number' && err.status >= 400 ? err.status : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to save index' },
+          status >= 500 ? 502 : status,
+          corsHeaders
+        );
+      }
+    }
+
+    // POST /publish -> commits content/books/<slug>.json and inserts link into content/index.html via GitHub API
     if (request.method === 'POST' && url.pathname === '/publish') {
-      const configuredEmails = (env.ALLOWED_EMAILS || '')
-        .split(',')
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-      if (configuredEmails.length === 0) {
+      if (!hasAllowedEmailsConfigured(env)) {
         return jsonResponse(
           { error: 'Publishing requires ALLOWED_EMAILS to be configured on the Worker' },
           403,
@@ -1269,7 +1397,7 @@ export default {
       }
 
       const rawBookHtml = body && typeof body.bookHtml === 'string' ? body.bookHtml : '';
-      const bookHtml = rawBookHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+      const bookHtml = stripScriptTags(rawBookHtml);
       const classesCss = body && typeof body.classesCss === 'string' ? body.classesCss : '';
       const colorScheme = body && body.colorScheme === 'dark' ? 'dark' : 'light';
       const title =

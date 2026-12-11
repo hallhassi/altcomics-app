@@ -24,12 +24,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Assemble static site
-        run: |
-          mkdir -p _site
-          cp index.html _site/
-          cp -r public/. _site/
-          if [ -f CNAME ]; then cp CNAME _site/; fi
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build static site
+        run: node scripts/build-site.mjs
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

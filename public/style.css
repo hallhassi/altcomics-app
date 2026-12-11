@@ -107,6 +107,16 @@ body {
   cursor: pointer;
 }
 
+.toplevelbuttons .darkmode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  line-height: 1;
+}
+
 .toplevelbuttons a {
   display: inline-flex;
   align-items: center;
@@ -374,11 +384,82 @@ img {
 
 body.trash-open .tools,
 body.trash-open .books,
-body.trash-open .storage {
+body.trash-open .storage,
+body.trash-open .sitepanel {
   display: none;
 }
 
 body.trash-open .trash {
+  display: flex;
+}
+
+.sitepanel {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+  padding: 8px;
+  font-family: monospace;
+  font-size: 12px;
+}
+
+.sitepanel-label {
+  opacity: 0.7;
+}
+
+.site-index-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px;
+  border: none;
+  outline: 1px solid rgba(128, 128, 128, 0.5);
+  background: none;
+  color: inherit;
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.sitepanel-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.sitepanel button {
+  cursor: pointer;
+}
+
+.site-books-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.site-book-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.site-book-row a {
+  color: inherit;
+}
+
+.sitepanel-empty {
+  opacity: 0.6;
+}
+
+body.site-open .tools,
+body.site-open .books,
+body.site-open .storage,
+body.site-open .trash {
+  display: none;
+}
+
+body.site-open .sitepanel {
   display: flex;
 }
 
@@ -389,6 +470,8 @@ body.trash-open .trash {
 .share-preview .storage,
 .share-preview .trash,
 .share-preview .trashbutton,
+.share-preview .sitepanel,
+.share-preview .sitebutton,
 .share-preview .new,
 .share-preview .url,
 .share-preview .publish,
@@ -401,6 +484,8 @@ body.preview-mode .r2-tooltip,
 body.preview-mode .storage,
 body.preview-mode .trash,
 body.preview-mode .trashbutton,
+body.preview-mode .sitepanel,
+body.preview-mode .sitebutton,
 body.preview-mode .authbtn,
 body.preview-mode .share,
 body.preview-mode .pdf,
