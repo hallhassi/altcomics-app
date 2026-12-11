@@ -1,0 +1,129 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAllowedOwner() {
+      return isVerified() && request.auth.token.email == 'blaise.larmee@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShareId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidColorScheme(val) {
+      return val is string && val.size() <= 10 && val in ['light', 'dark'];
+    }
+
+    // Validation Blueprint: Workspace (synced with firebase-blueprint.json)
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'booksHtml', 'classesHtml', 'colorScheme', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'booksHtml', 'classesHtml', 'storageHtml', 'trashHtml', 'colorScheme', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.booksHtml is string && data.booksHtml.size() <= 500000
+        && data.classesHtml is string && data.classesHtml.size() <= 50000
+        && (!('storageHtml' in data) || (data.storageHtml is string && data.storageHtml.size() <= 150000))
+        && (!('trashHtml' in data) || (data.trashHtml is string && data.trashHtml.size() <= 150000))
+        && isValidColorScheme(data.colorScheme)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SharedBook (synced with firebase-blueprint.json)
+    function isValidSharedBook(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'bookHtml', 'classesCss', 'colorScheme', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'bookHtml', 'classesCss', 'colorScheme', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() <= 120
+        && data.bookHtml is string && data.bookHtml.size() <= 400000
+        && data.classesCss is string && data.classesCss.size() <= 50000
+        && isValidColorScheme(data.colorScheme)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private editor workspace (locked to account owner)
+    match /workspaces/{userId} {
+      allow get: if isAllowedOwner() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isAllowedOwner()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidWorkspace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAllowedOwner()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidWorkspace(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['booksHtml', 'classesHtml', 'storageHtml', 'trashHtml', 'colorScheme', 'updatedAt'])
+        );
+
+      allow delete: if isAllowedOwner()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Read-only shareable book links (public get by unguessable shareId; writes locked to account owner)
+    match /shares/{shareId} {
+      allow get: if isValidShareId(shareId);
+      allow list: if false;
+
+      allow create: if isAllowedOwner()
+        && isValidShareId(shareId)
+        && isValidSharedBook(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAllowedOwner()
+        && isValidShareId(shareId)
+        && isValidSharedBook(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'bookHtml', 'classesCss', 'colorScheme', 'updatedAt'])
+        );
+
+      allow delete: if isAllowedOwner()
+        && isValidShareId(shareId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

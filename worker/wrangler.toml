@@ -1,0 +1,22 @@
+name = "altcomics-r2-worker"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+[[r2_buckets]]
+binding = "IMAGES_BUCKET"
+bucket_name = "altcomics-images"
+
+[vars]
+FIREBASE_PROJECT_ID = "massive-sign-3k4jk"
+PUBLIC_BASE_URL = "https://img.altcomics.org"
+ALLOWED_ORIGINS = "https://ais-dev-xaanmvnv7jjkgw2pbxuycl-776007494289.us-west2.run.app,https://ais-pre-xaanmvnv7jjkgw2pbxuycl-776007494289.us-west2.run.app,https://altcomics.org,https://www.altcomics.org"
+ALLOWED_EMAILS = "blaise.larmee@gmail.com"
+MAX_BUCKET_GB = "9"
+R2_BUCKET_NAME = "altcomics-images"
+# Optional for live writes/reads counters in .r2 (add CF_API_TOKEN as an encrypted Secret in Cloudflare):
+# CF_ACCOUNT_ID = "your-cloudflare-account-id"
+# BILLING_CYCLE_DAY = "8"
+# For publishing static book pages via GitHub API (add GITHUB_TOKEN as an encrypted Secret in Cloudflare):
+# GITHUB_REPO = "your-github-username/your-repo-name"
+# GITHUB_BRANCH = "main"
+# SITE_BASE_URL = "https://altcomics.org"

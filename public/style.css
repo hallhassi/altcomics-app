@@ -1,0 +1,397 @@
+html[data-app-mode] * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+body {
+  margin: 0;
+}
+
+.toplevel {
+  position: relative;
+  z-index: 10;
+  padding: 8px;
+}
+
+.tools {
+  position: sticky;
+  top: 8px;
+  z-index: 10;
+  width: fit-content;
+  height: 0;
+  overflow: visible;
+  padding: 0 8px;
+  align-items: flex-start;
+}
+
+.tools > * {
+  flex-shrink: 0;
+}
+
+.pagenumbers {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pagenumbers.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.book > .url {
+  align-self: stretch;
+  min-height: 1.4em;
+  padding: 2px 6px;
+  margin-top: 8px;
+  outline: 1px solid rgba(128, 128, 128, 0.5);
+  font-family: monospace;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.book > .url:empty::before {
+  content: "url";
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.book > .publish {
+  align-self: flex-start;
+  margin-top: 8px;
+  cursor: pointer;
+}
+
+.book {
+  display: none;
+  width: 100%;
+  max-width: 800px;
+  flex-shrink: 0;
+  scroll-snap-align: center;
+}
+
+.toplevel,
+.tools,
+.classes,
+.r2,
+.books,
+.currentbook,
+.spread,
+.page,
+.new,
+.bookbuttons {
+  display: flex;
+}
+
+.toplevelbuttons {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(auto-fill, 24px);
+  height: 120px;
+  align-content: start;
+}
+
+.tools,
+.classes,
+.r2,
+.book,
+.page {
+  flex-direction: column;
+}
+
+.page,
+.newpage,
+.newspread {
+  flex: 1;
+}
+
+.toplevel,
+.toplevelbuttons,
+.tools,
+.classes,
+.bookbuttons {
+  gap: 8px;
+}
+
+.books {
+  align-items: flex-start;
+  overflow-x: auto;
+  padding-inline: max(0px, calc(50% - 400px));
+  scroll-snap-type: x mandatory;
+  gap: max(25px, calc(100vw - 800px));
+}
+
+.spread {
+  width: 100%;
+  height: 0;
+  padding-bottom: calc(11 / 17 * 100%);
+  position: relative;
+}
+
+.page {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50%;
+  min-width: 0;
+  overflow: hidden;
+  background-size: 100% 100%;
+}
+
+.page,
+.newpage:hover,
+.newspread:hover {
+  background-color: rgba(128, 128, 128, 0.2);
+  outline: 1px solid rgba(128, 128, 128, 0.5);
+}
+
+.page:nth-of-type(1) {
+  left: 0;
+}
+
+.page:nth-of-type(2) {
+  left: 50%;
+}
+
+.ghost {
+  visibility: hidden;
+}
+
+.page[data-page-number]::after {
+  content: attr(data-page-number);
+  position: absolute;
+  bottom: 2.5%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.new {
+  width: 100%;
+  height: 50px;
+  margin: 40px 0;
+  flex-flow: column-reverse;
+}
+
+.newpage,
+.newspread {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+  border: none;
+  background: none;
+}
+
+.newpage:before {
+  content: "+";
+}
+
+.newspread:before {
+  content: "++";
+}
+
+.input {
+  margin:10% 1em;
+}
+
+/* .page > :first-child {
+  margin-top: 5%;
+  padding-top: 5%;
+}
+
+.page > :last-child {
+  margin-bottom: 5%;
+  padding-bottom: 5%;
+} */
+
+img {
+  display: block;
+  max-width: 100%;
+  flex: 1 1 0px;
+  min-height: 0;
+  object-fit: cover;
+}
+
+.spread > img {
+  position: absolute;
+  z-index: -1;
+  padding: 0;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  margin: 0;
+}
+
+.bookbutton {
+  position: relative;
+  width: 80px;
+  height: 110px;
+  padding: 0;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.bookbutton .page {
+  width: 100%;
+}
+
+.bookbutton .page::after {
+  display: none;
+}
+
+.book.newbook {
+  display: none;
+}
+
+.userclass,
+.newclass {
+  min-width: 60px;
+  min-height: 1.4em;
+  padding: 2px 6px;
+  outline: 1px solid rgba(128, 128, 128, 0.5);
+  cursor: pointer;
+  white-space: pre-wrap;
+  font-family: monospace;
+  font-size: 12px;
+}
+
+.newclass:empty:before {
+  content: "+";
+  opacity: 0.5;
+}
+
+.preselected,
+.droppable {
+  outline: 1px dotted;
+}
+
+.bookbutton.currentbookbutton,
+.selected {
+  outline: 1px solid;
+}
+
+.r2 {
+  font-family: monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.r2-tooltip {
+  display: none;
+  position: fixed;
+  z-index: 100;
+  padding: 6px 8px;
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre;
+  background: Canvas;
+  color: CanvasText;
+  outline: 1px solid rgba(128, 128, 128, 0.5);
+  pointer-events: none;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+}
+
+.r2-tooltip.visible {
+  display: block;
+}
+
+.storage {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 170px;
+  padding: 8px;
+  gap: 8px;
+}
+
+.trash {
+  display: none;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 170px;
+  padding: 8px;
+  gap: 8px;
+}
+
+.emptytrash {
+  align-self: flex-start;
+  cursor: pointer;
+}
+
+.storage img,
+.trash img {
+  flex: none;
+  width: 170px;
+  height: 170px;
+  object-fit: cover;
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 170px 170px;
+}
+
+body.trash-open .tools,
+body.trash-open .books,
+body.trash-open .storage {
+  display: none;
+}
+
+body.trash-open .trash {
+  display: flex;
+}
+
+.share-preview .bookbuttons,
+.share-preview .tools,
+.share-preview .classes,
+.share-preview .r2,
+.share-preview .storage,
+.share-preview .trash,
+.share-preview .trashbutton,
+.share-preview .new,
+.share-preview .url,
+.share-preview .publish {
+  display: none;
+}
+
+.share-preview .toplevelbuttons {
+  height: auto;
+}
+
+.share-preview .book {
+  display: flex;
+}
+
+.share-message {
+  padding: 140px 20px;
+  text-align: center;
+  font-family: monospace;
+  font-size: 13px;
+}
+
+
+img.selected {
+opacity: .5;
+
+}

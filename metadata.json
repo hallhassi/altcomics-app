@@ -1,0 +1,6 @@
+{
+  "name": "altcomics",
+  "description": "Minimalist WYSIWYG book and comics spread editor with PDF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

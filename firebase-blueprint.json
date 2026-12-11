@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "A signed-in user's private book editor workspace containing books HTML, user CSS classes HTML, and theme preference.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "booksHtml": {
+          "type": "string",
+          "description": "Dehydrated HTML of the user's books container (image blob URLs stripped; remote URLs preserved).",
+          "maxLength": 500000
+        },
+        "classesHtml": {
+          "type": "string",
+          "description": "Clean HTML of the user's custom CSS class pills.",
+          "maxLength": 50000
+        },
+        "storageHtml": {
+          "type": "string",
+          "description": "Dehydrated HTML of the user's image storage tray.",
+          "maxLength": 150000
+        },
+        "trashHtml": {
+          "type": "string",
+          "description": "Dehydrated HTML of the user's trashed images.",
+          "maxLength": 150000
+        },
+        "colorScheme": {
+          "type": "string",
+          "description": "UI color scheme preference.",
+          "enum": ["light", "dark"],
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest workspace update."
+        }
+      },
+      "required": ["ownerId", "booksHtml", "classesHtml", "colorScheme", "createdAt", "updatedAt"]
+    },
+    "SharedBook": {
+      "title": "SharedBook",
+      "description": "A read-only shareable snapshot of a single book and its compiled user CSS classes, accessible by unguessable shareId.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the book owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Optional short label for the shared book.",
+          "maxLength": 120
+        },
+        "bookHtml": {
+          "type": "string",
+          "description": "Clean outerHTML of the single shared book element.",
+          "maxLength": 400000
+        },
+        "classesCss": {
+          "type": "string",
+          "description": "Compiled CSS rules from the owner's custom classes needed to render the shared book.",
+          "maxLength": 50000
+        },
+        "colorScheme": {
+          "type": "string",
+          "description": "Theme preference for rendering the shared book.",
+          "enum": ["light", "dark"],
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the share link was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the shared book snapshot was last updated."
+        }
+      },
+      "required": ["ownerId", "title", "bookHtml", "classesCss", "colorScheme", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{userId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Private per-user editor workspace keyed by Firebase Auth UID."
+    },
+    "/shares/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedBook" },
+      "description": "Read-only shareable book snapshots fetched individually by unguessable shareId."
+    }
+  }
+}

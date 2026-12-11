@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>altcomics</title>
+    <meta name="description" content="Minimalist WYSIWYG book and comics spread editor with PDF export." />
+    <meta property="og:title" content="altcomics" />
+    <meta property="og:description" content="Minimalist WYSIWYG book and comics spread editor with PDF export." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="color-scheme" content="light" />
+    <style id="user-classes-style"></style>
+    <style>
+      html[data-app-mode] #site { display: none !important; }
+      main#site { text-align: center; }
+      main#site > * { display: block; padding: 1em; }
+    </style>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const host = location.hostname;
+        const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
+        const isShare = params.has('share');
+        const isEdit = !isShare && (params.has('edit') || (isDevHost && !params.has('home')));
+        const mode = isShare ? 'share' : isEdit ? 'edit' : 'site';
+        window.__ALTCOMICS_MODE__ = mode;
+        if (mode !== 'site') {
+          document.documentElement.dataset.appMode = mode;
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = './style.css';
+          document.head.appendChild(link);
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <main id="site">
+      <h1>altcomics</h1>
+      <p>altcomics is seeking submissions for its christmas issue. due dates are dec 12 for print (USA only) and dec 18 for web. email blaiselarmee@gmail.com</p>
+      <h2>issues</h2>
+      <a href="260918.html">260918</a>
+      <h2>links</h2>
+      <a href="https://altcomics.tumblr.com">tumblr</a>
+      <a href="https://instagram.com/altcomics2">instagram</a>
+    </main>
+    <script>
+      (() => {
+        const mode = window.__ALTCOMICS_MODE__;
+        if (mode === 'site') return;
+        const site = document.getElementById('site');
+        if (site) site.remove();
+        const scripts =
+          mode === 'share'
+            ? ['./db.js', './firebase.js', './editor.js']
+            : ['./db.js', './pdf.js', './firebase.js', './editor.js'];
+        for (const src of scripts) {
+          const s = document.createElement('script');
+          s.src = src;
+          s.async = false;
+          document.body.appendChild(s);
+        }
+      })();
+    </script>
+  </body>
+</html>

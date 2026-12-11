@@ -1,0 +1,1305 @@
+/**
+ * Cloudflare Worker for authenticated R2 image uploads, deletes, and usage stats.
+ *
+ * Bindings & Environment Variables (configure in Cloudflare Dashboard or wrangler.toml):
+ * - R2 Bucket Binding: IMAGES_BUCKET
+ * - Var: FIREBASE_PROJECT_ID (e.g. "massive-sign-3k4jk")
+ * - Var: PUBLIC_BASE_URL     (e.g. "https://img.altcomics.org")
+ * - Var: ALLOWED_ORIGINS     (comma-separated origins, e.g. dev URL, shared URL, custom domain)
+ * - Var: ALLOWED_EMAILS      (optional comma-separated Google emails allowed to upload/delete/view usage)
+ * - Var: MAX_BUCKET_GB       (optional hard storage ceiling in GB, defaults to 9; set 0 to disable)
+ * - Var: CF_ACCOUNT_ID       (optional Cloudflare Account ID for GraphQL R2 usage stats)
+ * - Secret: CF_API_TOKEN     (optional Cloudflare API Token with Account Analytics: Read)
+ * - Var: R2_BUCKET_NAME      (optional bucket name for GraphQL filter, defaults to "altcomics-images")
+ * - Var: BILLING_CYCLE_DAY   (optional UTC day of month 1-28 when your Cloudflare billing cycle resets)
+ * - Secret: GITHUB_TOKEN     (GitHub PAT with Contents: Read and write for publishing books)
+ * - Var: GITHUB_REPO         (GitHub repository in "owner/repo" format for publishing books)
+ * - Var: GITHUB_BRANCH       (optional branch name; defaults to repository default branch)
+ * - Var: SITE_BASE_URL       (optional public site URL, defaults to "https://altcomics.org")
+ */
+
+const JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+const CF_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB per image
+const DEFAULT_MAX_BUCKET_GB = 9; // Safe buffer under R2's 10 GB free tier
+const FREE_STORAGE_LIMIT_BYTES = 10_000_000_000; // 10 GB
+const FREE_WRITES_LIMIT = 1_000_000; // 1M Class A ops / month
+const FREE_READS_LIMIT = 10_000_000; // 10M Class B ops / month
+const FREE_TRANSFORMATIONS_LIMIT = 5_000; // 5K unique image transformations / month
+const USAGE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes for bucket.list() fallback
+const GRAPHQL_CACHE_TTL_MS = 55 * 1000; // 55 seconds for GraphQL usage response
+const UID_RE = /^[a-zA-Z0-9_\-]{1,128}$/;
+const FILE_RE = /^[a-zA-Z0-9_\-]{1,128}\.[a-z0-9]{2,5}$/;
+const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const GITHUB_REPO_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+const GITHUB_BRANCH_RE = /^[a-zA-Z0-9._\/-]{1,128}$/;
+const MAX_PUBLISH_HTML_BYTES = 1_000_000;
+const MAX_PUBLISH_CSS_BYTES = 100_000;
+const RESERVED_SLUGS = new Set([
+  'index',
+  '404',
+  'style',
+  'editor',
+  'db',
+  'pdf',
+  'firebase',
+  'firebase-applet-config',
+  'cname',
+]);
+
+const EXT_BY_MIME = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+  'image/bmp': 'bmp',
+  'image/apng': 'apng',
+  'image/x-icon': 'ico',
+};
+
+const CLASS_B_ACTIONS = new Set([
+  'HeadBucket',
+  'HeadObject',
+  'GetObject',
+  'UsageSummary',
+  'GetBucketEncryption',
+  'GetBucketLocation',
+  'GetBucketCors',
+  'GetBucketLifecycleConfiguration',
+  'GetBucketDomain',
+  'ReportUsageSummary',
+]);
+
+const FREE_ACTIONS = new Set([
+  'DeleteObject',
+  'DeleteObjects',
+  'DeleteBucket',
+  'AbortMultipartUpload',
+]);
+
+let jwksCache = { keys: null, expiresAt: 0 };
+let bucketUsageCache = { bytes: null, expiresAt: 0 };
+let graphqlUsageCache = { data: null, expiresAt: 0 };
+let transformationsSchemaCache = null;
+
+function base64UrlToUint8Array(str) {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function decodeJwtPart(part) {
+  const json = new TextDecoder().decode(base64UrlToUint8Array(part));
+  return JSON.parse(json);
+}
+
+async function getFirebasePublicKeys(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && jwksCache.keys && now < jwksCache.expiresAt) return jwksCache.keys;
+
+  const res = await fetch(JWKS_URL);
+  if (!res.ok) throw new Error('Unable to fetch Firebase public keys');
+
+  const cc = res.headers.get('cache-control') || '';
+  const maxAgeMatch = /max-age=(\d+)/.exec(cc);
+  const ttlMs = (maxAgeMatch ? Number(maxAgeMatch[1]) : 3600) * 1000;
+
+  const body = await res.json();
+  jwksCache = { keys: body.keys || [], expiresAt: now + ttlMs };
+  return jwksCache.keys;
+}
+
+async function verifyFirebaseToken(authHeader, rawProjectId) {
+  const projectId = (rawProjectId || '').trim().replace(/^["']|["']$/g, '');
+  if (!projectId) return { error: 'missing_firebase_project_id' };
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return { error: 'missing_auth_header' };
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return { error: 'malformed_jwt' };
+
+  let header;
+  let payload;
+  try {
+    header = decodeJwtPart(parts[0]);
+    payload = decodeJwtPart(parts[1]);
+  } catch {
+    return { error: 'invalid_jwt_encoding' };
+  }
+
+  if (header.alg !== 'RS256' || !header.kid) return { error: 'invalid_jwt_header' };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== projectId) return { error: 'project_id_mismatch' };
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) return { error: 'issuer_mismatch' };
+  if (!UID_RE.test(payload.sub || '')) return { error: 'invalid_sub' };
+  if (payload.email_verified !== true) return { error: 'email_unverified' };
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return { error: 'token_expired' };
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return { error: 'token_iat_future' };
+
+  let keys = await getFirebasePublicKeys(false);
+  let jwk = keys.find((k) => k.kid === header.kid);
+  if (!jwk) {
+    keys = await getFirebasePublicKeys(true);
+    jwk = keys.find((k) => k.kid === header.kid);
+  }
+  if (!jwk) return { error: 'kid_not_found' };
+
+  const cryptoKey = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
+
+  const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+  const signature = base64UrlToUint8Array(parts[2]);
+  const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', cryptoKey, signature, signingInput);
+  return valid ? { user: payload } : { error: 'invalid_signature' };
+}
+
+function isEmailAllowed(user, env) {
+  const allowed = (env.ALLOWED_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
+  return Boolean(email && allowed.includes(email));
+}
+
+function getMaxBucketBytes(env) {
+  const raw = env.MAX_BUCKET_GB;
+  const gb = raw === undefined || raw === null || String(raw).trim() === ''
+    ? DEFAULT_MAX_BUCKET_GB
+    : Number(raw);
+  if (!Number.isFinite(gb) || gb <= 0) return 0;
+  return Math.floor(gb * 1_000_000_000);
+}
+
+async function getBucketUsedBytes(bucket) {
+  const now = Date.now();
+  if (bucketUsageCache.bytes !== null && now < bucketUsageCache.expiresAt) {
+    return bucketUsageCache.bytes;
+  }
+
+  let total = 0;
+  let cursor;
+  for (let page = 0; page < 100; page++) {
+    const listed = await bucket.list({ cursor, limit: 1000 });
+    for (const obj of listed.objects) {
+      total += obj.size || 0;
+    }
+    if (!listed.truncated) break;
+    cursor = listed.cursor;
+  }
+
+  bucketUsageCache = { bytes: total, expiresAt: now + USAGE_CACHE_TTL_MS };
+  return total;
+}
+
+function getBillingWindowStart(env, nowDate) {
+  const cycleDay = Number(env.BILLING_CYCLE_DAY);
+  if (Number.isInteger(cycleDay) && cycleDay >= 1 && cycleDay <= 28) {
+    const year = nowDate.getUTCFullYear();
+    const month = nowDate.getUTCMonth();
+    const start =
+      nowDate.getUTCDate() >= cycleDay
+        ? new Date(Date.UTC(year, month, cycleDay, 0, 0, 0))
+        : new Date(Date.UTC(year, month - 1, cycleDay, 0, 0, 0));
+    // Cloudflare R2 analytics datasets allow at most 31 days per query
+    const minStart = new Date(nowDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+    return start < minStart ? minStart : start;
+  }
+  return new Date(nowDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+}
+
+async function getR2UsageReport(env) {
+  const now = Date.now();
+  if (graphqlUsageCache.data && now < graphqlUsageCache.expiresAt) {
+    return graphqlUsageCache.data;
+  }
+
+  const accountId = (env.CF_ACCOUNT_ID || '').trim().replace(/^["']|["']$/g, '');
+  const apiToken = (env.CF_API_TOKEN || '').trim().replace(/^["']|["']$/g, '');
+  const bucketName = (env.R2_BUCKET_NAME || 'altcomics-images').trim().replace(/^["']|["']$/g, '');
+
+  if (!accountId || !apiToken) {
+    const storageBytes = await getBucketUsedBytes(env.IMAGES_BUCKET);
+    return {
+      storageBytes,
+      storageLimitBytes: FREE_STORAGE_LIMIT_BYTES,
+      writes: null,
+      writesLimit: FREE_WRITES_LIMIT,
+      reads: null,
+      readsLimit: FREE_READS_LIMIT,
+      transformations: null,
+      transformationsLimit: FREE_TRANSFORMATIONS_LIMIT,
+      analyticsConfigured: false,
+    };
+  }
+
+  const nowDate = new Date(now);
+  const opsStart = getBillingWindowStart(env, nowDate).toISOString();
+  const storageStart = new Date(now - 48 * 60 * 60 * 1000).toISOString();
+  const end = nowDate.toISOString();
+
+  const query = `
+    query R2Usage($accountTag: String!, $bucketName: String!, $opsStart: Time!, $storageStart: Time!, $end: Time!) {
+      viewer {
+        accounts(filter: { accountTag: $accountTag }) {
+          r2OperationsAdaptiveGroups(
+            limit: 1000
+            filter: {
+              bucketName: $bucketName
+              datetime_geq: $opsStart
+              datetime_leq: $end
+            }
+          ) {
+            sum {
+              requests
+            }
+            dimensions {
+              actionType
+            }
+          }
+          r2StorageAdaptiveGroups(
+            limit: 1
+            orderBy: [datetime_DESC]
+            filter: {
+              bucketName: $bucketName
+              datetime_geq: $storageStart
+              datetime_leq: $end
+            }
+          ) {
+            dimensions {
+              datetime
+            }
+            max {
+              payloadSize
+              metadataSize
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const res = await fetch(CF_GRAPHQL_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      query,
+      variables: {
+        accountTag: accountId,
+        bucketName,
+        opsStart,
+        storageStart,
+        end,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Cloudflare GraphQL error (${res.status})`);
+  }
+
+  const body = await res.json();
+  if (Array.isArray(body.errors) && body.errors.length > 0) {
+    throw new Error(body.errors[0].message || 'Cloudflare GraphQL query error');
+  }
+
+  const account = body?.data?.viewer?.accounts?.[0] || {};
+  const opGroups = Array.isArray(account.r2OperationsAdaptiveGroups)
+    ? account.r2OperationsAdaptiveGroups
+    : [];
+  const storageGroups = Array.isArray(account.r2StorageAdaptiveGroups)
+    ? account.r2StorageAdaptiveGroups
+    : [];
+
+  let writes = 0;
+  let reads = 0;
+  const actions = {};
+  for (const row of opGroups) {
+    const action = row?.dimensions?.actionType || '';
+    const count = Number(row?.sum?.requests || 0);
+    if (!count) continue;
+    if (action) actions[action] = (actions[action] || 0) + count;
+    if (FREE_ACTIONS.has(action)) continue;
+    if (CLASS_B_ACTIONS.has(action)) reads += count;
+    else writes += count;
+  }
+
+  let storageBytes = 0;
+  if (storageGroups.length > 0 && storageGroups[0]?.max) {
+    storageBytes =
+      Number(storageGroups[0].max.payloadSize || 0) +
+      Number(storageGroups[0].max.metadataSize || 0);
+  } else if (bucketUsageCache.bytes !== null) {
+    storageBytes = bucketUsageCache.bytes;
+  }
+
+  const transformations = await getImageTransformationsCount(accountId, apiToken, opsStart, end);
+
+  const report = {
+    storageBytes,
+    storageLimitBytes: FREE_STORAGE_LIMIT_BYTES,
+    writes,
+    writesLimit: FREE_WRITES_LIMIT,
+    reads,
+    readsLimit: FREE_READS_LIMIT,
+    transformations,
+    transformationsLimit: FREE_TRANSFORMATIONS_LIMIT,
+    actions,
+    analyticsConfigured: true,
+  };
+
+  graphqlUsageCache = { data: report, expiresAt: now + GRAPHQL_CACHE_TTL_MS };
+  return report;
+}
+
+const GQL_TYPE_SELECTION =
+  'kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } }';
+
+function unwrapGraphQLType(typeObj) {
+  let cur = typeObj;
+  while (cur && !cur.name && cur.ofType) cur = cur.ofType;
+  return cur ? { kind: cur.kind || null, name: cur.name || null } : { kind: null, name: null };
+}
+
+function isNumericGraphQLType(typeObj) {
+  const { kind, name } = unwrapGraphQLType(typeObj);
+  if (!name) return false;
+  if (kind && kind !== 'SCALAR') return false;
+  return /^(Int|Float|int\d*|uint\d*|float\d*|BigInt|Number)$/i.test(name);
+}
+
+function pickBestMetricField(fieldsList, requireKeyword = false) {
+  const numeric = (fieldsList || []).filter((f) => isNumericGraphQLType(f.type));
+  if (numeric.length === 0) return null;
+  const preferred = [
+    /unique.*transform/i,
+    /transform/i,
+    /^uniques?$/i,
+    /^uniqueImages$/i,
+    /^(requests|images|count|total|value)$/i,
+  ];
+  for (const re of preferred) {
+    const match = numeric.find((f) => re.test(f.name));
+    if (match) return match;
+  }
+  if (requireKeyword) return null;
+  const nonSize = numeric.find(
+    (f) => !/(byte|size|width|height|status|code|duration|latency|time|date|sample)/i.test(f.name)
+  );
+  return nonSize || null;
+}
+
+async function runCloudflareGraphQL(apiToken, query, variables = {}) {
+  const res = await fetch(CF_GRAPHQL_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  if (Array.isArray(body.errors) && body.errors.length > 0) return null;
+  return body.data || null;
+}
+
+async function buildTransformationsSpec(apiToken, field) {
+  const itemTypeName = unwrapGraphQLType(field.type).name;
+  if (!itemTypeName) return null;
+
+  const filterArg = (field.args || []).find((a) => a.name === 'filter');
+  const filterTypeName = filterArg ? unwrapGraphQLType(filterArg.type).name : null;
+  const hasLimit = (field.args || []).some((a) => a.name === 'limit');
+
+  const details = await runCloudflareGraphQL(
+    apiToken,
+    `query ($itemType: String!, $filterType: String!) {
+      itemType: __type(name: $itemType) {
+        fields { name type { ${GQL_TYPE_SELECTION} } }
+      }
+      filterType: __type(name: $filterType) {
+        inputFields { name type { ${GQL_TYPE_SELECTION} } }
+      }
+    }`,
+    { itemType: itemTypeName, filterType: filterTypeName || '' }
+  );
+
+  const itemFields = details?.itemType?.fields || [];
+  const filterFieldMap = new Map(
+    (details?.filterType?.inputFields || []).map((f) => [f.name, unwrapGraphQLType(f.type).name])
+  );
+
+  const filterPairs = [
+    { startField: 'datetime_geq', endField: 'datetime_leq', kind: 'datetime' },
+    { startField: 'datetime_geq', endField: 'datetime_lt', kind: 'datetime' },
+    { startField: 'date_geq', endField: 'date_leq', kind: 'date' },
+    { startField: 'date_geq', endField: 'date_lt', kind: 'dateLt' },
+    { startField: 'datetimeHour_geq', endField: 'datetimeHour_leq', kind: 'datetimeHour' },
+    { startField: 'datetimeMinute_geq', endField: 'datetimeMinute_leq', kind: 'datetimeMinute' },
+  ];
+  let filterSpec = null;
+  for (const pair of filterPairs) {
+    const startType = filterFieldMap.get(pair.startField);
+    const endType = filterFieldMap.get(pair.endField);
+    if (startType && endType) {
+      filterSpec = { ...pair, startType, endType };
+      break;
+    }
+  }
+
+  let selection = null;
+  let valuePath = null;
+
+  const strongDirect = itemFields.find(
+    (f) => isNumericGraphQLType(f.type) && /(unique.*transform|transform|^uniques?$)/i.test(f.name)
+  );
+  if (strongDirect) {
+    selection = strongDirect.name;
+    valuePath = [strongDirect.name];
+  } else {
+    const containerNames = ['sum', 'uniq', 'max'];
+    const containers = containerNames
+      .map((name) => {
+        const cf = itemFields.find((f) => f.name === name);
+        const typeName = cf ? unwrapGraphQLType(cf.type).name : null;
+        return typeName ? { name, typeName } : null;
+      })
+      .filter(Boolean);
+
+    if (containers.length > 0) {
+      const subQuery = containers
+        .map((c, idx) => `c${idx}: __type(name: "${c.typeName}") { fields { name type { ${GQL_TYPE_SELECTION} } } }`)
+        .join('\n');
+      const subData = await runCloudflareGraphQL(apiToken, `query { ${subQuery} }`);
+      if (subData) {
+        for (let idx = 0; idx < containers.length; idx++) {
+          const metric = pickBestMetricField(subData[`c${idx}`]?.fields || [], false);
+          if (metric) {
+            selection = `${containers[idx].name} { ${metric.name} }`;
+            valuePath = [containers[idx].name, metric.name];
+            break;
+          }
+        }
+      }
+    }
+
+    if (!selection) {
+      const fallbackDirect = pickBestMetricField(itemFields, false);
+      if (fallbackDirect) {
+        selection = fallbackDirect.name;
+        valuePath = [fallbackDirect.name];
+      }
+    }
+  }
+
+  if (!selection || !valuePath) return null;
+
+  return {
+    fieldName: field.name,
+    hasLimit,
+    filterSpec,
+    selection,
+    valuePath,
+    aggregateMode: /accumulated/i.test(field.name) ? 'max' : 'sum',
+  };
+}
+
+async function discoverTransformationsSpecs(apiToken) {
+  const accountIntrospection = await runCloudflareGraphQL(
+    apiToken,
+    `query {
+      lower: __type(name: "account") {
+        fields {
+          name
+          args { name type { ${GQL_TYPE_SELECTION} } }
+          type { ${GQL_TYPE_SELECTION} }
+        }
+      }
+      upper: __type(name: "Account") {
+        fields {
+          name
+          args { name type { ${GQL_TYPE_SELECTION} } }
+          type { ${GQL_TYPE_SELECTION} }
+        }
+      }
+    }`
+  );
+
+  const fields = accountIntrospection?.lower?.fields || accountIntrospection?.upper?.fields || [];
+  if (fields.length === 0) return [];
+
+  const preferredNames = [
+    'imagesUniqueTransformations',
+    'imagesUniqueTransformationsAccumulatedSinceStartOfMonth',
+    'imagesUniqueTransformationsAdaptiveGroups',
+    'imagesUniqueTransformations1dGroups',
+    'imagesTransformationsAdaptiveGroups',
+    'imagesResizingRequests1dGroups',
+    'imageResizingRequests1dGroups',
+    'imagesResizingRequests1mGroups',
+    'imageResizingRequests1mGroups',
+  ];
+  const candidates = [];
+  const seen = new Set();
+  for (const name of preferredNames) {
+    const match = fields.find((f) => f.name === name);
+    if (match && !seen.has(match.name)) {
+      candidates.push(match);
+      seen.add(match.name);
+    }
+  }
+  for (const f of fields) {
+    if (!seen.has(f.name) && /image.*(transform|resiz)|unique.*transform/i.test(f.name)) {
+      candidates.push(f);
+      seen.add(f.name);
+    }
+  }
+
+  const specs = [];
+  for (const candidate of candidates.slice(0, 6)) {
+    const spec = await buildTransformationsSpec(apiToken, candidate);
+    if (spec) specs.push(spec);
+  }
+  return specs;
+}
+
+async function queryTransformationsWithSpec(spec, accountId, apiToken, opsStart, end) {
+  const argParts = [];
+  const varDefs = ['$accountTag: String!'];
+  const variables = { accountTag: accountId };
+
+  if (spec.hasLimit) argParts.push('limit: 1000');
+  if (spec.filterSpec) {
+    const { startField, endField, startType, endType, kind } = spec.filterSpec;
+    varDefs.push(`$start: ${startType}!`, `$end: ${endType}!`);
+    argParts.push(`filter: { ${startField}: $start, ${endField}: $end }`);
+
+    if (kind === 'date') {
+      variables.start = opsStart.slice(0, 10);
+      variables.end = end.slice(0, 10);
+    } else if (kind === 'dateLt') {
+      const nextDay = new Date(Date.parse(end) + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      variables.start = opsStart.slice(0, 10);
+      variables.end = nextDay;
+    } else if (kind === 'datetimeHour') {
+      variables.start = `${opsStart.slice(0, 13)}:00:00Z`;
+      variables.end = `${end.slice(0, 13)}:00:00Z`;
+    } else if (kind === 'datetimeMinute') {
+      variables.start = `${opsStart.slice(0, 16)}:00Z`;
+      variables.end = `${end.slice(0, 16)}:00Z`;
+    } else {
+      variables.start = opsStart;
+      variables.end = end;
+    }
+  }
+
+  const argsClause = argParts.length ? `(${argParts.join(', ')})` : '';
+  const query = `
+    query ImageTransformationsUsage(${varDefs.join(', ')}) {
+      viewer {
+        accounts(filter: { accountTag: $accountTag }) {
+          rows: ${spec.fieldName}${argsClause} {
+            ${spec.selection}
+          }
+        }
+      }
+    }
+  `;
+
+  const data = await runCloudflareGraphQL(apiToken, query, variables);
+  if (!data) return null;
+  const rawRows = data?.viewer?.accounts?.[0]?.rows;
+  if (rawRows === null || rawRows === undefined) return null;
+  const rows = Array.isArray(rawRows) ? rawRows : [rawRows];
+
+  let total = 0;
+  for (const row of rows) {
+    let val = row;
+    for (const key of spec.valuePath) {
+      val = val ? val[key] : null;
+    }
+    const num = Number(val || 0);
+    if (!Number.isFinite(num)) continue;
+    total = spec.aggregateMode === 'max' ? Math.max(total, num) : total + num;
+  }
+  return total;
+}
+
+async function getImageTransformationsCount(accountId, apiToken, opsStart, end) {
+  try {
+    if (transformationsSchemaCache) {
+      const cachedCount = await queryTransformationsWithSpec(
+        transformationsSchemaCache,
+        accountId,
+        apiToken,
+        opsStart,
+        end
+      );
+      if (typeof cachedCount === 'number') return cachedCount;
+      transformationsSchemaCache = null;
+    }
+
+    const specs = await discoverTransformationsSpecs(apiToken);
+    let fallbackZeroSpec = null;
+    for (const spec of specs) {
+      const count = await queryTransformationsWithSpec(spec, accountId, apiToken, opsStart, end);
+      if (typeof count !== 'number') continue;
+      if (count > 0) {
+        transformationsSchemaCache = spec;
+        return count;
+      }
+      if (!fallbackZeroSpec) fallbackZeroSpec = spec;
+    }
+    if (fallbackZeroSpec) {
+      transformationsSchemaCache = fallbackZeroSpec;
+      return 0;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isPrivateOrLocalHostname(hostname) {
+  const host = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return true;
+  }
+
+  // IPv4 private / loopback / link-local / CGNAT ranges
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseSafeExternalUrl(raw, publicBaseUrl) {
+  if (typeof raw !== 'string' || raw.length > 2048) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (isPrivateOrLocalHostname(parsed.hostname)) return null;
+
+  const base = (publicBaseUrl || '').replace(/\/+$/, '');
+  if (base && parsed.href.startsWith(`${base}/`)) return null;
+
+  return parsed;
+}
+
+async function fetchExternalImageBytes(rawUrl, publicBaseUrl) {
+  let current = parseSafeExternalUrl(rawUrl, publicBaseUrl);
+  if (!current) return { error: 'Invalid or disallowed URL', status: 400 };
+
+  let res = null;
+  for (let hop = 0; hop < 4; hop++) {
+    res = await fetch(current.href, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      },
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('Location');
+      if (!location) return { error: 'Invalid redirect', status: 502 };
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, current.href).href;
+      } catch {
+        return { error: 'Invalid redirect URL', status: 502 };
+      }
+      current = parseSafeExternalUrl(nextUrl, publicBaseUrl);
+      if (!current) return { error: 'Redirect to disallowed URL', status: 400 };
+      continue;
+    }
+    break;
+  }
+
+  if (!res || !res.ok) {
+    return { error: `Failed to fetch remote image (${res ? res.status : 0})`, status: 502 };
+  }
+
+  const contentType = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+  const ext = EXT_BY_MIME[contentType];
+  if (!ext) {
+    return { error: 'Remote URL did not return a supported image type', status: 415 };
+  }
+
+  const contentLength = Number(res.headers.get('Content-Length') || 0);
+  if (contentLength > MAX_UPLOAD_BYTES) {
+    return { error: 'Remote image exceeds 15 MB limit', status: 413 };
+  }
+
+  if (!res.body) {
+    const bytes = await res.arrayBuffer();
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_UPLOAD_BYTES) {
+      return { error: 'Invalid remote image size', status: 413 };
+    }
+    return { bytes, contentType, ext };
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_UPLOAD_BYTES) {
+      try {
+        await reader.cancel();
+      } catch {}
+      return { error: 'Remote image exceeds 15 MB limit', status: 413 };
+    }
+    chunks.push(value);
+  }
+
+  if (total === 0) {
+    return { error: 'Remote image was empty', status: 400 };
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return { bytes: merged.buffer, contentType, ext };
+}
+
+function getCorsHeaders(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  const allowed = (env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (!origin || !allowed.includes(origin)) return null;
+
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
+
+function jsonResponse(body, status, corsHeaders) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Content-Type-Options': 'nosniff',
+      ...(corsHeaders || {}),
+    },
+  });
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizePublishSlug(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/\.html?$/i, '');
+  if (!SLUG_RE.test(cleaned)) return null;
+  if (RESERVED_SLUGS.has(cleaned.toLowerCase())) return null;
+  return cleaned;
+}
+
+function decodeBase64Utf8(base64Str) {
+  const cleaned = String(base64Str || '').replace(/\s+/g, '');
+  const bin = atob(cleaned);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function buildPublishedBookDocument({ slug, title, bookHtml, classesCss, colorScheme }) {
+  const scheme = colorScheme === 'dark' ? 'dark' : 'light';
+  const safeTitle = escapeHtml(title || slug);
+  const safeCss = String(classesCss || '').replace(/<\/style/gi, '<\\/style');
+  const toggleLabel = scheme === 'dark' ? 'Light' : 'Dark';
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${safeTitle} - altcomics</title>
+    <meta name="color-scheme" content="${scheme}" />
+    <link rel="stylesheet" href="./style.css" />
+    <style id="user-classes-style">${safeCss}</style>
+  </head>
+  <body class="share-preview">
+    <div class="toplevel">
+      <div class="toplevelbuttons">
+        <button type="button" class="darkmode">${toggleLabel}</button>
+      </div>
+    </div>
+    <div class="books">${bookHtml}</div>
+    <script>
+      (() => {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        const btn = document.querySelector('.darkmode');
+        if (meta && btn) {
+          btn.addEventListener('click', () => {
+            const isDark = meta.content.trim().toLowerCase() === 'dark';
+            meta.content = isDark ? 'light' : 'dark';
+            btn.textContent = isDark ? 'Dark' : 'Light';
+          });
+        }
+        document.addEventListener(
+          'error',
+          (e) => {
+            const img = e.target;
+            if (!(img instanceof HTMLImageElement)) return;
+            const rawUrl = img.dataset.r2Url;
+            if (!rawUrl || img.dataset.r2RawFallback === '1') return;
+            const cur = img.getAttribute('src') || '';
+            if (cur.includes('/cdn-cgi/image/') && cur !== rawUrl) {
+              img.dataset.r2RawFallback = '1';
+              img.src = rawUrl;
+            }
+          },
+          true
+        );
+      })();
+    </script>
+  </body>
+</html>
+`;
+}
+
+function insertIssueLinkIntoIndexHtml(indexHtml, slug) {
+  const escapedSlugRe = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const existingLinkRe = new RegExp(`href=["'](?:\\.?\\/)?${escapedSlugRe}\\.html["']`, 'i');
+  if (existingLinkRe.test(indexHtml)) {
+    return { html: indexHtml, changed: false };
+  }
+
+  const issuesHeadingRe = /([ \t]*)(<h2\b[^>]*>\s*issues\s*<\/h2>)/i;
+  const match = issuesHeadingRe.exec(indexHtml);
+  if (!match) {
+    return { html: indexHtml, changed: false };
+  }
+
+  const indent = match[1] || '';
+  const linkTag = `<a href="${slug}.html">${escapeHtml(slug)}</a>`;
+  const updated = indexHtml.replace(issuesHeadingRe, `$1$2\n${indent}${linkTag}`);
+  return { html: updated, changed: true };
+}
+
+async function githubApiRequest(token, path, options = {}) {
+  const res = await fetch(`https://api.github.com${path}`, {
+    method: options.method || 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'altcomics-publish-worker',
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => '');
+    let msg = `GitHub API error (${res.status})`;
+    try {
+      const parsed = JSON.parse(errBody);
+      if (parsed && parsed.message) msg = `GitHub API (${res.status}): ${parsed.message}`;
+    } catch {}
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+
+  return res.json();
+}
+
+async function publishBookToGitHub(env, { slug, title, bookHtml, classesCss, colorScheme }) {
+  const token = (env.GITHUB_TOKEN || '').trim();
+  const repo = (env.GITHUB_REPO || '').trim().replace(/^["']|["']$/g, '');
+  const rawBranch = (env.GITHUB_BRANCH || '').trim().replace(/^["']|["']$/g, '');
+  const siteBaseUrl = (env.SITE_BASE_URL || 'https://altcomics.org')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\/+$/, '');
+
+  if (!token || !repo) {
+    const err = new Error('GitHub publishing is not configured on the Worker (missing GITHUB_TOKEN or GITHUB_REPO)');
+    err.status = 500;
+    throw err;
+  }
+  if (!GITHUB_REPO_RE.test(repo)) {
+    const err = new Error('Invalid GITHUB_REPO configuration');
+    err.status = 500;
+    throw err;
+  }
+
+  let branch = rawBranch;
+  if (!branch) {
+    const repoInfo = await githubApiRequest(token, `/repos/${repo}`);
+    branch = (repoInfo && repoInfo.default_branch) || 'main';
+  }
+  if (!GITHUB_BRANCH_RE.test(branch) || branch.includes('..')) {
+    const err = new Error('Invalid GITHUB_BRANCH configuration');
+    err.status = 500;
+    throw err;
+  }
+
+  const encodedBranch = branch.split('/').map(encodeURIComponent).join('/');
+  const refData = await githubApiRequest(token, `/repos/${repo}/git/ref/heads/${encodedBranch}`);
+  const headCommitSha = refData?.object?.sha;
+  if (!headCommitSha) throw new Error('Unable to resolve repository branch head');
+
+  const headCommit = await githubApiRequest(token, `/repos/${repo}/git/commits/${headCommitSha}`);
+  const baseTreeSha = headCommit?.tree?.sha;
+  if (!baseTreeSha) throw new Error('Unable to resolve base tree');
+
+  const publishedDoc = buildPublishedBookDocument({
+    slug,
+    title,
+    bookHtml,
+    classesCss,
+    colorScheme,
+  });
+
+  const bookBlob = await githubApiRequest(token, `/repos/${repo}/git/blobs`, {
+    method: 'POST',
+    body: {
+      content: publishedDoc,
+      encoding: 'utf-8',
+    },
+  });
+
+  const treeEntries = [
+    {
+      path: `public/${slug}.html`,
+      mode: '100644',
+      type: 'blob',
+      sha: bookBlob.sha,
+    },
+  ];
+
+  let indexUpdated = false;
+  try {
+    const indexFile = await githubApiRequest(
+      token,
+      `/repos/${repo}/contents/index.html?ref=${encodeURIComponent(branch)}`
+    );
+    if (indexFile && typeof indexFile.content === 'string') {
+      const currentIndexHtml = decodeBase64Utf8(indexFile.content);
+      const { html: nextIndexHtml, changed } = insertIssueLinkIntoIndexHtml(currentIndexHtml, slug);
+      if (changed) {
+        const indexBlob = await githubApiRequest(token, `/repos/${repo}/git/blobs`, {
+          method: 'POST',
+          body: {
+            content: nextIndexHtml,
+            encoding: 'utf-8',
+          },
+        });
+        treeEntries.push({
+          path: 'index.html',
+          mode: '100644',
+          type: 'blob',
+          sha: indexBlob.sha,
+        });
+        indexUpdated = true;
+      }
+    }
+  } catch (err) {
+    if (err && err.status !== 404) throw err;
+  }
+
+  const newTree = await githubApiRequest(token, `/repos/${repo}/git/trees`, {
+    method: 'POST',
+    body: {
+      base_tree: baseTreeSha,
+      tree: treeEntries,
+    },
+  });
+
+  const newCommit = await githubApiRequest(token, `/repos/${repo}/git/commits`, {
+    method: 'POST',
+    body: {
+      message: `Publish ${slug}`,
+      tree: newTree.sha,
+      parents: [headCommitSha],
+    },
+  });
+
+  await githubApiRequest(token, `/repos/${repo}/git/refs/heads/${encodedBranch}`, {
+    method: 'PATCH',
+    body: {
+      sha: newCommit.sha,
+      force: false,
+    },
+  });
+
+  return {
+    slug,
+    path: `public/${slug}.html`,
+    url: `${siteBaseUrl}/${slug}.html`,
+    indexUpdated,
+    commitSha: newCommit.sha,
+  };
+}
+
+export default {
+  async fetch(request, env) {
+    const corsHeaders = getCorsHeaders(request, env);
+
+    if (request.method === 'OPTIONS') {
+      if (!corsHeaders) return new Response('Origin not allowed', { status: 403 });
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    if (request.headers.get('Origin') && !corsHeaders) {
+      return jsonResponse({ error: 'Origin not allowed' }, 403, null);
+    }
+
+    const url = new URL(request.url);
+    const authResult = await verifyFirebaseToken(
+      request.headers.get('Authorization'),
+      env.FIREBASE_PROJECT_ID
+    );
+    if (!authResult || !authResult.user) {
+      return jsonResponse(
+        { error: 'Unauthorized', reason: authResult ? authResult.error : 'unknown' },
+        401,
+        corsHeaders
+      );
+    }
+    const user = authResult.user;
+    if (!isEmailAllowed(user, env)) {
+      return jsonResponse({ error: 'Forbidden' }, 403, corsHeaders);
+    }
+
+    const uid = user.sub;
+
+    // GET /usage -> returns R2 storage, Class A writes, and Class B reads
+    if (request.method === 'GET' && url.pathname === '/usage') {
+      try {
+        const report = await getR2UsageReport(env);
+        return jsonResponse(report, 200, corsHeaders);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to load usage' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    async function storeImageInBucket(bytes, contentType, ext) {
+      const maxBucketBytes = getMaxBucketBytes(env);
+      if (maxBucketBytes > 0) {
+        const usedBytes = await getBucketUsedBytes(env.IMAGES_BUCKET);
+        if (usedBytes + bytes.byteLength > maxBucketBytes) {
+          return jsonResponse({ error: 'Storage ceiling reached' }, 507, corsHeaders);
+        }
+      }
+
+      const filename = `${crypto.randomUUID()}.${ext}`;
+      const key = `${uid}/${filename}`;
+
+      await env.IMAGES_BUCKET.put(key, bytes, {
+        httpMetadata: {
+          contentType,
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+        customMetadata: {
+          ownerId: uid,
+        },
+      });
+
+      if (bucketUsageCache.bytes !== null) {
+        bucketUsageCache.bytes += bytes.byteLength;
+      }
+
+      const baseUrl = (env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+      return jsonResponse({ key, url: `${baseUrl}/${key}` }, 201, corsHeaders);
+    }
+
+    // POST /upload -> stores image bytes at <uid>/<uuid>.<ext> in R2
+    if (request.method === 'POST' && url.pathname === '/upload') {
+      const contentType = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      const ext = EXT_BY_MIME[contentType];
+      if (!ext) {
+        return jsonResponse({ error: 'Unsupported image content type' }, 415, corsHeaders);
+      }
+
+      const contentLength = Number(request.headers.get('Content-Length') || 0);
+      if (contentLength > MAX_UPLOAD_BYTES) {
+        return jsonResponse({ error: 'Image exceeds 15 MB limit' }, 413, corsHeaders);
+      }
+
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_UPLOAD_BYTES) {
+        return jsonResponse({ error: 'Invalid image size' }, 413, corsHeaders);
+      }
+
+      return storeImageInBucket(bytes, contentType, ext);
+    }
+
+    // POST /upload-url -> fetches a remote image URL server-side and stores it in R2
+    if (request.method === 'POST' && url.pathname === '/upload-url') {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+
+      const remoteUrl = body && typeof body.url === 'string' ? body.url.trim() : '';
+      const fetched = await fetchExternalImageBytes(remoteUrl, env.PUBLIC_BASE_URL);
+      if (fetched.error) {
+        return jsonResponse({ error: fetched.error }, fetched.status, corsHeaders);
+      }
+
+      return storeImageInBucket(fetched.bytes, fetched.contentType, fetched.ext);
+    }
+
+    // DELETE /images/<uid>/<filename> -> only lets the owner delete their own image
+    if (request.method === 'DELETE' && url.pathname.startsWith('/images/')) {
+      let key;
+      try {
+        key = decodeURIComponent(url.pathname.slice('/images/'.length));
+      } catch {
+        return jsonResponse({ error: 'Invalid path' }, 400, corsHeaders);
+      }
+      const segments = key.split('/');
+      if (segments.length !== 2 || segments[0] !== uid || !FILE_RE.test(segments[1])) {
+        return jsonResponse({ error: 'Forbidden' }, 403, corsHeaders);
+      }
+
+      await env.IMAGES_BUCKET.delete(key);
+      bucketUsageCache.bytes = null;
+      return jsonResponse({ deleted: key }, 200, corsHeaders);
+    }
+
+    // POST /publish -> commits public/<slug>.html and inserts link into index.html via GitHub API
+    if (request.method === 'POST' && url.pathname === '/publish') {
+      const configuredEmails = (env.ALLOWED_EMAILS || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      if (configuredEmails.length === 0) {
+        return jsonResponse(
+          { error: 'Publishing requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+
+      const slug = normalizePublishSlug(body && body.slug);
+      if (!slug) {
+        return jsonResponse(
+          { error: 'Invalid URL slug (use letters, numbers, hyphens, or underscores)' },
+          400,
+          corsHeaders
+        );
+      }
+
+      const rawBookHtml = body && typeof body.bookHtml === 'string' ? body.bookHtml : '';
+      const bookHtml = rawBookHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+      const classesCss = body && typeof body.classesCss === 'string' ? body.classesCss : '';
+      const colorScheme = body && body.colorScheme === 'dark' ? 'dark' : 'light';
+      const title =
+        body && typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim().slice(0, 120)
+          : slug;
+
+      if (!bookHtml || bookHtml.length > MAX_PUBLISH_HTML_BYTES) {
+        return jsonResponse({ error: 'Book HTML is empty or exceeds size limit' }, 413, corsHeaders);
+      }
+      if (classesCss.length > MAX_PUBLISH_CSS_BYTES) {
+        return jsonResponse({ error: 'Styles exceed size limit' }, 413, corsHeaders);
+      }
+
+      try {
+        const result = await publishBookToGitHub(env, {
+          slug,
+          title,
+          bookHtml,
+          classesCss,
+          colorScheme,
+        });
+        return jsonResponse(result, 200, corsHeaders);
+      } catch (err) {
+        const status = err && typeof err.status === 'number' && err.status >= 400 ? err.status : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Publish failed' },
+          status >= 500 ? 502 : status,
+          corsHeaders
+        );
+      }
+    }
+
+    return jsonResponse({ error: 'Not found' }, 404, corsHeaders);
+  },
+};
