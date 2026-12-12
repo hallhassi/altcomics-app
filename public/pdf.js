@@ -141,9 +141,6 @@
 
     const probePage = document.createElement('div');
     probePage.className = pageEl.className;
-    if (pageEl.dataset.pageNumber) {
-      probePage.dataset.pageNumber = pageEl.dataset.pageNumber;
-    }
     parent.appendChild(probePage);
 
     for (const child of Array.from(pageEl.children)) {
@@ -217,7 +214,7 @@
     ctx.restore();
   }
 
-  async function renderPageToJpeg(pageEl, storage) {
+  async function renderPageToJpeg(pageEl, storage, pageNum) {
     const canvas = document.createElement('canvas');
     canvas.width = PDF_CANVAS_W;
     canvas.height = PDF_CANVAS_H;
@@ -279,7 +276,6 @@
         );
       }
 
-      const pageNum = pageEl.dataset.pageNumber;
       if (pageNum) {
         const afterCs = getComputedStyle(pageEl, '::after');
         const probeAfterCs = getComputedStyle(probe.probePage, '::after');
@@ -391,7 +387,15 @@
     for (let i = 0; i < pages.length; i++) {
       if (onProgress) onProgress(i + 1, pages.length);
       await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 20)));
-      jpegPages.push(await renderPageToJpeg(pages[i], storage));
+      const pageEl = pages[i];
+      const pageNum =
+        i >= 2 &&
+        i < pages.length - 2 &&
+        !pageEl.classList.contains('no-page-number') &&
+        pageEl.dataset.noPageNumber !== '1'
+          ? String(i - 1)
+          : '';
+      jpegPages.push(await renderPageToJpeg(pageEl, storage, pageNum));
     }
 
     const pdfBytes = buildPdfBytes(jpegPages);

@@ -329,6 +329,10 @@
   pageNumbersBtn.className = 'pagenumbers disabled';
   pageNumbersBtn.textContent = 'page numbers';
 
+  const filenamesBtn = document.createElement('div');
+  filenamesBtn.className = 'filenames disabled';
+  filenamesBtn.textContent = 'filenames';
+
   const bookButtonsContainer = document.createElement('div');
   bookButtonsContainer.className = 'bookbuttons';
 
@@ -368,7 +372,7 @@
       pdfBtn,
       authBtn
     );
-    toolsContainer.append(pageToSpreadBtn, pageNumbersBtn, classesContainer);
+    toolsContainer.append(pageToSpreadBtn, pageNumbersBtn, filenamesBtn, classesContainer);
   }
   topLevel.append(topLevelButtons, bookButtonsContainer, r2Stats);
 
@@ -667,12 +671,46 @@
     return wrapper;
   }
 
+  function extractFilenameFromUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return '';
+    try {
+      const parsed = new URL(trimmed, window.location.href);
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      const last = segments.length > 0 ? segments[segments.length - 1] : '';
+      return last ? decodeURIComponent(last) : '';
+    } catch (_) {
+      const cleaned = trimmed.split(/[?#]/)[0];
+      const segments = cleaned.split('/').filter(Boolean);
+      const last = segments.length > 0 ? segments[segments.length - 1] : '';
+      try {
+        return last ? decodeURIComponent(last) : '';
+      } catch (__) {
+        return last;
+      }
+    }
+  }
+
+  function getImgFilename(img) {
+    if (!img || img.tagName !== 'IMG') return '';
+    const explicit = (img.dataset.filename || '').trim();
+    if (explicit) return explicit;
+    const alt = (img.alt || '').trim();
+    if (alt) return alt;
+    return extractFilenameFromUrl(img.dataset.r2Url || img.getAttribute('src') || img.src || '');
+  }
+
   function createImgElement(entry, useThumb = false) {
     const img = document.createElement('img');
     img.draggable = false;
     img.decoding = 'async';
     if (useThumb) img.loading = 'lazy';
     if (entry.alt) img.alt = entry.alt;
+    const fname =
+      (entry.filename && String(entry.filename).trim()) ||
+      extractFilenameFromUrl(entry.src || entry.r2Url || '');
+    if (fname) img.dataset.filename = fname;
     if (entry.r2Url) img.dataset.r2Url = entry.r2Url;
     if (entry.r2Key) img.dataset.r2Key = entry.r2Key;
 
@@ -707,6 +745,10 @@
   function mirrorExternalImgToR2(img, src) {
     storage.uploadUrlToR2(src).then((remote) => {
       if (!remote || !img.isConnected || img.dataset.r2Url) return;
+      if (!img.dataset.filename) {
+        const origName = extractFilenameFromUrl(src);
+        if (origName) img.dataset.filename = origName;
+      }
       img.dataset.r2Url = remote.r2Url;
       img.dataset.r2Key = remote.r2Key;
       img.src = storage.getDisplayUrl(remote.r2Url);
@@ -738,6 +780,7 @@
         r2Key: img.dataset.r2Key || null,
         src: img.dataset.imgId ? null : img.dataset.r2Url || img.getAttribute('src') || img.src || '',
         alt: img.alt || '',
+        filename: img.dataset.filename || '',
       },
       useThumb
     );
@@ -858,19 +901,26 @@
     for (const s of spreads) s.after(createNewWrapper());
   }
 
-  function syncPageNumbers(bookEl) {
-    bookEl.querySelectorAll('.page.ghost').forEach((p) => {
-      delete p.dataset.pageNumber;
-    });
-    const realPages = getRealPages(bookEl);
-    const total = realPages.length;
-    realPages.forEach((page, i) => {
-      if (i >= 2 && i < total - 2 && page.dataset.noPageNumber !== '1') {
-        page.dataset.pageNumber = String(i - 1);
-      } else {
-        delete page.dataset.pageNumber;
+  function migrateLegacyPageNumbers(root) {
+    if (!root) return;
+    if (root.classList && root.classList.contains('page')) {
+      if (root.dataset.noPageNumber === '1') {
+        root.classList.add('no-page-number');
       }
-    });
+      delete root.dataset.noPageNumber;
+      delete root.dataset.pageNumber;
+    }
+    if (root.querySelectorAll) {
+      root.querySelectorAll('.page[data-no-page-number]').forEach((p) => {
+        if (p.dataset.noPageNumber === '1') {
+          p.classList.add('no-page-number');
+        }
+        delete p.dataset.noPageNumber;
+      });
+      root.querySelectorAll('.page[data-page-number]').forEach((p) => {
+        delete p.dataset.pageNumber;
+      });
+    }
   }
 
   function getSelectedPageNumberTargets() {
@@ -926,9 +976,76 @@
       return;
     }
 
-    const anyShown = targets.some((p) => p.dataset.noPageNumber !== '1');
+    const anyShown = targets.some((p) => !p.classList.contains('no-page-number'));
     pageNumbersBtn.classList.remove('disabled');
     pageNumbersBtn.classList.toggle('selected', anyShown);
+  }
+
+  function getSelectedFilenameTargets() {
+    if (isSharePreview) return [];
+    const pages = [];
+    const seen = new Set();
+    const addPage = (p) => {
+      if (p && p.classList.contains('page') && !p.classList.contains('ghost') && !seen.has(p)) {
+        seen.add(p);
+        pages.push(p);
+      }
+    };
+
+    for (const el of getSelectedElementsInDomOrder()) {
+      if (el.classList.contains('bookbutton')) {
+        const b = getBookForButton(el);
+        if (b && !b.classList.contains('newbook')) {
+          getRealPages(b).forEach(addPage);
+        }
+      } else if (el.classList.contains('spread') && booksContainer.contains(el)) {
+        getSpreadPages(el).forEach(addPage);
+      } else if (el.classList.contains('page') && !el.classList.contains('ghost') && booksContainer.contains(el)) {
+        addPage(el);
+      } else if (booksContainer.contains(el)) {
+        const parentPage = el.closest && el.closest('.page:not(.ghost)');
+        if (parentPage) {
+          addPage(parentPage);
+        } else if (el.parentElement && el.parentElement.classList.contains('spread')) {
+          const spreadPages = getSpreadPages(el.parentElement);
+          if (spreadPages.length > 0) addPage(spreadPages[0]);
+        }
+      }
+    }
+
+    const targets = [];
+    for (const page of pages) {
+      const imgs = Array.from(page.querySelectorAll('img'));
+      const spread = page.closest('.spread');
+      if (spread) {
+        const spreadPages = getSpreadPages(spread);
+        if (spreadPages[0] === page) {
+          Array.from(spread.querySelectorAll(':scope > img')).forEach((img) => imgs.push(img));
+        }
+      }
+      const items = imgs
+        .map((img) => ({ img, filename: getImgFilename(img) }))
+        .filter((it) => Boolean(it.filename));
+      const labels = Array.from(page.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label="1"]`));
+      if (items.length > 0 || labels.length > 0) {
+        targets.push({ page, items, labels });
+      }
+    }
+    return targets;
+  }
+
+  function syncFilenamesToggleUI() {
+    if (isSharePreview) return;
+    const targets = getSelectedFilenameTargets();
+    if (targets.length === 0) {
+      filenamesBtn.classList.remove('selected');
+      filenamesBtn.classList.add('disabled');
+      return;
+    }
+
+    const anyShown = targets.some((t) => t.labels.length > 0);
+    filenamesBtn.classList.remove('disabled');
+    filenamesBtn.classList.toggle('selected', anyShown);
   }
 
   function layoutSpreads(bookEl, realPages, spreadsList) {
@@ -953,7 +1070,7 @@
     migrateLegacyBookUrl(bookEl);
     bookEl.replaceChildren(...spreads);
     syncNewButtons(bookEl);
-    syncPageNumbers(bookEl);
+    migrateLegacyPageNumbers(bookEl);
   }
 
   function createBook(isNewBook = false) {
@@ -1202,6 +1319,7 @@
   function getCleanBooksHTML() {
     const clone = inertDoc.importNode(booksContainer, true);
     stripTransientClasses(clone);
+    migrateLegacyPageNumbers(clone);
     storage.dehydrateImages(clone);
     clone.querySelectorAll('.book > .url, .book > .publish').forEach((n) => n.remove());
     clone.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
@@ -1277,6 +1395,7 @@
     if (afterSync) afterSync();
     syncClassSelectionUI();
     syncPageNumbersToggleUI();
+    syncFilenamesToggleUI();
 
     history.push(makeSnapshot());
     historyIndex++;
@@ -1341,7 +1460,7 @@
     }
     getBooks().forEach((b) => {
       migrateLegacyBookUrl(b);
-      syncPageNumbers(b);
+      migrateLegacyPageNumbers(b);
     });
     booksContainer.querySelectorAll('.page img').forEach((img) => {
       img.draggable = false;
@@ -1392,6 +1511,7 @@
     setCurrentBook();
     syncClassSelectionUI();
     syncPageNumbersToggleUI();
+    syncFilenamesToggleUI();
 
     selectedHalf = 'after';
     selectedInsertBefore = null;
@@ -1563,6 +1683,7 @@
 
     syncClassSelectionUI();
     syncPageNumbersToggleUI();
+    syncFilenamesToggleUI();
   }
 
   function setSelected(el, half = 'after', insertBefore = null) {
@@ -2276,6 +2397,7 @@
               url: saved.url,
               r2Url: saved.r2Url || null,
               r2Key: saved.r2Key || null,
+              filename: file.name || '',
             };
           }
           return { kind: 'text', text: await readFileAsText(file) };
@@ -2286,6 +2408,7 @@
     return extractImageUrlsFromDataTransfer(dt).map((src) => ({
       kind: 'img',
       src,
+      filename: extractFilenameFromUrl(src),
       mirrorToR2: true,
     }));
   }
@@ -2345,7 +2468,7 @@
           }
         }
 
-        const img = createImgElement({ src, mirrorToR2: true });
+        const img = createImgElement({ src, filename: extractFilenameFromUrl(src), mirrorToR2: true });
         nextInput = createInputDiv();
         inputEl.after(img, nextInput);
       });
@@ -2369,12 +2492,9 @@
       'currentbookbutton'
     );
     clone.removeAttribute('draggable');
-    delete clone.dataset.pageNumber;
     delete clone.dataset.shareId;
     delete clone.dataset.publishSlug;
-    clone.querySelectorAll('.page[data-page-number]').forEach((p) => {
-      delete p.dataset.pageNumber;
-    });
+    migrateLegacyPageNumbers(clone);
     if (clone.matches(INPUT_SELECTOR)) clone.contentEditable = 'false';
     stripTransientClasses(clone);
     storage.dehydrateImages(clone);
@@ -2411,6 +2531,7 @@
         r2Key,
         src: imgId ? null : r2Url || target.src,
         alt: target.alt || '',
+        filename: target.dataset.filename || '',
         isCut,
       };
     }
@@ -2849,7 +2970,7 @@
             }
             migrateLegacyBookUrl(newBook);
             syncNewButtons(newBook);
-            syncPageNumbers(newBook);
+            migrateLegacyPageNumbers(newBook);
             createdBooks.push(newBook);
           }
           consumeCutClipboard(clipId, clip);
@@ -3272,7 +3393,7 @@
 
         booksContainer.replaceChildren(bookEl);
         storage.hydrateImages(bookEl);
-        syncPageNumbers(bookEl);
+        migrateLegacyPageNumbers(bookEl);
       } catch (err) {
         console.error('Failed to load shared book:', err);
         msg.textContent = 'Unable to load shared book.';
@@ -3464,7 +3585,7 @@
       bookClone.classList.remove('newbook');
       bookClone.classList.add('currentbook');
       bookClone.querySelectorAll(':scope > .new, :scope > .url, :scope > .publish').forEach((n) => n.remove());
-      syncPageNumbers(bookClone);
+      migrateLegacyPageNumbers(bookClone);
       bookClone.querySelectorAll('img').forEach((img) => {
         if (img.dataset.r2Url) {
           img.setAttribute('src', storage.getDisplayUrl(img.dataset.r2Url));
@@ -3472,7 +3593,11 @@
         delete img.dataset.imgId;
         delete img.dataset.r2Key;
         delete img.dataset.r2RawFallback;
+        delete img.dataset.filename;
         img.removeAttribute('draggable');
+      });
+      bookClone.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
+        delete el.dataset.filenameLabel;
       });
 
       const result = await storage.publishBookToGitHub({
@@ -3692,7 +3817,7 @@
 
         storage.hydrateImages(parsedBook);
         syncNewButtons(parsedBook);
-        syncPageNumbers(parsedBook);
+        migrateLegacyPageNumbers(parsedBook);
         importedBook = parsedBook;
       },
       () => {
@@ -3926,17 +4051,49 @@
       syncPageNumbersToggleUI();
       return;
     }
-    const anyShown = targets.some((p) => p.dataset.noPageNumber !== '1');
+    const anyShown = targets.some((p) => !p.classList.contains('no-page-number'));
     const show = !anyShown;
-    const affectedBooks = new Set();
     recordChange(() => {
       for (const page of targets) {
-        if (show) delete page.dataset.noPageNumber;
-        else page.dataset.noPageNumber = '1';
-        const bookEl = page.closest('.book');
-        if (bookEl) affectedBooks.add(bookEl);
+        page.classList.toggle('no-page-number', !show);
+        delete page.dataset.noPageNumber;
+        delete page.dataset.pageNumber;
       }
-      affectedBooks.forEach((b) => syncPageNumbers(b));
+    });
+  });
+
+  filenamesBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const targets = getSelectedFilenameTargets();
+    if (targets.length === 0) {
+      syncFilenamesToggleUI();
+      return;
+    }
+    const anyShown = targets.some((t) => t.labels.length > 0);
+    recordChange(() => {
+      if (anyShown) {
+        let removedSelected = false;
+        for (const t of targets) {
+          for (const label of t.labels) {
+            if (selectedEls.includes(label)) removedSelected = true;
+            label.remove();
+          }
+        }
+        if (removedSelected) setSelected(null);
+      } else {
+        for (const t of targets) {
+          for (const { img, filename } of t.items) {
+            const div = createInputDiv();
+            div.dataset.filenameLabel = '1';
+            div.textContent = filename;
+            if (img.parentElement === t.page) {
+              img.after(div);
+            } else {
+              t.page.appendChild(div);
+            }
+          }
+        }
+      }
     });
   });
 
@@ -4439,8 +4596,12 @@
         e.preventDefault();
         const insertImg = (entry) =>
           recordChange(() => placeContentAtTarget(activeInput, createImgElement(entry), 'after'));
-        if (extImg.type === 'file') storage.saveBlob(extImg.file).then(insertImg);
-        else insertImg(extImg);
+        if (extImg.type === 'file') {
+          const fname = extImg.file && extImg.file.name ? extImg.file.name : '';
+          storage.saveBlob(extImg.file).then((saved) => insertImg({ ...saved, filename: fname }));
+        } else {
+          insertImg({ ...extImg, filename: extractFilenameFromUrl(extImg.src) });
+        }
         return;
       }
 
@@ -4486,8 +4647,12 @@
         });
         if (!isBookBtn && !isStorageBox) setSelected(null);
       };
-      if (extImg.type === 'file') storage.saveBlob(extImg.file).then(pasteImg);
-      else pasteImg(extImg);
+      if (extImg.type === 'file') {
+        const fname = extImg.file && extImg.file.name ? extImg.file.name : '';
+        storage.saveBlob(extImg.file).then((saved) => pasteImg({ ...saved, filename: fname }));
+      } else {
+        pasteImg({ ...extImg, filename: extractFilenameFromUrl(extImg.src) });
+      }
       return;
     }
 
@@ -5015,6 +5180,7 @@
       setCurrentBook();
       syncClassSelectionUI();
       syncPageNumbersToggleUI();
+      syncFilenamesToggleUI();
 
       history = [makeSnapshot()];
       historyIndex = 0;

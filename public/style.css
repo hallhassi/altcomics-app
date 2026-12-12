@@ -9,7 +9,7 @@ html[data-app-mode] * {
 }
 
 body {
-  margin: 0 0 50px;
+  margin-bottom: 50px;
 }
 
 .toplevel {
@@ -35,7 +35,8 @@ body {
   flex-shrink: 0;
 }
 
-.pagenumbers {
+.pagenumbers,
+.filenames {
   min-width: 60px;
   min-height: 1.4em;
   padding: 2px 6px;
@@ -46,7 +47,8 @@ body {
   font-size: 12px;
 }
 
-.pagenumbers.disabled {
+.pagenumbers.disabled,
+.filenames.disabled {
   opacity: 0.45;
   cursor: default;
 }
@@ -80,6 +82,7 @@ body {
   max-width: 800px;
   flex-shrink: 0;
   scroll-snap-align: center;
+  counter-reset: book-page -2;
 }
 
 .toplevel,
@@ -165,6 +168,8 @@ body {
   bottom: 0;
   width: 50%;
   min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid rgba(128, 128, 128, 0.5);
   overflow: hidden;
   background-size: 100% 100%;
 }
@@ -173,6 +178,10 @@ body {
 .newpage:hover,
 .newspread:hover {
   background-color: rgba(128, 128, 128, 0.2);
+}
+
+.newpage:hover,
+.newspread:hover {
   outline: 1px solid rgba(128, 128, 128, 0.5);
 }
 
@@ -184,12 +193,20 @@ body {
   left: 50%;
 }
 
+.page:not(.ghost) + .page {
+  border-left: none;
+}
+
 .ghost {
   visibility: hidden;
 }
 
-.page[data-page-number]::after {
-  content: attr(data-page-number);
+.book .page:not(.ghost) {
+  counter-increment: book-page;
+}
+
+.book .page:not(.ghost):not(.no-page-number):not([data-no-page-number="1"])::after {
+  content: counter(book-page);
   position: absolute;
   bottom: 2.5%;
   left: 50%;
@@ -200,6 +217,13 @@ body {
   user-select: none;
   font-size: 12px;
   line-height: 1;
+}
+
+.book > .spread:nth-child(1 of .spread) > .page::after,
+.book > .spread:nth-child(2 of .spread) > .page:nth-child(1 of .page)::after,
+.book > .spread:nth-last-child(1 of .spread) > .page::after,
+.book:has(> .spread:nth-last-child(1 of .spread) > .page.ghost) > .spread:nth-last-child(2 of .spread) > .page:nth-child(2 of .page)::after {
+  content: none;
 }
 
 .new {
