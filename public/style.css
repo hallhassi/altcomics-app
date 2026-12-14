@@ -1,3 +1,4 @@
+@layer base {
 html[data-app-mode] * {
   -webkit-user-select: none;
   user-select: none;
@@ -288,6 +289,7 @@ img {
   object-fit: cover;
   margin: 0;
 }
+}
 
 .bookbutton {
   position: relative;
@@ -445,8 +447,10 @@ body.anthology-open .bookbuttons {
   display: none;
 }
 
-.anthology .spread {
-  margin: 50px 0;
+@layer base {
+  .anthology .spread {
+    margin: 50px 0;
+  }
 }
 
 .anthology .book * {
@@ -572,9 +576,11 @@ body.preview-mode .toplevelbuttons {
   display: flex;
 }
 
-.share-preview .spread,
-body.preview-mode .spread {
-  margin: 50px 0;
+@layer base {
+  .share-preview .spread,
+  body.preview-mode .spread {
+    margin: 50px 0;
+  }
 }
 
 body.preview-mode .book * {
