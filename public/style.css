@@ -110,6 +110,11 @@ body {
   cursor: pointer;
 }
 
+.toplevelbuttons button[aria-pressed="true"],
+.tools button[aria-pressed="true"] {
+  text-decoration: underline;
+}
+
 .toplevelbuttons .darkmode {
   display: inline-flex;
   align-items: center;
@@ -305,6 +310,16 @@ img {
   display: none;
 }
 
+body:not(.published-open) .bookbutton.published,
+body:not(.published-open) .book.published {
+  display: none;
+}
+
+body.published-open .bookbutton:not(.published),
+body.published-open .book:not(.published) {
+  display: none;
+}
+
 .userclass,
 .newclass {
   min-width: 60px;
@@ -400,6 +415,7 @@ img {
 
 body.trash-open .tools,
 body.trash-open .books,
+body.trash-open .anthology,
 body.trash-open .storage,
 body.trash-open .sitepanel {
   display: none;
@@ -407,6 +423,35 @@ body.trash-open .sitepanel {
 
 body.trash-open .trash {
   display: flex;
+}
+
+.anthology {
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-inline: max(0px, calc(50% - 400px));
+}
+
+body.anthology-open .anthology {
+  display: flex;
+}
+
+body.anthology-open .tools > :not(.anthologybutton),
+body.anthology-open .books,
+body.anthology-open .storage,
+body.anthology-open .trash,
+body.anthology-open .sitepanel,
+body.anthology-open .bookbuttons {
+  display: none;
+}
+
+.anthology .spread {
+  margin: 50px 0;
+}
+
+.anthology .book * {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .sitepanel {
@@ -470,6 +515,7 @@ body.trash-open .trash {
 
 body.site-open .tools,
 body.site-open .books,
+body.site-open .anthology,
 body.site-open .storage,
 body.site-open .trash {
   display: none;
@@ -486,6 +532,9 @@ body.site-open .sitepanel {
 .share-preview .storage,
 .share-preview .trash,
 .share-preview .trashbutton,
+.share-preview .publishedbutton,
+.share-preview .anthologybutton,
+.share-preview .anthology,
 .share-preview .sitepanel,
 .share-preview .sitebutton,
 .share-preview .new,
@@ -500,6 +549,8 @@ body.preview-mode .r2-tooltip,
 body.preview-mode .storage,
 body.preview-mode .trash,
 body.preview-mode .trashbutton,
+body.preview-mode .publishedbutton,
+body.preview-mode .anthologybutton,
 body.preview-mode .sitepanel,
 body.preview-mode .sitebutton,
 body.preview-mode .authbtn,
