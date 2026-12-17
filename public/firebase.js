@@ -6,7 +6,7 @@
   const LIMITS = {
     BOOKS_HTML_MAX: 500000,
     CLASSES_HTML_MAX: 50000,
-    STORAGE_HTML_MAX: 150000,
+    STORAGE_HTML_MAX: 320000,
     TRASH_HTML_MAX: 150000,
     BOOK_HTML_MAX: 400000,
     CLASSES_CSS_MAX: 50000,
@@ -14,7 +14,13 @@
     ID_MAX: 128,
     SHARE_ID_MIN: 12,
     ID_PATTERN: /^[a-zA-Z0-9_\-]+$/,
+    MAX_REVISIONS: 25,
+    AUTO_REVISION_INTERVAL_MS: 5 * 60 * 1000,
+    BOOK_COUNT_MAX: 500,
+    IMAGE_COUNT_MAX: 5000,
   };
+
+  const VALID_REVISION_REASONS = new Set(['auto', 'manual', 'pre-restore', 'pre-sync']);
 
   const OperationType = {
     CREATE: 'create',
@@ -33,6 +39,8 @@
   let initPromise = null;
   let workspaceExists = false;
   let lastSavedFingerprint = null;
+  let lastRevisionFingerprint = null;
+  let lastRevisionAt = 0;
 
   function handleFirestoreError(error, operationType, path) {
     const user = auth ? auth.currentUser : null;
@@ -92,9 +100,51 @@
     return id;
   }
 
+  function generateRevisionId() {
+    const revTs = String(Math.max(0, 9999999999999 - Date.now())).padStart(13, '0');
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    let rand = '';
+    for (let i = 0; i < bytes.length; i++) {
+      rand += chars[bytes[i] % chars.length];
+    }
+    return `rev_${revTs}_${rand}`;
+  }
+
+  function normalizeRevisionReason(reason) {
+    return VALID_REVISION_REASONS.has(reason) ? reason : 'auto';
+  }
+
+  function clampInt(val, min, max) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return min;
+    return Math.max(min, Math.min(max, Math.floor(n)));
+  }
+
+  function estimateWorkspaceCounts(booksHtml, storageHtml, trashHtml) {
+    const bHtml = typeof booksHtml === 'string' ? booksHtml : '';
+    const sHtml = typeof storageHtml === 'string' ? storageHtml : '';
+    const tHtml = typeof trashHtml === 'string' ? trashHtml : '';
+    const bookMatches = bHtml.match(/<div\b[^>]*\bclass="[^"]*\bbook\b/gi);
+    const imgMatches = (bHtml + sHtml + tHtml).match(/<img\b/gi);
+    return {
+      bookCount: clampInt(bookMatches ? bookMatches.length : 0, 0, LIMITS.BOOK_COUNT_MAX),
+      imageCount: clampInt(imgMatches ? imgMatches.length : 0, 0, LIMITS.IMAGE_COUNT_MAX),
+    };
+  }
+
   function truncateString(val, maxLen) {
     const s = typeof val === 'string' ? val : '';
     return s.length > maxLen ? s.slice(0, maxLen) : s;
+  }
+
+  function truncateHtml(val, maxLen) {
+    const s = typeof val === 'string' ? val : '';
+    if (s.length <= maxLen) return s;
+    const cut = s.slice(0, maxLen);
+    const lastClose = cut.lastIndexOf('>');
+    return lastClose >= 0 ? cut.slice(0, lastClose + 1) : '';
   }
 
   async function fetchFirebaseConfigWithRetry(attempts = 3) {
@@ -137,6 +187,7 @@
         db = fsMod.getFirestore(app, cfg.firestoreDatabaseId);
         auth = authMod.getAuth(app);
         googleProvider = new authMod.GoogleAuthProvider();
+        googleProvider.setCustomParameters({ prompt: 'select_account' });
 
         testConnection();
         return { app, auth, db };
@@ -171,6 +222,8 @@
       if (!user) {
         workspaceExists = false;
         lastSavedFingerprint = null;
+        lastRevisionFingerprint = null;
+        lastRevisionAt = 0;
       }
       if (onAuthChange) onAuthChange({ user, authReady: true });
     });
@@ -185,6 +238,8 @@
     await ensureInitialized();
     workspaceExists = false;
     lastSavedFingerprint = null;
+    lastRevisionFingerprint = null;
+    lastRevisionAt = 0;
     return sdk.authMod.signOut(auth);
   }
 
@@ -233,8 +288,8 @@
 
     const cleanBooksHtml = truncateString(booksHtml, LIMITS.BOOKS_HTML_MAX);
     const cleanClassesHtml = truncateString(classesHtml, LIMITS.CLASSES_HTML_MAX);
-    const cleanStorageHtml = truncateString(storageHtml, LIMITS.STORAGE_HTML_MAX);
-    const cleanTrashHtml = truncateString(trashHtml, LIMITS.TRASH_HTML_MAX);
+    const cleanStorageHtml = truncateHtml(storageHtml, LIMITS.STORAGE_HTML_MAX);
+    const cleanTrashHtml = truncateHtml(trashHtml, LIMITS.TRASH_HTML_MAX);
     const cleanScheme = normalizeColorScheme(colorScheme);
 
     const fingerprint = JSON.stringify({
@@ -372,6 +427,54 @@
     }
   }
 
+  async function listShares(maxCount = 50) {
+    await ensureInitialized();
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified || !isValidId(user.uid)) return [];
+
+    const safeLimit = clampInt(maxCount, 1, 100);
+    const colRef = sdk.fsMod.collection(db, 'shares');
+    const path = 'shares';
+
+    try {
+      const q = sdk.fsMod.query(
+        colRef,
+        sdk.fsMod.where('ownerId', '==', user.uid),
+        sdk.fsMod.limit(safeLimit)
+      );
+      const snap = await sdk.fsMod.getDocs(q);
+      const items = snap.docs.map((d) => {
+        const data = d.data();
+        const updatedAtMs =
+          data.updatedAt && typeof data.updatedAt.toMillis === 'function'
+            ? data.updatedAt.toMillis()
+            : data.createdAt && typeof data.createdAt.toMillis === 'function'
+              ? data.createdAt.toMillis()
+              : 0;
+        const createdAtMs =
+          data.createdAt && typeof data.createdAt.toMillis === 'function'
+            ? data.createdAt.toMillis()
+            : updatedAtMs;
+        return {
+          id: d.id,
+          title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Untitled',
+          bookHtml: typeof data.bookHtml === 'string' ? data.bookHtml : '',
+          classesCss: typeof data.classesCss === 'string' ? data.classesCss : '',
+          colorScheme: normalizeColorScheme(data.colorScheme),
+          createdAtMs,
+          updatedAtMs,
+        };
+      });
+      items.sort((a, b) => {
+        if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
+        return a.id.localeCompare(b.id);
+      });
+      return items;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }
+
   async function deleteShare(shareId) {
     if (!isValidShareId(shareId)) return false;
     await ensureInitialized();
@@ -381,6 +484,182 @@
     const path = `shares/${shareId}`;
     try {
       await sdk.fsMod.deleteDoc(sdk.fsMod.doc(db, 'shares', shareId));
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  async function pruneOldRevisions(uid) {
+    if (!uid || !isValidId(uid)) return;
+    try {
+      const colRef = sdk.fsMod.collection(db, 'workspaces', uid, 'revisions');
+      const q = sdk.fsMod.query(
+        colRef,
+        sdk.fsMod.where('ownerId', '==', uid),
+        sdk.fsMod.limit(LIMITS.MAX_REVISIONS + 15)
+      );
+      const snap = await sdk.fsMod.getDocs(q);
+      if (snap.size <= LIMITS.MAX_REVISIONS) return;
+      const sorted = snap.docs.slice().sort((a, b) => {
+        const aData = a.data();
+        const bData = b.data();
+        const aMs = aData.createdAt && typeof aData.createdAt.toMillis === 'function' ? aData.createdAt.toMillis() : 0;
+        const bMs = bData.createdAt && typeof bData.createdAt.toMillis === 'function' ? bData.createdAt.toMillis() : 0;
+        if (bMs !== aMs) return bMs - aMs;
+        return a.id.localeCompare(b.id);
+      });
+      const toDelete = sorted.slice(LIMITS.MAX_REVISIONS);
+      for (const d of toDelete) {
+        await sdk.fsMod.deleteDoc(d.ref).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  async function saveRevision({
+    booksHtml,
+    classesHtml,
+    storageHtml,
+    trashHtml,
+    colorScheme,
+    reason = 'auto',
+    bookCount,
+    imageCount,
+    force = false,
+  }) {
+    await ensureInitialized();
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified || !isValidId(user.uid)) return null;
+
+    const cleanBooksHtml = truncateString(booksHtml, LIMITS.BOOKS_HTML_MAX);
+    const cleanClassesHtml = truncateString(classesHtml, LIMITS.CLASSES_HTML_MAX);
+    const cleanStorageHtml = truncateHtml(storageHtml, LIMITS.STORAGE_HTML_MAX);
+    const cleanTrashHtml = truncateHtml(trashHtml, LIMITS.TRASH_HTML_MAX);
+    const cleanScheme = normalizeColorScheme(colorScheme);
+    const cleanReason = normalizeRevisionReason(reason);
+
+    const fingerprint = JSON.stringify({
+      booksHtml: cleanBooksHtml,
+      classesHtml: cleanClassesHtml,
+      storageHtml: cleanStorageHtml,
+      trashHtml: cleanTrashHtml,
+      colorScheme: cleanScheme,
+    });
+    if (!force && fingerprint === lastRevisionFingerprint) {
+      return { skipped: true };
+    }
+
+    if (!workspaceExists) {
+      await saveWorkspace({
+        booksHtml: cleanBooksHtml,
+        classesHtml: cleanClassesHtml,
+        storageHtml: cleanStorageHtml,
+        trashHtml: cleanTrashHtml,
+        colorScheme: cleanScheme,
+      });
+    }
+
+    const estimated = estimateWorkspaceCounts(cleanBooksHtml, cleanStorageHtml, cleanTrashHtml);
+    const safeBookCount = clampInt(
+      typeof bookCount === 'number' ? bookCount : estimated.bookCount,
+      0,
+      LIMITS.BOOK_COUNT_MAX
+    );
+    const safeImageCount = clampInt(
+      typeof imageCount === 'number' ? imageCount : estimated.imageCount,
+      0,
+      LIMITS.IMAGE_COUNT_MAX
+    );
+
+    const revId = generateRevisionId();
+    const ref = sdk.fsMod.doc(db, 'workspaces', user.uid, 'revisions', revId);
+    const path = `workspaces/${user.uid}/revisions/${revId}`;
+
+    try {
+      await sdk.fsMod.setDoc(ref, {
+        ownerId: user.uid,
+        booksHtml: cleanBooksHtml,
+        classesHtml: cleanClassesHtml,
+        storageHtml: cleanStorageHtml,
+        trashHtml: cleanTrashHtml,
+        colorScheme: cleanScheme,
+        reason: cleanReason,
+        bookCount: safeBookCount,
+        imageCount: safeImageCount,
+        createdAt: sdk.fsMod.serverTimestamp(),
+      });
+      lastRevisionFingerprint = fingerprint;
+      lastRevisionAt = Date.now();
+      void pruneOldRevisions(user.uid);
+      return { id: revId, skipped: false };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  async function maybeSaveAutoRevision(payload) {
+    if (!payload) return null;
+    const now = Date.now();
+    if (lastRevisionAt > 0 && now - lastRevisionAt < LIMITS.AUTO_REVISION_INTERVAL_MS) {
+      return { skipped: true };
+    }
+    return saveRevision({ ...payload, reason: 'auto', force: false });
+  }
+
+  async function listRevisions(maxCount = LIMITS.MAX_REVISIONS) {
+    await ensureInitialized();
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified || !isValidId(user.uid)) return [];
+
+    const safeLimit = clampInt(maxCount, 1, 50);
+    const colRef = sdk.fsMod.collection(db, 'workspaces', user.uid, 'revisions');
+    const path = `workspaces/${user.uid}/revisions`;
+
+    try {
+      const q = sdk.fsMod.query(
+        colRef,
+        sdk.fsMod.where('ownerId', '==', user.uid),
+        sdk.fsMod.limit(safeLimit)
+      );
+      const snap = await sdk.fsMod.getDocs(q);
+      const items = snap.docs.map((d) => {
+        const data = d.data();
+        const createdAtMs =
+          data.createdAt && typeof data.createdAt.toMillis === 'function'
+            ? data.createdAt.toMillis()
+            : 0;
+        return {
+          id: d.id,
+          booksHtml: typeof data.booksHtml === 'string' ? data.booksHtml : '',
+          classesHtml: typeof data.classesHtml === 'string' ? data.classesHtml : '',
+          storageHtml: typeof data.storageHtml === 'string' ? data.storageHtml : '',
+          trashHtml: typeof data.trashHtml === 'string' ? data.trashHtml : '',
+          colorScheme: normalizeColorScheme(data.colorScheme),
+          reason: normalizeRevisionReason(data.reason),
+          bookCount: clampInt(data.bookCount, 0, LIMITS.BOOK_COUNT_MAX),
+          imageCount: clampInt(data.imageCount, 0, LIMITS.IMAGE_COUNT_MAX),
+          createdAtMs,
+        };
+      });
+      items.sort((a, b) => {
+        if (b.createdAtMs !== a.createdAtMs) return b.createdAtMs - a.createdAtMs;
+        return a.id.localeCompare(b.id);
+      });
+      return items;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }
+
+  async function deleteRevision(revisionId) {
+    if (!isValidId(revisionId)) return false;
+    await ensureInitialized();
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified || !isValidId(user.uid)) return false;
+
+    const path = `workspaces/${user.uid}/revisions/${revisionId}`;
+    try {
+      await sdk.fsMod.deleteDoc(sdk.fsMod.doc(db, 'workspaces', user.uid, 'revisions', revisionId));
       return true;
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);
@@ -398,8 +677,13 @@
     getIdToken,
     loadWorkspace,
     saveWorkspace,
+    saveRevision,
+    maybeSaveAutoRevision,
+    listRevisions,
+    deleteRevision,
     publishShare,
     loadShare,
+    listShares,
     deleteShare,
   };
 })();

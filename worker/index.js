@@ -1197,7 +1197,7 @@ export default {
       }
     }
 
-    async function storeImageInBucket(bytes, contentType, ext) {
+    async function storeImageInBucket(bytes, contentType, ext, originalName = '') {
       const maxBucketBytes = getMaxBucketBytes(env);
       if (maxBucketBytes > 0) {
         const usedBytes = await getBucketUsedBytes(env.IMAGES_BUCKET);
@@ -1208,15 +1208,20 @@ export default {
 
       const filename = `${crypto.randomUUID()}.${ext}`;
       const key = `${uid}/${filename}`;
+      const cleanOriginalName =
+        typeof originalName === 'string'
+          ? originalName.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 160)
+          : '';
+      const customMetadata = cleanOriginalName
+        ? { ownerId: uid, originalName: cleanOriginalName }
+        : { ownerId: uid };
 
       await env.IMAGES_BUCKET.put(key, bytes, {
         httpMetadata: {
           contentType,
           cacheControl: 'public, max-age=31536000, immutable',
         },
-        customMetadata: {
-          ownerId: uid,
-        },
+        customMetadata,
       });
 
       if (bucketUsageCache.bytes !== null) {
@@ -1245,7 +1250,8 @@ export default {
         return jsonResponse({ error: 'Invalid image size' }, 413, corsHeaders);
       }
 
-      return storeImageInBucket(bytes, contentType, ext);
+      const originalName = url.searchParams.get('filename') || '';
+      return storeImageInBucket(bytes, contentType, ext, originalName);
     }
 
     // POST /upload-url -> fetches a remote image URL server-side and stores it in R2
@@ -1264,6 +1270,73 @@ export default {
       }
 
       return storeImageInBucket(fetched.bytes, fetched.contentType, fetched.ext);
+    }
+
+    // GET /images -> lists the signed-in user's own images in R2 under <uid>/
+    if (request.method === 'GET' && url.pathname === '/images') {
+      try {
+        const baseUrl = (env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+        const prefix = `${uid}/`;
+        const images = [];
+        let cursor;
+        let truncated = false;
+        const maxPages = 10;
+
+        for (let page = 0; page < maxPages; page++) {
+          const listed = await env.IMAGES_BUCKET.list({
+            prefix,
+            cursor,
+            limit: 1000,
+            include: ['customMetadata'],
+          });
+          for (const obj of listed.objects || []) {
+            const key = obj && typeof obj.key === 'string' ? obj.key : '';
+            const segments = key.split('/');
+            if (segments.length !== 2 || segments[0] !== uid || !FILE_RE.test(segments[1])) {
+              continue;
+            }
+            const uploadedMs =
+              obj.uploaded instanceof Date
+                ? obj.uploaded.getTime()
+                : obj.uploaded
+                  ? Date.parse(obj.uploaded) || 0
+                  : 0;
+            const originalName =
+              obj && obj.customMetadata && typeof obj.customMetadata.originalName === 'string'
+                ? obj.customMetadata.originalName
+                : '';
+            images.push({
+              key,
+              url: baseUrl ? `${baseUrl}/${key}` : key,
+              size: Number(obj.size || 0),
+              uploaded: uploadedMs,
+              filename: originalName,
+            });
+          }
+          if (!listed.truncated) {
+            truncated = false;
+            break;
+          }
+          truncated = true;
+          cursor = listed.cursor;
+        }
+
+        images.sort((a, b) => {
+          if (a.uploaded !== b.uploaded) return a.uploaded - b.uploaded;
+          if (a.filename && b.filename && a.filename !== b.filename) {
+            return a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: 'base' });
+          }
+          return a.key.localeCompare(b.key);
+        });
+
+        return jsonResponse({ images, truncated }, 200, corsHeaders);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to list images' },
+          502,
+          corsHeaders
+        );
+      }
     }
 
     // DELETE /images/<uid>/<filename> -> only lets the owner delete their own image

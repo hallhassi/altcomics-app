@@ -5,8 +5,10 @@
   const IMG_STORE_NAME = 'images';
   const STATE_KEY = 'current';
   const OPTIMIZED_KEY = 'optimizedImageIds';
-  const THUMB_PREFIX = 'thumb_';
-  const THUMB_MAX_DIM = 340;
+  const THUMB_PREFIX = 'thumb700_';
+  const LEGACY_THUMB_PREFIXES = ['thumb_', 'thumb518_'];
+  const THUMB_MAX_HEIGHT = 700;
+  const THUMB_MAX_WIDTH = 1400;
   const IMAGE_GC_GRACE_MS = 60000;
 
   const R2_WORKER_URL = 'https://altcomics-r2-worker.blaiselarmee.workers.dev';
@@ -58,18 +60,58 @@
     }
   }
 
-  function formatAutoImageUrl(url) {
-    if (!isSafeHttpsUrl(url)) return url;
+  const R2_CACHE_PREFIX = 'r2_';
+  const R2_FETCH_CONCURRENCY = 4;
+
+  function normalizeRawR2Url(url) {
+    if (!isSafeHttpsUrl(url)) return '';
     try {
       const parsed = new URL(url);
-      if (parsed.hostname.endsWith('.r2.dev')) return url;
-      if (parsed.pathname.startsWith('/cdn-cgi/image/')) return url;
+      const cgiPrefix = '/cdn-cgi/image/';
+      if (parsed.pathname.startsWith(cgiPrefix)) {
+        const rest = parsed.pathname.slice(cgiPrefix.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx > 0) {
+          const innerPath = rest.slice(slashIdx + 1).replace(/^\/+/, '');
+          if (innerPath) return `${parsed.origin}/${innerPath}${parsed.search}`;
+        }
+      }
+      return `${parsed.origin}${parsed.pathname}${parsed.search}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function getR2CacheId(r2Url) {
+    const raw = normalizeRawR2Url(r2Url);
+    if (!raw) return null;
+    try {
+      const parsed = new URL(raw);
+      const path = parsed.pathname.replace(/^\/+/, '');
+      if (!path) return null;
+      return `${R2_CACHE_PREFIX}${parsed.host}/${path}`;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function formatAutoImageUrl(url) {
+    const raw = normalizeRawR2Url(url);
+    if (!raw) return url;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.hostname.endsWith('.r2.dev')) return raw;
+      if (parsed.pathname.startsWith('/cdn-cgi/image/')) return raw;
       const cleanPath = parsed.pathname.replace(/^\/+/, '');
-      if (!cleanPath) return url;
+      if (!cleanPath) return raw;
       return `${parsed.origin}/cdn-cgi/image/format=auto/${cleanPath}${parsed.search}`;
     } catch (_) {
       return url;
     }
+  }
+
+  function formatThumbImageUrl(url) {
+    return formatAutoImageUrl(url);
   }
 
   function emitNetworkState(online) {
@@ -90,6 +132,10 @@
       this.blobUrlPromises = new Map();
       this.thumbUrlCache = new Map();
       this.thumbUrlPromises = new Map();
+      this.r2FetchPromises = new Map();
+      this.r2FetchFailedUrls = new Set();
+      this.r2FetchActive = 0;
+      this.r2FetchQueue = [];
       this.thumbCanvas = null;
       this.thumbQueueTail = Promise.resolve();
       this.thumbQueueDepth = 0;
@@ -98,6 +144,11 @@
       this.optimizedIdsPromise = null;
       this.optimizedIds = null;
       this.gcRunning = false;
+      this.preferThumbnails = false;
+    }
+
+    setPreferThumbnails(enabled) {
+      this.preferThumbnails = Boolean(enabled);
     }
 
     openDB() {
@@ -116,7 +167,7 @@
       return this.dbPromise;
     }
 
-    async uploadBlobToR2(blob) {
+    async uploadBlobToR2(blob, filename = '') {
       if (isBrowserOffline()) return null;
       const cloud = window.BookApp && window.BookApp.cloud;
       const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
@@ -136,7 +187,15 @@
         const token = await cloud.getIdToken();
         if (!token) return null;
 
-        const res = await fetch(`${getWorkerBaseUrl()}/upload`, {
+        const cleanName =
+          typeof filename === 'string'
+            ? filename.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 160)
+            : '';
+        const uploadUrl = cleanName
+          ? `${getWorkerBaseUrl()}/upload?filename=${encodeURIComponent(cleanName)}`
+          : `${getWorkerBaseUrl()}/upload`;
+
+        const res = await fetch(uploadUrl, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
@@ -223,6 +282,14 @@
           },
         });
         emitNetworkState(true);
+        if (res.ok) {
+          const suffix = `/${r2Key}`;
+          for (const key of Array.from(this.recentImgTimestamps.keys())) {
+            if (key.startsWith(R2_CACHE_PREFIX) && key.endsWith(suffix)) {
+              this.recentImgTimestamps.delete(key);
+            }
+          }
+        }
         return res.ok;
       } catch (err) {
         if (isBrowserOffline()) emitNetworkState(false);
@@ -258,6 +325,34 @@
         if (isBrowserOffline()) emitNetworkState(false);
         return null;
       }
+    }
+
+    async listR2Images() {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/images`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const err = new Error((data && data.error) || `List R2 images failed (${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
+      const raw = data && Array.isArray(data.images) ? data.images : [];
+      const images = raw
+        .filter((item) => item && typeof item.key === 'string' && isSafeHttpsUrl(item.url))
+        .map((item) => ({
+          key: item.key,
+          url: item.url,
+          size: Number(item.size || 0),
+          uploaded: Number(item.uploaded || 0),
+          filename: typeof item.filename === 'string' ? item.filename : '',
+        }));
+      return { images, truncated: Boolean(data && data.truncated) };
     }
 
     async getWorkerAuthToken() {
@@ -355,6 +450,10 @@
     async saveBlob(blob) {
       const imgId = 'img_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
       this.recentImgTimestamps.set(imgId, Date.now());
+      const filename =
+        blob && typeof blob.name === 'string'
+          ? blob.name.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 160)
+          : '';
 
       const buffer = await blob.arrayBuffer();
       const storableBlob = new Blob([buffer], { type: inferImageMime(blob) });
@@ -373,7 +472,7 @@
         });
       } catch (_) {}
 
-      const remote = await this.uploadBlobToR2(storableBlob);
+      const remote = await this.uploadBlobToR2(storableBlob, filename);
       if (remote && remote.r2Url) {
         void this.replaceBlobWithTransformed(imgId, remote.r2Url);
       }
@@ -382,6 +481,7 @@
         url,
         r2Url: remote ? remote.r2Url : null,
         r2Key: remote ? remote.r2Key : null,
+        filename,
       };
     }
 
@@ -481,11 +581,10 @@
             this.blobUrlCache.set(imgId, newUrl);
 
             document.querySelectorAll('img[data-img-id]').forEach((img) => {
-              if (
-                img.dataset.imgId === imgId &&
-                !img.closest('.storage, .trash, .bookbutton') &&
-                img.getAttribute('src') !== newUrl
-              ) {
+              if (img.dataset.imgId !== imgId) return;
+              if (this.preferThumbnails || img.closest('.storage, .trash, .bookbutton, .signaturebutton')) {
+                this.hydrateImage(img);
+              } else if (img.getAttribute('src') !== newUrl) {
                 img.src = newUrl;
               }
             });
@@ -625,8 +724,130 @@
       return this.thumbUrlCache.get(imgId);
     }
 
+    getCachedR2Url(r2Url, useThumb = false) {
+      const cacheId = getR2CacheId(r2Url);
+      if (!cacheId) return null;
+      return useThumb ? this.thumbUrlCache.get(cacheId) || null : this.blobUrlCache.get(cacheId) || null;
+    }
+
     getDisplayUrl(url) {
       return formatAutoImageUrl(url);
+    }
+
+    getThumbUrl(url) {
+      return formatAutoImageUrl(url);
+    }
+
+    runWithR2FetchSlot(fn) {
+      return new Promise((resolve, reject) => {
+        const start = () => {
+          this.r2FetchActive++;
+          Promise.resolve()
+            .then(fn)
+            .then(resolve, reject)
+            .finally(() => {
+              this.r2FetchActive--;
+              const next = this.r2FetchQueue.shift();
+              if (next) next();
+            });
+        };
+        if (this.r2FetchActive < R2_FETCH_CONCURRENCY) {
+          start();
+        } else {
+          this.r2FetchQueue.push(start);
+        }
+      });
+    }
+
+    async fetchAndCacheR2Blob(r2Url, targetId = null) {
+      const rawUrl = normalizeRawR2Url(r2Url);
+      if (!rawUrl) return null;
+      const cacheId = targetId || getR2CacheId(rawUrl);
+      if (!cacheId) return null;
+
+      const existing = await this.getBlob(cacheId);
+      if (existing) return existing;
+
+      if (isBrowserOffline() || this.r2FetchFailedUrls.has(rawUrl)) return null;
+      if (this.r2FetchPromises.has(cacheId)) return this.r2FetchPromises.get(cacheId);
+
+      const promise = this.runWithR2FetchSlot(async () => {
+        try {
+          const again = await this.getBlob(cacheId);
+          if (again) return again;
+
+          const autoUrl = formatAutoImageUrl(rawUrl);
+          const candidates = autoUrl && autoUrl !== rawUrl ? [autoUrl, rawUrl] : [rawUrl];
+          let blob = null;
+          let fetchedFromAuto = false;
+
+          for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i];
+            try {
+              const res = await fetch(candidate, {
+                mode: 'cors',
+                headers: {
+                  Accept: 'image/avif,image/webp,image/*,*/*;q=0.8',
+                },
+              });
+              if (!res.ok) continue;
+              const contentType = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+              if (!contentType.startsWith('image/')) continue;
+              const buf = await res.arrayBuffer();
+              if (!buf || buf.byteLength === 0) continue;
+              blob = new Blob([buf], { type: contentType });
+              fetchedFromAuto = candidate.includes('/cdn-cgi/image/');
+              break;
+            } catch (_) {
+              if (isBrowserOffline()) return null;
+            }
+          }
+
+          if (!blob) {
+            if (!isBrowserOffline()) this.r2FetchFailedUrls.add(rawUrl);
+            return null;
+          }
+
+          const db = await this.openDB();
+          await new Promise((resolve) => {
+            const tx = db.transaction(IMG_STORE_NAME, 'readwrite');
+            tx.objectStore(IMG_STORE_NAME).put(blob, cacheId);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          });
+
+          this.recentImgTimestamps.set(cacheId, Date.now());
+          this.blobMemoryCache.set(cacheId, blob);
+          if (!this.blobUrlCache.has(cacheId)) {
+            this.blobUrlCache.set(cacheId, URL.createObjectURL(blob));
+          }
+          if (fetchedFromAuto) {
+            const optimizedIds = await this.loadOptimizedIds();
+            if (!optimizedIds.has(cacheId)) {
+              optimizedIds.add(cacheId);
+              await this.saveOptimizedIds();
+            }
+          }
+          return blob;
+        } catch (_) {
+          return null;
+        } finally {
+          this.r2FetchPromises.delete(cacheId);
+        }
+      });
+
+      this.r2FetchPromises.set(cacheId, promise);
+      return promise;
+    }
+
+    async getR2LocalUrl(r2Url, useThumb = false) {
+      const cacheId = getR2CacheId(r2Url);
+      if (!cacheId) return null;
+      const existing = useThumb ? await this.getThumbnailUrl(cacheId) : await this.getBlobUrl(cacheId);
+      if (existing) return existing;
+      const blob = await this.fetchAndCacheR2Blob(r2Url, cacheId);
+      if (!blob) return null;
+      return useThumb ? await this.getThumbnailUrl(cacheId) : await this.getBlobUrl(cacheId);
     }
 
     async bakeThumbnailBlob(sourceBlob) {
@@ -661,11 +882,11 @@
         }
 
         if (!width || !height) return null;
-        if (Math.max(width, height) <= THUMB_MAX_DIM) {
+        if (height <= THUMB_MAX_HEIGHT && width <= THUMB_MAX_WIDTH) {
           return sourceBlob;
         }
 
-        const scale = THUMB_MAX_DIM / Math.max(width, height);
+        const scale = Math.min(THUMB_MAX_HEIGHT / height, THUMB_MAX_WIDTH / width);
         const tw = Math.max(1, Math.round(width * scale));
         const th = Math.max(1, Math.round(height * scale));
 
@@ -674,6 +895,8 @@
         this.thumbCanvas.height = th;
         const ctx = this.thumbCanvas.getContext('2d');
         if (!ctx) return null;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.clearRect(0, 0, tw, th);
         ctx.drawImage(drawable, 0, 0, tw, th);
 
@@ -686,9 +909,9 @@
             }
           });
 
-        const webp = await toBlob('image/webp', 0.8);
+        const webp = await toBlob('image/webp', 0.86);
         if (webp && webp.size > 0) return webp;
-        return await toBlob('image/jpeg', 0.82);
+        return await toBlob('image/jpeg', 0.88);
       } finally {
         if (drawable && typeof drawable.close === 'function') {
           try {
@@ -771,8 +994,47 @@
     hydrateImage(img, useThumb = false) {
       if (!img || img.tagName !== 'IMG') return;
       img.decoding = 'async';
-      const thumbMode = Boolean(useThumb || img.closest('.storage, .trash, .bookbutton'));
-      if (thumbMode) img.loading = 'lazy';
+      const isTrayThumb = Boolean(
+        useThumb || img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
+      );
+      const thumbMode = Boolean(isTrayThumb || this.preferThumbnails);
+      if (isTrayThumb) img.loading = 'lazy';
+
+      const applyFallbackR2Src = (r2Url) => {
+        const displayUrl =
+          img.dataset.r2RawFallback === '1'
+            ? normalizeRawR2Url(r2Url) || r2Url
+            : formatAutoImageUrl(r2Url);
+        if (displayUrl && img.getAttribute('src') !== displayUrl) {
+          img.src = displayUrl;
+        }
+      };
+
+      const loadFromR2Cache = (r2Url) => {
+        const cachedR2 = this.getCachedR2Url(r2Url, thumbMode);
+        if (cachedR2) {
+          if (img.getAttribute('src') !== cachedR2) img.src = cachedR2;
+          return;
+        }
+        const expectedThumb = thumbMode;
+        this.getR2LocalUrl(r2Url, expectedThumb).then((url) => {
+          if (img.dataset.r2Url !== r2Url) return;
+          const stillThumb = Boolean(
+            useThumb ||
+              this.preferThumbnails ||
+              img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
+          );
+          if (stillThumb !== expectedThumb) {
+            if (img.isConnected) this.hydrateImage(img, useThumb);
+            return;
+          }
+          if (url) {
+            if (img.getAttribute('src') !== url) img.src = url;
+          } else {
+            applyFallbackR2Src(r2Url);
+          }
+        });
+      };
 
       const id = img.dataset.imgId;
       if (id) {
@@ -780,26 +1042,32 @@
         if (cached) {
           if (img.getAttribute('src') !== cached) img.src = cached;
         } else {
-          const loader = thumbMode ? this.getThumbnailUrl(id) : this.getBlobUrl(id);
+          const expectedThumb = thumbMode;
+          const loader = expectedThumb ? this.getThumbnailUrl(id) : this.getBlobUrl(id);
           loader.then((url) => {
+            const stillThumb = Boolean(
+              useThumb ||
+                this.preferThumbnails ||
+                img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
+            );
+            if (stillThumb !== expectedThumb) {
+              if (img.isConnected && img.dataset.imgId === id) {
+                this.hydrateImage(img, useThumb);
+              }
+              return;
+            }
             if (url && img.dataset.imgId === id) {
               if (img.getAttribute('src') !== url) img.src = url;
-            } else if (!url && img.dataset.r2Url && img.dataset.imgId === id && !img.getAttribute('src')) {
-              img.src =
-                img.dataset.r2RawFallback === '1'
-                  ? img.dataset.r2Url
-                  : formatAutoImageUrl(img.dataset.r2Url);
+            } else if (!url && img.dataset.r2Url && img.dataset.imgId === id) {
+              loadFromR2Cache(img.dataset.r2Url);
             }
           });
         }
         return;
       }
 
-      if (img.dataset.r2Url && img.dataset.r2RawFallback !== '1') {
-        const displayUrl = formatAutoImageUrl(img.dataset.r2Url);
-        if (img.getAttribute('src') !== displayUrl) {
-          img.src = displayUrl;
-        }
+      if (img.dataset.r2Url) {
+        loadFromR2Cache(img.dataset.r2Url);
       }
     }
 
@@ -814,8 +1082,6 @@
       root.querySelectorAll('img').forEach((img) => {
         if (img.dataset.r2Url) {
           img.setAttribute('src', formatAutoImageUrl(img.dataset.r2Url));
-        } else if (img.dataset.imgId) {
-          img.removeAttribute('src');
         } else {
           const src = img.getAttribute('src') || '';
           if (src.startsWith('blob:')) img.removeAttribute('src');
@@ -856,15 +1122,25 @@
         else this.recentImgTimestamps.delete(id);
       }
 
+      const addR2Url = (url) => {
+        const cacheId = getR2CacheId(url);
+        if (cacheId) ids.add(cacheId);
+      };
+
       const scanText = (str) => {
         if (!str) return;
-        const regex = /data-img-id="([^"]+)"/g;
+        const idRegex = /data-img-id="([^"]+)"/g;
         let m;
-        while ((m = regex.exec(str))) ids.add(m[1]);
+        while ((m = idRegex.exec(str))) ids.add(m[1]);
+        const r2Regex = /data-r2-url="([^"]+)"/g;
+        while ((m = r2Regex.exec(str))) addR2Url(m[1]);
       };
 
       root.querySelectorAll('img[data-img-id]').forEach((img) => {
         if (img.dataset.imgId) ids.add(img.dataset.imgId);
+      });
+      root.querySelectorAll('img[data-r2-url]').forEach((img) => {
+        if (img.dataset.r2Url) addR2Url(img.dataset.r2Url);
       });
       for (const snap of history) {
         if (!snap) continue;
@@ -875,6 +1151,7 @@
       for (const clip of Object.values(clipboardPool)) {
         if (!clip) continue;
         if (clip.imgId) ids.add(clip.imgId);
+        if (clip.r2Url) addR2Url(clip.r2Url);
         scanText(clip.html);
         if (Array.isArray(clip.pageHTMLs)) clip.pageHTMLs.forEach(scanText);
         if (Array.isArray(clip.nonPageHTMLs)) clip.nonPageHTMLs.forEach(scanText);
@@ -898,9 +1175,11 @@
 
         const now = Date.now();
         const referenced = this.collectReferencedIds(root, history, clipboardPool);
+        const isLegacyThumbKey = (k) => LEGACY_THUMB_PREFIXES.some((p) => k.startsWith(p));
         const toDelete = keys
           .map((k) => String(k))
           .filter((k) => {
+            if (isLegacyThumbKey(k)) return true;
             const baseId = k.startsWith(THUMB_PREFIX) ? k.slice(THUMB_PREFIX.length) : k;
             if (referenced.has(baseId)) return false;
             const match = /^img_(\d+)_/.exec(baseId);
@@ -922,7 +1201,7 @@
                   URL.revokeObjectURL(tUrl);
                   this.thumbUrlCache.delete(baseId);
                 }
-              } else {
+              } else if (!isLegacyThumbKey(k)) {
                 this.blobMemoryCache.delete(k);
                 if (optimizedIds.delete(k)) optimizedChanged = true;
                 const url = this.blobUrlCache.get(k);

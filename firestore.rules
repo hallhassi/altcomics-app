@@ -40,6 +40,10 @@ service cloud.firestore {
       return val is string && val.size() <= 10 && val in ['light', 'dark'];
     }
 
+    function isValidRevisionReason(val) {
+      return val is string && val.size() <= 32 && val in ['auto', 'manual', 'pre-restore', 'pre-sync'];
+    }
+
     // Validation Blueprint: Workspace (synced with firebase-blueprint.json)
     function isValidWorkspace(data) {
       return data.keys().hasAll(['ownerId', 'booksHtml', 'classesHtml', 'colorScheme', 'createdAt', 'updatedAt'])
@@ -48,11 +52,28 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && data.booksHtml is string && data.booksHtml.size() <= 500000
         && data.classesHtml is string && data.classesHtml.size() <= 50000
-        && (!('storageHtml' in data) || (data.storageHtml is string && data.storageHtml.size() <= 150000))
+        && (!('storageHtml' in data) || (data.storageHtml is string && data.storageHtml.size() <= 320000))
         && (!('trashHtml' in data) || (data.trashHtml is string && data.trashHtml.size() <= 150000))
         && isValidColorScheme(data.colorScheme)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: WorkspaceRevision (synced with firebase-blueprint.json)
+    function isValidWorkspaceRevision(data) {
+      return data.keys().hasAll(['ownerId', 'booksHtml', 'classesHtml', 'colorScheme', 'bookCount', 'imageCount', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'booksHtml', 'classesHtml', 'storageHtml', 'trashHtml', 'colorScheme', 'reason', 'bookCount', 'imageCount', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.booksHtml is string && data.booksHtml.size() <= 500000
+        && data.classesHtml is string && data.classesHtml.size() <= 50000
+        && (!('storageHtml' in data) || (data.storageHtml is string && data.storageHtml.size() <= 320000))
+        && (!('trashHtml' in data) || (data.trashHtml is string && data.trashHtml.size() <= 150000))
+        && isValidColorScheme(data.colorScheme)
+        && (!('reason' in data) || isValidRevisionReason(data.reason))
+        && data.bookCount is int && data.bookCount >= 0 && data.bookCount <= 500
+        && data.imageCount is int && data.imageCount >= 0 && data.imageCount <= 5000
+        && data.createdAt is timestamp;
     }
 
     // Validation Blueprint: SharedBook (synced with firebase-blueprint.json)
@@ -97,12 +118,47 @@ service cloud.firestore {
         && isValidId(userId)
         && userId == request.auth.uid
         && existing().ownerId == request.auth.uid;
+
+      // Immutable timestamped backup snapshots of the parent workspace
+      match /revisions/{revisionId} {
+        allow get: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidId(revisionId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow list: if isAllowedOwner()
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidId(revisionId)
+          && userId == request.auth.uid
+          && isValidWorkspaceRevision(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidId(revisionId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+      }
     }
 
-    // Read-only shareable book links (public get by unguessable shareId; writes locked to account owner)
+    // Read-only shareable book links (public get by unguessable shareId; owner-scoped list & writes)
     match /shares/{shareId} {
       allow get: if isValidShareId(shareId);
-      allow list: if false;
+      allow list: if isAllowedOwner() && existing().ownerId == request.auth.uid;
 
       allow create: if isAllowedOwner()
         && isValidShareId(shareId)

@@ -25,7 +25,7 @@
         "storageHtml": {
           "type": "string",
           "description": "Dehydrated HTML of the user's image storage tray.",
-          "maxLength": 150000
+          "maxLength": 320000
         },
         "trashHtml": {
           "type": "string",
@@ -96,12 +96,76 @@
         }
       },
       "required": ["ownerId", "title", "bookHtml", "classesCss", "colorScheme", "createdAt", "updatedAt"]
+    },
+    "WorkspaceRevision": {
+      "title": "WorkspaceRevision",
+      "description": "An immutable timestamped backup snapshot of a user's workspace for meta-level undo/restore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "booksHtml": {
+          "type": "string",
+          "description": "Dehydrated HTML snapshot of the user's books container.",
+          "maxLength": 500000
+        },
+        "classesHtml": {
+          "type": "string",
+          "description": "Clean HTML snapshot of the user's custom CSS class pills.",
+          "maxLength": 50000
+        },
+        "storageHtml": {
+          "type": "string",
+          "description": "Dehydrated HTML snapshot of the user's image storage tray.",
+          "maxLength": 320000
+        },
+        "trashHtml": {
+          "type": "string",
+          "description": "Dehydrated HTML snapshot of the user's trashed images.",
+          "maxLength": 150000
+        },
+        "colorScheme": {
+          "type": "string",
+          "description": "UI color scheme preference at snapshot time.",
+          "enum": ["light", "dark"],
+          "maxLength": 10
+        },
+        "reason": {
+          "type": "string",
+          "description": "Trigger that created this backup snapshot.",
+          "enum": ["auto", "manual", "pre-restore", "pre-sync"],
+          "maxLength": 32
+        },
+        "bookCount": {
+          "type": "integer",
+          "description": "Number of books contained in the snapshot."
+        },
+        "imageCount": {
+          "type": "integer",
+          "description": "Number of images contained across books, storage, and trash in the snapshot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the revision snapshot was created."
+        }
+      },
+      "required": ["ownerId", "booksHtml", "classesHtml", "colorScheme", "bookCount", "imageCount", "createdAt"]
     }
   },
   "firestore": {
     "/workspaces/{userId}": {
       "schema": { "$ref": "#/entities/Workspace" },
       "description": "Private per-user editor workspace keyed by Firebase Auth UID."
+    },
+    "/workspaces/{userId}/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/WorkspaceRevision" },
+      "description": "Immutable timestamped workspace backup snapshots owned by the parent workspace user."
     },
     "/shares/{shareId}": {
       "schema": { "$ref": "#/entities/SharedBook" },

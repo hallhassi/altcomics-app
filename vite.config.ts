@@ -4,6 +4,7 @@ import {defineConfig} from 'vite';
 import {
   applyIndexTemplate,
   buildPublishedBooksInto,
+  listPublishedBooks,
   readBookBySlug,
   renderPublishedBookPage,
 } from './scripts/build-site.mjs';
@@ -23,6 +24,13 @@ export default defineConfig(() => {
               return;
             }
             const pathname = (req.url || '').split('?')[0];
+            if (pathname === '/published-books.json') {
+              const payload = JSON.stringify({books: listPublishedBooks()});
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.end(req.method === 'HEAD' ? undefined : payload);
+              return;
+            }
             const match = /^\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\.html$/.exec(pathname);
             if (!match) {
               next();

@@ -170,4 +170,23 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Revision Mutation Attempt',
+    operation: 'update',
+    path: '/workspaces/userA/revisions/rev_1234567890',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      booksHtml: '<div class="book">tampered</div>',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Cross-User Revision List Attempt',
+    operation: 'list',
+    path: '/workspaces/victimUid/revisions',
+    auth: { uid: 'attackerUid', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

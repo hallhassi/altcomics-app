@@ -189,11 +189,10 @@ export function applyIndexTemplate(indexTemplate) {
   return out;
 }
 
-export function buildPublishedBooksInto(destDir, { indexHref = './' } = {}) {
-  let builtBooks = 0;
-  if (!fs.existsSync(BOOKS_DIR)) return builtBooks;
-  const resolvedDest = path.resolve(destDir);
+export function listPublishedBooks() {
+  if (!fs.existsSync(BOOKS_DIR)) return [];
   const files = fs.readdirSync(BOOKS_DIR).filter((name) => name.endsWith('.json')).sort();
+  const books = [];
   for (const fileName of files) {
     const slug = fileName.slice(0, -'.json'.length);
     const book = readBookBySlug(slug);
@@ -201,16 +200,30 @@ export function buildPublishedBooksInto(destDir, { indexHref = './' } = {}) {
       console.warn(`Skipping invalid or reserved book slug: ${fileName}`);
       continue;
     }
+    books.push(book);
+  }
+  return books;
+}
 
-    const outPath = path.resolve(resolvedDest, `${slug}.html`);
+export function buildPublishedBooksInto(destDir, { indexHref = './' } = {}) {
+  let builtBooks = 0;
+  const resolvedDest = path.resolve(destDir);
+  const books = listPublishedBooks();
+  for (const book of books) {
+    const outPath = path.resolve(resolvedDest, `${book.slug}.html`);
     if (!outPath.startsWith(resolvedDest + path.sep)) {
-      throw new Error(`Refusing to write path outside output dir: ${slug}`);
+      throw new Error(`Refusing to write path outside output dir: ${book.slug}`);
     }
 
     const html = renderPublishedBookPage({ ...book, indexHref });
     fs.writeFileSync(outPath, html, 'utf8');
     builtBooks++;
   }
+  fs.writeFileSync(
+    path.resolve(resolvedDest, 'published-books.json'),
+    JSON.stringify({ books }),
+    'utf8'
+  );
   return builtBooks;
 }
 

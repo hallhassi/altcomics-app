@@ -31,39 +31,97 @@
     });
   }
 
-  function drawImageFitted(ctx, drawable, dx, dy, dw, dh, fitMode) {
+  function parseObjectPositionAxis(token, containerSize, renderedSize, scale) {
+    const raw = (token || '50%').trim().toLowerCase();
+    if (raw === 'left' || raw === 'top') return 0;
+    if (raw === 'center') return (containerSize - renderedSize) * 0.5;
+    if (raw === 'right' || raw === 'bottom') return containerSize - renderedSize;
+    if (raw.endsWith('%')) {
+      const pct = parseFloat(raw);
+      if (!Number.isNaN(pct)) {
+        return (containerSize - renderedSize) * (pct / 100);
+      }
+    }
+    if (raw.endsWith('px')) {
+      const px = parseFloat(raw);
+      if (!Number.isNaN(px)) {
+        return px * (scale || 1);
+      }
+    }
+    return (containerSize - renderedSize) * 0.5;
+  }
+
+  function drawImageFitted(
+    ctx,
+    drawable,
+    dx,
+    dy,
+    dw,
+    dh,
+    fitMode,
+    objectPosition = '50% 50%',
+    scaleX = 1,
+    scaleY = 1
+  ) {
     const sw = drawable.naturalWidth || drawable.width || 0;
     const sh = drawable.naturalHeight || drawable.height || 0;
     if (!sw || !sh || dw <= 0 || dh <= 0) return;
 
     const srcAspect = sw / sh;
     const dstAspect = dw / dh;
+    const fit = (fitMode || 'contain').trim().toLowerCase();
 
-    if (fitMode === 'cover') {
-      let sx = 0;
-      let sy = 0;
-      let sWidth = sw;
-      let sHeight = sh;
+    let drawW = dw;
+    let drawH = dh;
+    if (fit === 'fill') {
+      drawW = dw;
+      drawH = dh;
+    } else if (fit === 'cover') {
       if (srcAspect > dstAspect) {
-        sWidth = sh * dstAspect;
-        sx = (sw - sWidth) / 2;
+        drawH = dh;
+        drawW = dh * srcAspect;
       } else {
-        sHeight = sw / dstAspect;
-        sy = (sh - sHeight) / 2;
+        drawW = dw;
+        drawH = dw / srcAspect;
       }
-      ctx.drawImage(drawable, sx, sy, sWidth, sHeight, dx, dy, dw, dh);
+    } else if (fit === 'none') {
+      drawW = sw * scaleX;
+      drawH = sh * scaleY;
+    } else if (fit === 'scale-down') {
+      const noneW = sw * scaleX;
+      const noneH = sh * scaleY;
+      const containW = srcAspect > dstAspect ? dw : dh * srcAspect;
+      const containH = srcAspect > dstAspect ? dw / srcAspect : dh;
+      if (noneW <= containW && noneH <= containH) {
+        drawW = noneW;
+        drawH = noneH;
+      } else {
+        drawW = containW;
+        drawH = containH;
+      }
     } else {
-      let drawW = dw;
-      let drawH = dh;
+      // 'contain'
       if (srcAspect > dstAspect) {
+        drawW = dw;
         drawH = dw / srcAspect;
       } else {
+        drawH = dh;
         drawW = dh * srcAspect;
       }
-      const ox = dx + (dw - drawW) / 2;
-      const oy = dy + (dh - drawH) / 2;
-      ctx.drawImage(drawable, 0, 0, sw, sh, ox, oy, drawW, drawH);
     }
+
+    const posTokens = (objectPosition || '50% 50%').trim().split(/\s+/);
+    const posXToken = posTokens[0] || '50%';
+    const posYToken = posTokens[1] || '50%';
+    const ox = dx + parseObjectPositionAxis(posXToken, dw, drawW, scaleX);
+    const oy = dy + parseObjectPositionAxis(posYToken, dh, drawH, scaleY);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(dx, dy, dw, dh);
+    ctx.clip();
+    ctx.drawImage(drawable, 0, 0, sw, sh, ox, oy, drawW, drawH);
+    ctx.restore();
   }
 
   function drawWrappedText(ctx, text, x, y, maxWidth, lineHeight, align) {
@@ -112,6 +170,7 @@
       'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;color-scheme:light;color:black;';
 
     const bookEl = pageEl.closest('.book');
+    const sigEl = pageEl.closest('.signature');
     const spreadEl = pageEl.closest('.spread');
 
     let parent = host;
@@ -120,6 +179,12 @@
       probeBook.className = bookEl.className;
       parent.appendChild(probeBook);
       parent = probeBook;
+    }
+    if (sigEl) {
+      const probeSig = document.createElement('div');
+      probeSig.className = sigEl.className;
+      parent.appendChild(probeSig);
+      parent = probeSig;
     }
     if (spreadEl) {
       const probeSpread = document.createElement('div');
@@ -196,8 +261,38 @@
     if (child.tagName === 'IMG') {
       const drawable = await loadDrawableImage(child, storage);
       if (drawable) {
-        const fit = cs.objectFit === 'cover' ? 'cover' : 'contain';
-        drawImageFitted(ctx, drawable, contentX, contentY, contentW, contentH, fit);
+        const isSpreadLeft = child.classList.contains('spread-left');
+        const isSpreadRight = child.classList.contains('spread-right');
+        const fit = cs.objectFit || 'cover';
+        const objectPos = cs.objectPosition || '50% 50%';
+        if (isSpreadLeft || isSpreadRight) {
+          const spreadX = isSpreadLeft ? 0 : -PDF_CANVAS_W;
+          drawImageFitted(
+            ctx,
+            drawable,
+            spreadX,
+            0,
+            PDF_CANVAS_W * 2,
+            PDF_CANVAS_H,
+            fit,
+            objectPos,
+            scaleX,
+            scaleY
+          );
+        } else {
+          drawImageFitted(
+            ctx,
+            drawable,
+            contentX,
+            contentY,
+            contentW,
+            contentH,
+            fit,
+            objectPos,
+            scaleX,
+            scaleY
+          );
+        }
       }
     } else {
       const text = child.innerText || child.textContent || '';
@@ -263,7 +358,14 @@
         ctx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
       }
 
-      for (const child of Array.from(pageEl.children)) {
+      const pageChildren = Array.from(pageEl.children);
+      const spreadBgChildren = pageChildren.filter(
+        (c) =>
+          c.tagName === 'IMG' &&
+          (c.classList.contains('spread-left') || c.classList.contains('spread-right'))
+      );
+      const foregroundChildren = pageChildren.filter((c) => !spreadBgChildren.includes(c));
+      for (const child of [...spreadBgChildren, ...foregroundChildren]) {
         await renderChildToCanvas(
           ctx,
           child,
