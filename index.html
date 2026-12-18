@@ -92,8 +92,26 @@
         if (site) site.remove();
         const scripts =
           mode === 'share'
-            ? ['./db.js', './firebase.js', './editor.js']
-            : ['./db.js', './pdf.js', './firebase.js', './editor.js'];
+            ? [
+                './db.js',
+                './firebase.js',
+                './editor/utils.js',
+                './editor/ui.js',
+                './editor/media.js',
+                './editor/classes.js',
+                './editor.js',
+              ]
+            : [
+                './db.js',
+                './pdf.js',
+                './firebase.js',
+                './editor/utils.js',
+                './editor/ui.js',
+                './editor/media.js',
+                './editor/classes.js',
+                './editor/zoom.js',
+                './editor.js',
+              ];
         for (const src of scripts) {
           const s = document.createElement('script');
           s.src = src;

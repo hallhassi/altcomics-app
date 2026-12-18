@@ -6,9 +6,13 @@
   const STATE_KEY = 'current';
   const OPTIMIZED_KEY = 'optimizedImageIds';
   const THUMB_PREFIX = 'thumb700_';
+  const MICRO_THUMB_PREFIX = 'micro35_';
   const LEGACY_THUMB_PREFIXES = ['thumb_', 'thumb518_'];
   const THUMB_MAX_HEIGHT = 700;
   const THUMB_MAX_WIDTH = 1400;
+  const MICRO_THUMB_WIDTH = 35;
+  const MICRO_THUMB_MAX_HEIGHT = 200;
+  const IMAGE_TIERS = new Set(['micro', 'thumb', 'full']);
   const IMAGE_GC_GRACE_MS = 60000;
 
   const R2_WORKER_URL = 'https://altcomics-r2-worker.blaiselarmee.workers.dev';
@@ -132,6 +136,8 @@
       this.blobUrlPromises = new Map();
       this.thumbUrlCache = new Map();
       this.thumbUrlPromises = new Map();
+      this.microThumbUrlCache = new Map();
+      this.microThumbUrlPromises = new Map();
       this.r2FetchPromises = new Map();
       this.r2FetchFailedUrls = new Set();
       this.r2FetchActive = 0;
@@ -144,11 +150,18 @@
       this.optimizedIdsPromise = null;
       this.optimizedIds = null;
       this.gcRunning = false;
+      this.imageTier = 'full';
       this.preferThumbnails = false;
     }
 
+    setImageTier(tier) {
+      const next = IMAGE_TIERS.has(tier) ? tier : 'thumb';
+      this.imageTier = next;
+      this.preferThumbnails = next !== 'full';
+    }
+
     setPreferThumbnails(enabled) {
-      this.preferThumbnails = Boolean(enabled);
+      this.setImageTier(enabled ? 'thumb' : 'full');
     }
 
     openDB() {
@@ -582,9 +595,10 @@
 
             document.querySelectorAll('img[data-img-id]').forEach((img) => {
               if (img.dataset.imgId !== imgId) return;
-              if (this.preferThumbnails || img.closest('.storage, .trash, .bookbutton, .signaturebutton')) {
+              if (this.imageTier !== 'full' || img.closest('.storage, .trash, .bookbutton, .signaturebutton')) {
                 this.hydrateImage(img);
               } else if (img.getAttribute('src') !== newUrl) {
+                img.dataset.imgTier = 'full';
                 img.src = newUrl;
               }
             });
@@ -724,10 +738,30 @@
       return this.thumbUrlCache.get(imgId);
     }
 
-    getCachedR2Url(r2Url, useThumb = false) {
+    getCachedMicroThumbnailUrl(imgId) {
+      return this.microThumbUrlCache.get(imgId);
+    }
+
+    getCachedUrlForTier(imgId, tier = this.imageTier) {
+      if (!imgId) return null;
+      if (tier === 'micro') return this.microThumbUrlCache.get(imgId) || null;
+      if (tier === 'thumb') return this.thumbUrlCache.get(imgId) || null;
+      return this.blobUrlCache.get(imgId) || null;
+    }
+
+    getCachedR2UrlForTier(r2Url, tier = this.imageTier) {
       const cacheId = getR2CacheId(r2Url);
       if (!cacheId) return null;
-      return useThumb ? this.thumbUrlCache.get(cacheId) || null : this.blobUrlCache.get(cacheId) || null;
+      return this.getCachedUrlForTier(cacheId, tier);
+    }
+
+    getCachedR2Url(r2Url, useThumb = false) {
+      const tier = typeof useThumb === 'string' && IMAGE_TIERS.has(useThumb)
+        ? useThumb
+        : useThumb
+          ? 'thumb'
+          : 'full';
+      return this.getCachedR2UrlForTier(r2Url, tier);
     }
 
     getDisplayUrl(url) {
@@ -840,18 +874,37 @@
       return promise;
     }
 
-    async getR2LocalUrl(r2Url, useThumb = false) {
+    async getUrlForTier(imgId, tier = this.imageTier) {
+      if (!imgId) return null;
+      if (tier === 'micro') return this.getMicroThumbnailUrl(imgId);
+      if (tier === 'thumb') return this.getThumbnailUrl(imgId);
+      return this.getBlobUrl(imgId);
+    }
+
+    async getR2LocalUrlForTier(r2Url, tier = this.imageTier) {
       const cacheId = getR2CacheId(r2Url);
       if (!cacheId) return null;
-      const existing = useThumb ? await this.getThumbnailUrl(cacheId) : await this.getBlobUrl(cacheId);
+      const existing = await this.getUrlForTier(cacheId, tier);
       if (existing) return existing;
       const blob = await this.fetchAndCacheR2Blob(r2Url, cacheId);
       if (!blob) return null;
-      return useThumb ? await this.getThumbnailUrl(cacheId) : await this.getBlobUrl(cacheId);
+      return this.getUrlForTier(cacheId, tier);
     }
 
-    async bakeThumbnailBlob(sourceBlob) {
+    async getR2LocalUrl(r2Url, useThumb = false) {
+      const tier = typeof useThumb === 'string' && IMAGE_TIERS.has(useThumb)
+        ? useThumb
+        : useThumb
+          ? 'thumb'
+          : 'full';
+      return this.getR2LocalUrlForTier(r2Url, tier);
+    }
+
+    async bakeThumbnailBlob(sourceBlob, tier = 'thumb') {
       if (!sourceBlob) return null;
+      const isMicro = tier === 'micro';
+      const maxW = isMicro ? MICRO_THUMB_WIDTH : THUMB_MAX_WIDTH;
+      const maxH = isMicro ? MICRO_THUMB_MAX_HEIGHT : THUMB_MAX_HEIGHT;
       let width = 0;
       let height = 0;
       let drawable = null;
@@ -882,11 +935,11 @@
         }
 
         if (!width || !height) return null;
-        if (height <= THUMB_MAX_HEIGHT && width <= THUMB_MAX_WIDTH) {
+        if (height <= maxH && width <= maxW) {
           return sourceBlob;
         }
 
-        const scale = Math.min(THUMB_MAX_HEIGHT / height, THUMB_MAX_WIDTH / width);
+        const scale = Math.min(maxH / height, maxW / width);
         const tw = Math.max(1, Math.round(width * scale));
         const th = Math.max(1, Math.round(height * scale));
 
@@ -896,7 +949,7 @@
         const ctx = this.thumbCanvas.getContext('2d');
         if (!ctx) return null;
         ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
+        ctx.imageSmoothingQuality = isMicro ? 'medium' : 'high';
         ctx.clearRect(0, 0, tw, th);
         ctx.drawImage(drawable, 0, 0, tw, th);
 
@@ -909,9 +962,9 @@
             }
           });
 
-        const webp = await toBlob('image/webp', 0.86);
+        const webp = await toBlob('image/webp', isMicro ? 0.75 : 0.86);
         if (webp && webp.size > 0) return webp;
-        return await toBlob('image/jpeg', 0.88);
+        return await toBlob('image/jpeg', isMicro ? 0.78 : 0.88);
       } finally {
         if (drawable && typeof drawable.close === 'function') {
           try {
@@ -922,11 +975,11 @@
       }
     }
 
-    enqueueThumbnailBake(sourceBlob) {
+    enqueueThumbnailBake(sourceBlob, tier = 'thumb') {
       this.thumbQueueDepth++;
       const run = async () => {
         try {
-          return await this.bakeThumbnailBlob(sourceBlob);
+          return await this.bakeThumbnailBlob(sourceBlob, tier);
         } finally {
           this.thumbQueueDepth--;
           if (this.thumbQueueDepth === 0 && this.thumbCanvas) {
@@ -944,15 +997,20 @@
       return next;
     }
 
-    async getThumbnailUrl(imgId) {
+    async getVariantThumbnailUrl(imgId, tier = 'thumb') {
       if (!imgId) return null;
-      if (this.thumbUrlCache.has(imgId)) return this.thumbUrlCache.get(imgId);
-      if (this.thumbUrlPromises.has(imgId)) return this.thumbUrlPromises.get(imgId);
+      const isMicro = tier === 'micro';
+      const urlCache = isMicro ? this.microThumbUrlCache : this.thumbUrlCache;
+      const promiseMap = isMicro ? this.microThumbUrlPromises : this.thumbUrlPromises;
+      const prefix = isMicro ? MICRO_THUMB_PREFIX : THUMB_PREFIX;
+
+      if (urlCache.has(imgId)) return urlCache.get(imgId);
+      if (promiseMap.has(imgId)) return promiseMap.get(imgId);
 
       const promise = (async () => {
         try {
           const db = await this.openDB();
-          const thumbKey = THUMB_PREFIX + imgId;
+          const thumbKey = prefix + imgId;
           let thumbBlob = await new Promise((resolve) => {
             const tx = db.transaction(IMG_STORE_NAME, 'readonly');
             const req = tx.objectStore(IMG_STORE_NAME).get(thumbKey);
@@ -961,10 +1019,22 @@
           });
 
           if (!thumbBlob) {
-            const fullBlob = await this.getBlob(imgId);
-            if (!fullBlob) return null;
-            thumbBlob = await this.enqueueThumbnailBake(fullBlob);
-            if (!thumbBlob) return await this.getBlobUrl(imgId);
+            let sourceBlob = null;
+            if (isMicro) {
+              // Downscale from existing 700px thumb when present to avoid decoding huge originals
+              sourceBlob = await new Promise((resolve) => {
+                const tx = db.transaction(IMG_STORE_NAME, 'readonly');
+                const req = tx.objectStore(IMG_STORE_NAME).get(THUMB_PREFIX + imgId);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+              });
+            }
+            if (!sourceBlob) {
+              sourceBlob = await this.getBlob(imgId);
+            }
+            if (!sourceBlob) return null;
+            thumbBlob = await this.enqueueThumbnailBake(sourceBlob, isMicro ? 'micro' : 'thumb');
+            if (!thumbBlob) return isMicro ? await this.getThumbnailUrl(imgId) : await this.getBlobUrl(imgId);
 
             try {
               await new Promise((resolve) => {
@@ -976,29 +1046,59 @@
             } catch (_) {}
           }
 
-          if (this.thumbUrlCache.has(imgId)) return this.thumbUrlCache.get(imgId);
+          if (urlCache.has(imgId)) return urlCache.get(imgId);
           const url = URL.createObjectURL(thumbBlob);
-          this.thumbUrlCache.set(imgId, url);
+          urlCache.set(imgId, url);
           return url;
         } catch (_) {
-          return await this.getBlobUrl(imgId);
+          return isMicro ? await this.getThumbnailUrl(imgId) : await this.getBlobUrl(imgId);
         } finally {
-          this.thumbUrlPromises.delete(imgId);
+          promiseMap.delete(imgId);
         }
       })();
 
-      this.thumbUrlPromises.set(imgId, promise);
+      promiseMap.set(imgId, promise);
       return promise;
     }
 
-    hydrateImage(img, useThumb = false) {
+    async getThumbnailUrl(imgId) {
+      return this.getVariantThumbnailUrl(imgId, 'thumb');
+    }
+
+    async getMicroThumbnailUrl(imgId) {
+      return this.getVariantThumbnailUrl(imgId, 'micro');
+    }
+
+    resolveImageTierForElement(img, tierOrUseThumb = false) {
+      const isTrayThumb = Boolean(
+        img && img.closest && img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
+      );
+      if (typeof tierOrUseThumb === 'string' && IMAGE_TIERS.has(tierOrUseThumb)) {
+        return tierOrUseThumb;
+      }
+      if (tierOrUseThumb === true || isTrayThumb) {
+        return 'thumb';
+      }
+      return this.imageTier;
+    }
+
+    hydrateImage(img, tierOrUseThumb = false) {
       if (!img || img.tagName !== 'IMG') return;
       img.decoding = 'async';
       const isTrayThumb = Boolean(
-        useThumb || img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
+        tierOrUseThumb === true ||
+          img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
       );
-      const thumbMode = Boolean(isTrayThumb || this.preferThumbnails);
+      const targetTier = this.resolveImageTierForElement(img, tierOrUseThumb);
       if (isTrayThumb) img.loading = 'lazy';
+
+      const applyResolvedSrc = (url, tier) => {
+        if (!url) return;
+        img.dataset.imgTier = tier;
+        if (img.getAttribute('src') !== url) {
+          img.src = url;
+        }
+      };
 
       const applyFallbackR2Src = (r2Url) => {
         const displayUrl =
@@ -1006,30 +1106,27 @@
             ? normalizeRawR2Url(r2Url) || r2Url
             : formatAutoImageUrl(r2Url);
         if (displayUrl && img.getAttribute('src') !== displayUrl) {
+          img.dataset.imgTier = 'full';
           img.src = displayUrl;
         }
       };
 
       const loadFromR2Cache = (r2Url) => {
-        const cachedR2 = this.getCachedR2Url(r2Url, thumbMode);
+        const cachedR2 = this.getCachedR2UrlForTier(r2Url, targetTier);
         if (cachedR2) {
-          if (img.getAttribute('src') !== cachedR2) img.src = cachedR2;
+          applyResolvedSrc(cachedR2, targetTier);
           return;
         }
-        const expectedThumb = thumbMode;
-        this.getR2LocalUrl(r2Url, expectedThumb).then((url) => {
+        const expectedTier = targetTier;
+        this.getR2LocalUrlForTier(r2Url, expectedTier).then((url) => {
           if (img.dataset.r2Url !== r2Url) return;
-          const stillThumb = Boolean(
-            useThumb ||
-              this.preferThumbnails ||
-              img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
-          );
-          if (stillThumb !== expectedThumb) {
-            if (img.isConnected) this.hydrateImage(img, useThumb);
+          const currentTier = this.resolveImageTierForElement(img, tierOrUseThumb);
+          if (currentTier !== expectedTier) {
+            if (img.isConnected) this.hydrateImage(img, tierOrUseThumb);
             return;
           }
           if (url) {
-            if (img.getAttribute('src') !== url) img.src = url;
+            applyResolvedSrc(url, expectedTier);
           } else {
             applyFallbackR2Src(r2Url);
           }
@@ -1038,26 +1135,21 @@
 
       const id = img.dataset.imgId;
       if (id) {
-        const cached = thumbMode ? this.thumbUrlCache.get(id) : this.blobUrlCache.get(id);
+        const cached = this.getCachedUrlForTier(id, targetTier);
         if (cached) {
-          if (img.getAttribute('src') !== cached) img.src = cached;
+          applyResolvedSrc(cached, targetTier);
         } else {
-          const expectedThumb = thumbMode;
-          const loader = expectedThumb ? this.getThumbnailUrl(id) : this.getBlobUrl(id);
-          loader.then((url) => {
-            const stillThumb = Boolean(
-              useThumb ||
-                this.preferThumbnails ||
-                img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
-            );
-            if (stillThumb !== expectedThumb) {
+          const expectedTier = targetTier;
+          this.getUrlForTier(id, expectedTier).then((url) => {
+            const currentTier = this.resolveImageTierForElement(img, tierOrUseThumb);
+            if (currentTier !== expectedTier) {
               if (img.isConnected && img.dataset.imgId === id) {
-                this.hydrateImage(img, useThumb);
+                this.hydrateImage(img, tierOrUseThumb);
               }
               return;
             }
             if (url && img.dataset.imgId === id) {
-              if (img.getAttribute('src') !== url) img.src = url;
+              applyResolvedSrc(url, expectedTier);
             } else if (!url && img.dataset.r2Url && img.dataset.imgId === id) {
               loadFromR2Cache(img.dataset.r2Url);
             }
@@ -1071,15 +1163,16 @@
       }
     }
 
-    hydrateImages(root, useThumb = false) {
+    hydrateImages(root, tierOrUseThumb = false) {
       if (!root) return;
       root.querySelectorAll('img').forEach((img) => {
-        this.hydrateImage(img, useThumb);
+        this.hydrateImage(img, tierOrUseThumb);
       });
     }
 
     dehydrateImages(root) {
       root.querySelectorAll('img').forEach((img) => {
+        delete img.dataset.imgTier;
         if (img.dataset.r2Url) {
           img.setAttribute('src', formatAutoImageUrl(img.dataset.r2Url));
         } else {
@@ -1176,11 +1269,16 @@
         const now = Date.now();
         const referenced = this.collectReferencedIds(root, history, clipboardPool);
         const isLegacyThumbKey = (k) => LEGACY_THUMB_PREFIXES.some((p) => k.startsWith(p));
+        const stripThumbPrefix = (k) => {
+          if (k.startsWith(THUMB_PREFIX)) return k.slice(THUMB_PREFIX.length);
+          if (k.startsWith(MICRO_THUMB_PREFIX)) return k.slice(MICRO_THUMB_PREFIX.length);
+          return k;
+        };
         const toDelete = keys
           .map((k) => String(k))
           .filter((k) => {
             if (isLegacyThumbKey(k)) return true;
-            const baseId = k.startsWith(THUMB_PREFIX) ? k.slice(THUMB_PREFIX.length) : k;
+            const baseId = stripThumbPrefix(k);
             if (referenced.has(baseId)) return false;
             const match = /^img_(\d+)_/.exec(baseId);
             return !(match && now - Number(match[1]) < IMAGE_GC_GRACE_MS);
@@ -1200,6 +1298,13 @@
                 if (tUrl) {
                   URL.revokeObjectURL(tUrl);
                   this.thumbUrlCache.delete(baseId);
+                }
+              } else if (k.startsWith(MICRO_THUMB_PREFIX)) {
+                const baseId = k.slice(MICRO_THUMB_PREFIX.length);
+                const mUrl = this.microThumbUrlCache.get(baseId);
+                if (mUrl) {
+                  URL.revokeObjectURL(mUrl);
+                  this.microThumbUrlCache.delete(baseId);
                 }
               } else if (!isLegacyThumbKey(k)) {
                 this.blobMemoryCache.delete(k);

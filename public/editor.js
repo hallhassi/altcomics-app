@@ -1,76 +1,54 @@
 (() => {
-  const { EditorStorage, exportPagesToPdf, cloud } = window.BookApp;
+  const {
+    EditorStorage,
+    exportPagesToPdf,
+    cloud,
+    editorUtils,
+    createEditorUI,
+    createEditorMedia,
+    createEditorClasses,
+    attachEditorZoom,
+  } = window.BookApp;
+  const {
+    MAX_HISTORY,
+    INPUT_SELECTOR,
+    CLASS_ITEM_SELECTOR,
+    CLIPBOARD_MIME,
+    IMG_SRC_START,
+    COLOR_SCHEME_STORAGE_KEY,
+    VIEW_MODES,
+    PUBLISH_SLUG_RE,
+    RESERVED_PUBLISH_SLUGS,
+    isImageFile,
+    isTextFile,
+    readFileAsText,
+    extractImageUrlsFromDataTransfer,
+    getPageInsertionRef,
+    isContentEmpty,
+    placeCaret,
+    insertPlainTextAtSelection,
+    insertLineBreakAtCaret,
+    removeLeadingText,
+    writeClipToDataTransfer,
+    deriveR2KeyFromUrl,
+    extractRawR2UrlFromSrc,
+    getImgFilename,
+    imagesMatch,
+    buildImgLookupIndex,
+    removeMatchingImgs,
+    findMatchingImg,
+    createDivButton,
+    splitCssSelectors,
+    compileUserClassCss,
+    shortenClassCss,
+    stripTransientClasses,
+    formatStorageGb,
+  } = editorUtils;
+
   const shareParam = new URLSearchParams(window.location.search).get('share');
   const isSharePreview = Boolean(shareParam);
   const host = window.location.hostname;
   const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
-
-  const MAX_HISTORY = 50;
-  const INPUT_SELECTOR = '.input';
-  const CLASS_ITEM_SELECTOR = '.userclass, .newclass';
-  const CLIPBOARD_MIME = 'application/x-altcomics-clip';
-  const IMG_SRC_START = /^https?:\/\/\S+\.(?:png|pnj|jpg|jpeg|jfif|gif|webp|bmp|avif|ico|apng)(?:[?#]\S*)?/i;
-  const IMAGE_EXT_RE = /\.(?:png|pnj|jpg|jpeg|jfif|gif|webp|bmp|avif|ico|apng)$/i;
-  const TEXT_EXT_RE = /\.(?:txt|md|markdown|csv|json|xml|yaml|yml|log|html?|css|js|ts|py)$/i;
-
-  function isImageFile(file) {
-    if (!file) return false;
-    const type = (file.type || '').split(';')[0].trim().toLowerCase();
-    if (type === 'image/svg+xml' || /\.svg$/i.test(file.name || '')) return false;
-    if (type.startsWith('image/')) return true;
-    return IMAGE_EXT_RE.test(file.name || '');
-  }
-
-  function isTextFile(file) {
-    if (!file) return false;
-    if (
-      file.type &&
-      (file.type.startsWith('text/') ||
-        file.type === 'application/json' ||
-        file.type === 'application/xml')
-    ) {
-      return true;
-    }
-    return TEXT_EXT_RE.test(file.name || '');
-  }
-
-  function readFileAsText(file) {
-    if (typeof file.text === 'function') return file.text();
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => resolve('');
-      reader.readAsText(file);
-    });
-  }
-
-  function extractImageUrlsFromDataTransfer(dt) {
-    if (!dt) return [];
-
-    const uriList = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
-    const fromUri = uriList
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith('#'))
-      .map((line) => {
-        const m = line.match(IMG_SRC_START);
-        return m ? m[0] : null;
-      })
-      .filter(Boolean);
-    if (fromUri.length > 0) return fromUri;
-
-    const html = dt.getData('text/html');
-    if (html) {
-      const temp = inertDoc.createElement('div');
-      temp.innerHTML = html;
-      const fromHtml = Array.from(temp.querySelectorAll('img[src]'))
-        .map((img) => img.getAttribute('src') || '')
-        .filter((src) => IMG_SRC_START.test(src));
-      if (fromHtml.length > 0) return fromHtml;
-    }
-
-    return [];
-  }
 
   function getHalfAtPoint(el, x, y, useHorizontal = false) {
     const r =
@@ -82,718 +60,109 @@
       : y < r.top + r.height / 2 ? 'before' : 'after';
   }
 
-  function getPageInsertionRef(page, x, y, excludeEl = null) {
-    const children = Array.from(page.children).filter((c) => c !== excludeEl);
-    if (children.length === 0) return null;
-
-    const rects = children.map((el) => ({ el, r: el.getBoundingClientRect() }));
-    for (let i = 0; i < rects.length; i++) {
-      const { el, r } = rects[i];
-      if (y < r.top) return el;
-
-      const hasRowSibling = rects.some(
-        (other, j) => j !== i && other.r.top < r.bottom && other.r.bottom > r.top
-      );
-
-      if (hasRowSibling) {
-        if (y <= r.bottom && x < r.left + r.width / 2) return el;
-      } else if (y < r.top + r.height / 2) {
-        return el;
-      }
+  function bindActionButton(btn, handler, { combo = null } = {}) {
+    if (!btn || typeof handler !== 'function') return btn;
+    if (combo) {
+      btn.addEventListener('pointerdown', () => {
+        if (btn.disabled) return;
+        triggerComboHighlight(btn, combo);
+      });
     }
-    return null;
-  }
-
-  function isContentEmpty(el) {
-    const cleaned = (el.textContent || '').replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
-    if (cleaned.length > 0) return false;
-    if (el.querySelector('img, video, audio, iframe, object, embed, hr, table')) return false;
-    return true;
-  }
-
-  function placeCaret(el, at) {
-    const range = document.createRange();
-    if (at === 'end') {
-      range.selectNodeContents(el);
-      range.collapse(false);
-    } else {
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let firstText = null;
-      let node;
-      while ((node = walker.nextNode())) {
-        if ((node.nodeValue || '').length > 0) {
-          firstText = node;
-          break;
-        }
-      }
-      if (firstText) range.setStart(firstText, 0);
-      else range.setStart(el, 0);
-      range.collapse(true);
-    }
-    const sel = window.getSelection();
-    if (sel) {
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-  }
-
-  function insertPlainTextAtSelection(text) {
-    const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
-    range.deleteContents();
-    const textNode = document.createTextNode(text);
-    range.insertNode(textNode);
-    range.setStartAfter(textNode);
-    range.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-
-  function removeLeadingText(root, charCount) {
-    let remaining = charCount;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    let n;
-    while ((n = walker.nextNode())) nodes.push(n);
-
-    for (const node of nodes) {
-      if (remaining <= 0) break;
-      const val = node.nodeValue || '';
-      const trimmedLead = val.length - val.trimStart().length;
-      if (trimmedLead === val.length) {
-        node.nodeValue = '';
-        continue;
-      }
-      const take = Math.min(remaining, val.length - trimmedLead);
-      node.nodeValue = val.slice(0, trimmedLead) + val.slice(trimmedLead + take);
-      remaining -= take;
-    }
-  }
-
-  function writeClipToDataTransfer(dt, clipId, clip) {
-    if (!dt) return;
-    dt.setData(CLIPBOARD_MIME, clipId);
-    if (clip.type === 'multi' && Array.isArray(clip.items)) {
-      const plain = clip.items
-        .map((item) => {
-          if (item.type === 'img' && (item.r2Url || item.src)) return item.r2Url || item.src;
-          if (item.type === 'input' && item.text) return item.text;
-          if (item.type === 'class' && item.css) return item.css;
-          return '';
-        })
-        .filter(Boolean)
-        .join('\n');
-      dt.setData('text/plain', plain);
-    } else if (clip.type === 'img' && (clip.r2Url || clip.src)) {
-      dt.setData('text/plain', clip.r2Url || clip.src);
-    } else if (clip.type === 'input' && clip.text) {
-      dt.setData('text/plain', clip.text);
-    } else if (clip.type === 'class' && clip.css) {
-      dt.setData('text/plain', clip.css);
-    } else {
-      dt.setData('text/plain', '');
-    }
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (btn.disabled) return;
+      if (combo) triggerComboHighlight(btn, combo);
+      handler(e);
+    });
+    return btn;
   }
 
   const storage = new EditorStorage();
-  const inertDoc = document.implementation.createHTMLDocument('');
-
-  const trayUnloadTimers = new WeakMap();
-  const trayObservedImgs = new WeakSet();
-  const trayImageObserver =
-    typeof IntersectionObserver === 'function'
-      ? new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              const img = entry.target;
-              if (!(img instanceof HTMLImageElement)) continue;
-              const pendingUnload = trayUnloadTimers.get(img);
-              if (entry.isIntersecting) {
-                if (pendingUnload) {
-                  clearTimeout(pendingUnload);
-                  trayUnloadTimers.delete(img);
-                }
-                if (img.dataset.r2Url || img.dataset.imgId) {
-                  storage.hydrateImage(img, true);
-                } else if (img.dataset.lazySrc && img.getAttribute('src') !== img.dataset.lazySrc) {
-                  img.src = img.dataset.lazySrc;
-                }
-              } else if (
-                !pendingUnload &&
-                (img.dataset.r2Url || img.dataset.imgId || img.dataset.lazySrc)
-              ) {
-                const timer = setTimeout(() => {
-                  trayUnloadTimers.delete(img);
-                  if (img.hasAttribute('src')) {
-                    img.removeAttribute('src');
-                  }
-                }, 500);
-                trayUnloadTimers.set(img, timer);
-              }
-            }
-          },
-          { rootMargin: '450px 0px' }
-        )
-      : null;
-
-  function observeTrayImage(img) {
-    if (!img || img.tagName !== 'IMG') return;
-    img.decoding = 'async';
-    img.loading = 'lazy';
-    if (trayImageObserver) {
-      if (!trayObservedImgs.has(img)) {
-        trayObservedImgs.add(img);
-        trayImageObserver.observe(img);
-      }
-    } else {
-      storage.hydrateImage(img, true);
-    }
-  }
-
-  function observeTrayImages(root) {
-    if (!root) return;
-    root.querySelectorAll('img').forEach((img) => observeTrayImage(img));
-  }
-
-  function hydrateVisibleTrayImages(root) {
-    if (!root) return;
-    const vh = window.innerHeight || 900;
-    const margin = 450;
-    root.querySelectorAll('img').forEach((img) => {
-      observeTrayImage(img);
-      const r = img.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.bottom >= -margin && r.top <= vh + margin) {
-        if (img.dataset.r2Url || img.dataset.imgId) {
-          storage.hydrateImage(img, true);
-        } else if (img.dataset.lazySrc && img.getAttribute('src') !== img.dataset.lazySrc) {
-          img.src = img.dataset.lazySrc;
-        }
-      }
-    });
-  }
-
-  function unloadTrayImages(root) {
-    if (!root) return;
-    root.querySelectorAll('img').forEach((img) => {
-      const pendingUnload = trayUnloadTimers.get(img);
-      if (pendingUnload) {
-        clearTimeout(pendingUnload);
-        trayUnloadTimers.delete(img);
-      }
-      if (img.dataset.r2Url || img.dataset.imgId || img.dataset.lazySrc) {
-        if (img.hasAttribute('src')) img.removeAttribute('src');
-      }
-    });
-  }
-
-  function deriveR2KeyFromUrl(rawUrl) {
-    if (!rawUrl || typeof rawUrl !== 'string') return '';
-    try {
-      const parsed = new URL(rawUrl, window.location.origin);
-      const path = parsed.pathname.replace(/^\/+/, '');
-      const segments = path.split('/');
-      if (
-        segments.length === 2 &&
-        /^[a-zA-Z0-9_\-]{1,128}$/.test(segments[0]) &&
-        /^[a-zA-Z0-9_\-]{1,128}\.[a-z0-9]{2,5}$/.test(segments[1])
-      ) {
-        return path;
-      }
-    } catch (_) {}
-    return '';
-  }
-
-  function extractRawR2UrlFromSrc(rawSrc) {
-    if (!rawSrc || typeof rawSrc !== 'string') return '';
-    try {
-      const parsed = new URL(rawSrc, window.location.origin);
-      if (parsed.protocol !== 'https:') return '';
-      const cgiPrefix = '/cdn-cgi/image/';
-      if (parsed.pathname.startsWith(cgiPrefix)) {
-        const rest = parsed.pathname.slice(cgiPrefix.length);
-        const slashIdx = rest.indexOf('/');
-        if (slashIdx > 0) {
-          const innerPath = rest.slice(slashIdx + 1).replace(/^\/+/, '');
-          if (deriveR2KeyFromUrl(`${parsed.origin}/${innerPath}`)) {
-            return `${parsed.origin}/${innerPath}`;
-          }
-        }
-      }
-      if (deriveR2KeyFromUrl(parsed.href)) {
-        return `${parsed.origin}${parsed.pathname}`;
-      }
-    } catch (_) {}
-    return '';
-  }
-
-  function parseHtmlForLiveDom(html, useThumb = false) {
-    const effectiveThumb = Boolean(useThumb || storage.preferThumbnails);
-    const inertDiv = inertDoc.createElement('div');
-    inertDiv.innerHTML = html || '';
-    inertDiv.querySelectorAll('img[data-r2-url]').forEach((img) => {
-      const normalized = extractRawR2UrlFromSrc(img.dataset.r2Url);
-      if (normalized && normalized !== img.dataset.r2Url) {
-        img.dataset.r2Url = normalized;
-      }
-    });
-    inertDiv.querySelectorAll('img:not([data-r2-url])').forEach((img) => {
-      const rawSrc = img.getAttribute('src') || '';
-      const recoveredR2 = extractRawR2UrlFromSrc(rawSrc);
-      if (recoveredR2) img.dataset.r2Url = recoveredR2;
-    });
-    inertDiv.querySelectorAll('img[data-r2-url]:not([data-r2-key])').forEach((img) => {
-      const derivedKey = deriveR2KeyFromUrl(img.dataset.r2Url);
-      if (derivedKey) img.dataset.r2Key = derivedKey;
-    });
-    if (useThumb) {
-      // Tray thumbnails (storage/trash) load strictly on-demand via IntersectionObserver
-      inertDiv.querySelectorAll('img').forEach((img) => {
-        img.decoding = 'async';
-        img.loading = 'lazy';
-        if (img.dataset.r2Url || img.dataset.imgId) {
-          img.removeAttribute('src');
-        } else {
-          const rawSrc = img.getAttribute('src') || '';
-          if (rawSrc && !rawSrc.startsWith('blob:')) {
-            img.dataset.lazySrc = rawSrc;
-            img.removeAttribute('src');
-          }
-        }
-      });
-    } else {
-      inertDiv.querySelectorAll('img[data-img-id]').forEach((img) => {
-        const cached = effectiveThumb
-          ? storage.getCachedThumbnailUrl(img.dataset.imgId)
-          : storage.getCachedBlobUrl(img.dataset.imgId);
-        if (cached) {
-          img.setAttribute('src', cached);
-        } else if (img.dataset.r2Url) {
-          const r2Cached = storage.getCachedR2Url(img.dataset.r2Url, effectiveThumb);
-          if (r2Cached) img.setAttribute('src', r2Cached);
-          else img.removeAttribute('src');
-        } else {
-          const rawSrc = img.getAttribute('src') || '';
-          if (!rawSrc || rawSrc.startsWith('blob:')) img.removeAttribute('src');
-        }
-      });
-      inertDiv.querySelectorAll('img[data-r2-url]:not([data-img-id])').forEach((img) => {
-        const r2Cached = storage.getCachedR2Url(img.dataset.r2Url, effectiveThumb);
-        if (r2Cached) {
-          img.setAttribute('src', r2Cached);
-        } else {
-          img.removeAttribute('src');
-        }
-      });
-    }
-    const frag = document.createDocumentFragment();
-    while (inertDiv.firstChild) {
-      frag.appendChild(document.adoptNode(inertDiv.firstChild));
-    }
-    return frag;
-  }
-
-  document.addEventListener(
-    'error',
-    (e) => {
-      const img = e.target;
-      if (!(img instanceof HTMLImageElement)) return;
-      const currentSrc = img.getAttribute('src') || '';
-      const rawUrl = img.dataset.r2Url || extractRawR2UrlFromSrc(currentSrc);
-      if (!rawUrl) return;
-      if (!img.dataset.r2Url) img.dataset.r2Url = rawUrl;
-      if (currentSrc.startsWith('blob:') && img.dataset.r2BlobFallback !== '1') {
-        img.dataset.r2BlobFallback = '1';
-        img.src =
-          img.dataset.r2RawFallback === '1' ? rawUrl : storage.getDisplayUrl(rawUrl);
-        return;
-      }
-      if (img.dataset.r2RawFallback === '1') return;
-      if (currentSrc.includes('/cdn-cgi/image/') && currentSrc !== rawUrl) {
-        img.dataset.r2RawFallback = '1';
-        img.src = rawUrl;
-      }
-    },
-    true
-  );
-
-  let colorSchemeMeta = document.head.querySelector('meta[name="color-scheme"]');
-  if (!colorSchemeMeta) {
-    colorSchemeMeta = document.createElement('meta');
-    colorSchemeMeta.name = 'color-scheme';
-    colorSchemeMeta.content = 'light';
-    document.head.appendChild(colorSchemeMeta);
-  }
-
-  let userClassesStyle = document.getElementById('user-classes-style');
-  if (!userClassesStyle) {
-    userClassesStyle = document.createElement('style');
-    userClassesStyle.id = 'user-classes-style';
-    document.head.appendChild(userClassesStyle);
-  }
-
-  function createDivButton(className, text = '', attrs = {}) {
-    const el = document.createElement('div');
-    el.setAttribute('role', 'button');
-    el.tabIndex = 0;
-    if (className) el.className = className;
-    if (text) el.textContent = text;
-    for (const [k, v] of Object.entries(attrs)) {
-      if (v !== undefined && v !== null) el.setAttribute(k, String(v));
-    }
-    Object.defineProperty(el, 'disabled', {
-      get() {
-        return el.classList.contains('disabled');
-      },
-      set(val) {
-        const flag = Boolean(val);
-        el.classList.toggle('disabled', flag);
-        el.setAttribute('aria-disabled', flag ? 'true' : 'false');
-      },
-      configurable: true,
-    });
-    el.addEventListener(
-      'click',
-      (ev) => {
-        if (el.disabled) {
-          ev.preventDefault();
-          ev.stopImmediatePropagation();
-        }
-      },
-      true
-    );
-    el.addEventListener('keydown', (ev) => {
-      if (el.disabled) return;
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        el.click();
-      }
-    });
-    return el;
-  }
-
-  const topLevel = document.createElement('div');
-  topLevel.className = 'toplevel';
-  topLevel.tabIndex = -1;
-
-  const menuToggleBtn = createDivButton('menu-toggle', '☰', {
-    'aria-label': 'Menu',
-    'aria-expanded': 'false',
-  });
-
-  const topLevelButtons = document.createElement('div');
-  topLevelButtons.className = 'toplevelbuttons';
-
-  const indexLink = document.createElement('a');
-  indexLink.className = 'indexlink';
-  indexLink.href = isDevHost ? './?home' : './';
-  indexLink.textContent = 'index';
-
-  const pdfBtn = createDivButton('pdf', 'save as pdf');
-
-  const darkModeBtn = createDivButton('darkmode');
-
-  const shareBtn = createDivButton('share', 'share');
-  shareBtn.style.display = 'none';
-
-  const publishBtn = createDivButton('publish', 'publish');
-  publishBtn.style.display = 'none';
-
-  const publishForm = document.createElement('form');
-  publishForm.className = 'publish-form';
-
-  const publishSlugInput = document.createElement('input');
-  publishSlugInput.type = 'text';
-  publishSlugInput.className = 'publish-slug';
-  publishSlugInput.placeholder = 'slug';
-  publishSlugInput.spellcheck = false;
-  publishSlugInput.autocomplete = 'off';
-  publishSlugInput.setAttribute('aria-label', 'Publish URL slug');
-
-  const publishSubmitBtn = createDivButton('publish-go', 'ok');
-  publishSubmitBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (publishSubmitBtn.disabled) return;
-    if (typeof publishForm.requestSubmit === 'function') {
-      publishForm.requestSubmit();
-    } else {
-      publishForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-    }
-  });
-
-  publishForm.append(publishSlugInput, publishSubmitBtn);
-
-  const authBtn = createDivButton('authbtn', '...');
-  authBtn.disabled = true;
-
-  const undoBtn = createDivButton('tool-btn undobtn', 'undo');
-  undoBtn.disabled = true;
-
-  const redoBtn = createDivButton('tool-btn redobtn', 'redo');
-  redoBtn.disabled = true;
-
-  const addItemBtn = createDivButton('tool-btn add-item-btn', 'new', {
-    'aria-label': 'Add item',
-  });
-
-  const pasteControl = document.createElement('div');
-  pasteControl.className = 'paste-control';
-
-  const pasteBeforeMenu = document.createElement('div');
-  pasteBeforeMenu.className = 'paste-before-menu';
-
-  const pasteBeforeBtn = createDivButton('tool-btn pastebeforebtn', 'paste before');
-  pasteBeforeBtn.disabled = true;
-  pasteBeforeMenu.appendChild(pasteBeforeBtn);
-
-  const pasteBtn = createDivButton('tool-btn pastebtn', 'paste', {
-    'aria-label': 'Paste (long press for paste before)',
-  });
-  pasteBtn.disabled = true;
-
-  pasteControl.append(pasteBeforeMenu, pasteBtn);
-
-  const selectionActions = document.createElement('div');
-  selectionActions.className = 'selection-actions';
-
-  const ctrlBtn = createDivButton('mod-btn ctrl-btn', 'ctrl', {
-    'aria-pressed': 'false',
-    'aria-label': 'Toggle Ctrl multi-select',
-  });
-  const shiftBtn = createDivButton('mod-btn shift-btn', 'shift', {
-    'aria-pressed': 'false',
-    'aria-label': 'Toggle Shift range-select',
-  });
-
-  const selectBtn = createDivButton('tool-btn select-btn', 'select all', {
-    'aria-label': 'Select all',
-  });
-
-  const cutBtn = createDivButton('tool-btn cutbtn', 'cut');
-  const copyBtn = createDivButton('tool-btn copybtn', 'copy');
-  const deleteBtn = createDivButton('tool-btn deletebtn', 'delete');
-  const groupBtn = createDivButton('tool-btn groupbtn', 'group');
-  const ungroupBtn = createDivButton('tool-btn ungroupbtn', 'ungroup');
-  const seeAllClassBtn = createDivButton('tool-btn seeallbtn', 'see all');
-
-  selectionActions.append(
+  const ui = createEditorUI(isSharePreview, isDevHost);
+  const {
+    colorSchemeMeta,
+    userClassesStyle,
+    topLevel,
+    menuToggleBtn,
+    topLevelButtons,
+    pdfBtn,
+    darkModeBtn,
+    shareBtn,
+    publishBtn,
+    publishForm,
+    publishSlugInput,
+    publishSubmitBtn,
+    authBtn,
+    undoBtn,
+    redoBtn,
+    pasteBeforeBtn,
+    pasteBtn,
+    selectionActions,
     ctrlBtn,
     shiftBtn,
+    selectBtn,
+    cutBtn,
+    copyBtn,
+    deleteBtn,
     groupBtn,
     ungroupBtn,
-    seeAllClassBtn
-  );
+    seeAllClassBtn,
+    bottomDock,
+    bottomDeleteRow,
+    bottomNewRow,
+    bottomActionRow,
+    bottomModRow,
+    menuWrap,
+    locationSwitcher,
+    locationCol,
+    locationLevelsCol,
+    homeBtn,
+    storageBtn,
+    trashBtn,
+    publishedBtn,
+    backupsBtn,
+    sharesBtn,
+    newDrawer,
+    newToggle,
+    newBody,
+    newBookBtn,
+    newGroupBtn,
+    newSpreadBtn,
+    newPageBtn,
+    newUploadBtn,
+    imageFileInput,
+    spreadBtn,
+    pageNumbersBtn,
+    classesContainer,
+    classesDrawer,
+    classesToggle,
+    classesBody,
+    r2Stats,
+    r2Tooltip,
+    topLeftBar,
+    toolsContainer,
+    booksContainer,
+    storageContainer,
+    storageClassView,
+    trashContainer,
+    emptyTrashBtn,
+    backupsContainer,
+    saveBackupNowBtn,
+    closeBackupsBtn,
+    backupsList,
+    sharesContainer,
+    importAllSharesGroupsBtn,
+    importAllSharesBooksBtn,
+    closeSharesBtn,
+    sharesUrlForm,
+    sharesUrlInput,
+    importUrlAsGroupBtn,
+    importUrlAsBookBtn,
+    sharesStatus,
+    sharesList,
+  } = ui;
 
-  const menuWrap = document.createElement('div');
-  menuWrap.className = 'menu-wrap';
-
-  const locationSwitcher = document.createElement('div');
-  locationSwitcher.className = 'location-switcher';
-
-  const homeBtn = createDivButton('location-option homebutton', 'home', { 'aria-pressed': 'true' });
-  const storageBtn = createDivButton('location-option storagebutton', 'storage', { 'aria-pressed': 'false' });
-  const trashBtn = createDivButton('location-option trashbutton', 'trash', { 'aria-pressed': 'false' });
-  const publishedBtn = createDivButton('location-option publishedbutton', 'published', { 'aria-pressed': 'false' });
-  locationSwitcher.append(homeBtn, storageBtn, trashBtn, publishedBtn);
-
-  const backupsBtn = createDivButton('backupsbutton', 'backups', { 'aria-pressed': 'false' });
-  backupsBtn.style.display = 'none';
-
-  const sharesBtn = createDivButton('sharesbutton', 'shares', { 'aria-pressed': 'false' });
-  sharesBtn.style.display = 'none';
-
-  const addDrawer = document.createElement('div');
-  addDrawer.className = 'add-drawer';
-  addDrawer.tabIndex = -1;
-
-  const addToggle = document.createElement('div');
-  addToggle.className = 'add-toggle';
-  addToggle.setAttribute('role', 'button');
-  addToggle.textContent = 'upload';
-
-  const addBody = document.createElement('div');
-  addBody.className = 'add-body';
-
-  const addTextBtn = document.createElement('div');
-  addTextBtn.className = 'add-option addtext';
-  addTextBtn.setAttribute('role', 'button');
-  addTextBtn.textContent = 'text';
-
-  const addImageBtn = document.createElement('div');
-  addImageBtn.className = 'add-option addimage';
-  addImageBtn.setAttribute('role', 'button');
-  addImageBtn.textContent = 'image';
-
-  addBody.append(addTextBtn, addImageBtn);
-  addDrawer.append(addToggle, addBody);
-
-  const imageFileInput = document.createElement('input');
-  imageFileInput.type = 'file';
-  imageFileInput.accept = 'image/*';
-  imageFileInput.multiple = true;
-  imageFileInput.style.display = 'none';
-
-  const spreadBtn = document.createElement('div');
-  spreadBtn.className = 'spreadtoggle disabled';
-  spreadBtn.setAttribute('role', 'button');
-  spreadBtn.textContent = 'spread';
-
-  const pageNumbersBtn = document.createElement('div');
-  pageNumbersBtn.className = 'pagenumbers disabled';
-  pageNumbersBtn.setAttribute('role', 'button');
-  pageNumbersBtn.textContent = 'numbers';
-
-  const classesContainer = document.createElement('div');
-  classesContainer.className = 'classes';
-
-  const classesDrawer = document.createElement('div');
-  classesDrawer.className = 'classes-drawer';
-  classesDrawer.tabIndex = -1;
-
-  const classesToggle = document.createElement('div');
-  classesToggle.className = 'classes-toggle';
-  classesToggle.setAttribute('role', 'button');
-  classesToggle.textContent = 'classes';
-
-  const classesBody = document.createElement('div');
-  classesBody.className = 'classes-body';
-  classesBody.append(spreadBtn, pageNumbersBtn, classesContainer);
-  classesDrawer.append(classesToggle, classesBody);
-
-  const r2Stats = createDivButton('r2', 'stats');
-  r2Stats.style.display = 'none';
-
-  const r2Tooltip = document.createElement('div');
-  r2Tooltip.className = 'r2-tooltip';
-  r2Tooltip.setAttribute('role', 'tooltip');
-
-  const toolsContainer = document.createElement('div');
-  toolsContainer.className = 'tools';
-
-  if (isSharePreview) {
-    document.body.classList.add('share-preview');
-    topLevelButtons.append(indexLink, darkModeBtn);
-    topLevel.append(topLevelButtons);
-  } else {
-    document.body.classList.add('mode-book');
-    topLevelButtons.append(
-      indexLink,
-      darkModeBtn,
-      shareBtn,
-      publishBtn,
-      publishForm,
-      sharesBtn,
-      backupsBtn,
-      pdfBtn,
-      r2Stats,
-      authBtn
-    );
-    menuWrap.append(menuToggleBtn, topLevelButtons);
-    topLevel.append(menuWrap);
-    toolsContainer.append(
-      undoBtn,
-      redoBtn,
-      addItemBtn,
-      selectBtn,
-      deleteBtn,
-      pasteControl,
-      copyBtn,
-      cutBtn,
-      selectionActions,
-      addDrawer,
-      classesDrawer
-    );
-  }
-
-  const booksContainer = document.createElement('div');
-  booksContainer.className = 'books';
-
-  const storageContainer = document.createElement('div');
-  storageContainer.className = 'storage';
-
-  const storageClassView = document.createElement('div');
-  storageClassView.className = 'storage-class-view';
-
-  const trashContainer = document.createElement('div');
-  trashContainer.className = 'trash';
-
-  const emptyTrashBtn = createDivButton('emptytrash', 'empty trash');
-  trashContainer.appendChild(emptyTrashBtn);
-
-  const backupsContainer = document.createElement('div');
-  backupsContainer.className = 'backups';
-
-  const backupsHeader = document.createElement('div');
-  backupsHeader.className = 'backups-header';
-
-  const saveBackupNowBtn = createDivButton('', 'save backup');
-  const closeBackupsBtn = createDivButton('', 'close');
-
-  backupsHeader.append(saveBackupNowBtn, closeBackupsBtn);
-
-  const backupsList = document.createElement('div');
-  backupsList.className = 'backups-list';
-  backupsContainer.append(backupsHeader, backupsList);
-
-  const sharesContainer = document.createElement('div');
-  sharesContainer.className = 'shares';
-
-  const sharesHeader = document.createElement('div');
-  sharesHeader.className = 'shares-header';
-
-  const importAllSharesGroupsBtn = createDivButton('', 'import all as groups');
-  importAllSharesGroupsBtn.disabled = true;
-  const importAllSharesBooksBtn = createDivButton('', 'import all as books');
-  importAllSharesBooksBtn.disabled = true;
-  const closeSharesBtn = createDivButton('', 'close');
-  sharesHeader.append(importAllSharesGroupsBtn, importAllSharesBooksBtn, closeSharesBtn);
-
-  const sharesUrlForm = document.createElement('form');
-  sharesUrlForm.className = 'shares-url-form';
-
-  const sharesUrlInput = document.createElement('input');
-  sharesUrlInput.type = 'text';
-  sharesUrlInput.className = 'shares-url-input';
-  sharesUrlInput.placeholder = 'paste share url or id';
-  sharesUrlInput.spellcheck = false;
-  sharesUrlInput.autocomplete = 'off';
-  sharesUrlInput.setAttribute('aria-label', 'Share link or ID');
-
-  const importUrlAsGroupBtn = createDivButton('', 'import as group');
-  const importUrlAsBookBtn = createDivButton('', 'import as book');
-  sharesUrlForm.append(sharesUrlInput, importUrlAsGroupBtn, importUrlAsBookBtn);
-
-  const sharesStatus = document.createElement('div');
-  sharesStatus.className = 'shares-status';
-
-  const sharesList = document.createElement('div');
-  sharesList.className = 'shares-list';
-  sharesContainer.append(sharesHeader, sharesUrlForm, sharesStatus, sharesList);
-
-  if (isSharePreview) {
-    document.body.prepend(
-      topLevel,
-      toolsContainer,
-      booksContainer,
-      storageContainer,
-      storageClassView,
-      trashContainer
-    );
-  } else {
-    document.body.prepend(
-      locationSwitcher,
-      topLevel,
-      toolsContainer,
-      booksContainer,
-      storageContainer,
-      storageClassView,
-      trashContainer,
-      backupsContainer,
-      sharesContainer
-    );
-    document.body.appendChild(r2Tooltip);
-    document.body.appendChild(imageFileInput);
-  }
+  let emptyTrashBusy = false;
 
   // Editor state
   let selectedEl = null;
@@ -806,6 +175,7 @@
   let preselectedEls = [];
   let stickyShift = false;
   let stickyCtrl = false;
+  let hasScrolledSinceSelection = false;
   let storageClassFilter = null;
   const classResultSourceMap = new WeakMap();
 
@@ -844,67 +214,179 @@
   let pdfExporting = false;
   let shareBusy = false;
 
-  const COLOR_SCHEME_STORAGE_KEY = 'altcomics-color-scheme';
-  const VIEW_MODES = ['book', 'group', 'elements', 'page'];
   let viewMode = 'book';
-  const ZOOM_HIGH_RES_THRESHOLD = 1.05;
-  let baseDevicePixelRatio =
-    typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number' && window.devicePixelRatio > 0
-      ? window.devicePixelRatio
-      : 1;
-  let zoomCheckTimer = null;
 
-  function getViewportZoomScale() {
-    const vvScale =
-      window.visualViewport && typeof window.visualViewport.scale === 'number'
-        ? window.visualViewport.scale
-        : 1;
-    const dprRatio =
-      baseDevicePixelRatio > 0 && typeof window.devicePixelRatio === 'number'
-        ? window.devicePixelRatio / baseDevicePixelRatio
-        : 1;
-    return Math.max(vvScale, dprRatio);
+  const {
+    inertDoc,
+    observeTrayImage,
+    observeTrayImages,
+    hydrateVisibleTrayImages,
+    unloadTrayImages,
+    getActiveTrayKey,
+    getTrayContainer,
+    getTrayItems,
+    hydrateActiveTray,
+    unloadAllTrays,
+    parseHtmlForLiveDom,
+    getViewportZoomScale,
+    setBaseDevicePixelRatio,
+    setLowResMode,
+    syncZoomLowResMode,
+    scheduleZoomCheck,
+    createImgElement,
+    mirrorExternalImgToR2,
+    cloneImgForTray,
+    ensureImgsInStorage,
+    syncStorageFromBooks,
+  } = createEditorMedia({
+    storage,
+    ui,
+    isSharePreview,
+    getViewMode: () => viewMode,
+    getStorageTopLevelItems: () => getStorageTopLevelItems(),
+    onAfterExternalMirror: () => replaceCurrentSnapshot({ syncCloud: true }),
+  });
+
+  const {
+    getUserClassElements,
+    generateUserClassName,
+    ensureNewClass,
+    getUserClassFullCss,
+    expandUserClassEl,
+    collapseUserClassEl,
+    getVisibleUserClassElements,
+    syncUserClassUnusedState,
+    syncClassMatchHighlights,
+    syncUserClassStyles,
+    resolveClassTarget,
+    getPairedSpreadImg,
+    expandClassTargets,
+    getSelectedClassTargets,
+    syncClassSelectionUI,
+    removeUserClassEverywhere,
+    ensureClassPillExists,
+    finishEditingClass,
+  } = createEditorClasses({
+    ui,
+    getSelectedEls: () => selectedEls,
+    getWritableEl: () => writableEl,
+    isOverlayOpen: () => isOverlayOpen(),
+    isBookMode: () => isBookMode(),
+    isGroupMode: () => isGroupMode(),
+    isElementsMode: () => isElementsMode(),
+    getVisibleBooks: () => getVisibleBooks(),
+    getCurrentBook: () => getCurrentBook(),
+    getGroupViewItems: (b) => getGroupViewItems(b),
+    isUngroupedPage: (el) => isUngroupedPage(el),
+    getBookPages: (b) => getBookPages(b),
+    getRealPages: (sig) => getRealPages(sig),
+    isGroupedSignature: (el) => isGroupedSignature(el),
+    getVisualSpreads: (b) => getVisualSpreads(b),
+    setSelected: (...args) => setSelected(...args),
+    setWritable: (...args) => setWritable(...args),
+    recordChange: (...args) => recordChange(...args),
+  });
+
+  let classesOpenedAt = 0;
+
+  const mobileDockMedia =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 768px), (hover: none) and (pointer: coarse)')
+      : null;
+
+  function isMobileDockLayout() {
+    return Boolean(mobileDockMedia ? mobileDockMedia.matches : window.innerWidth <= 768);
   }
 
-  function setLowResMode(enabled) {
-    const next = Boolean(enabled) && !isSharePreview;
-    if (storage.preferThumbnails === next) return;
-    storage.setPreferThumbnails(next);
-    storage.hydrateImages(booksContainer);
-  }
-
-  function syncZoomLowResMode() {
+  function syncResponsiveControlsPlacement() {
     if (isSharePreview) return;
-    const highRes = (viewMode === 'page' || viewMode === 'elements') && getViewportZoomScale() > ZOOM_HIGH_RES_THRESHOLD;
-    setLowResMode(!highRes);
+    if (isMobileDockLayout()) {
+      if (newDrawer.parentElement !== bottomNewRow) {
+        bottomNewRow.appendChild(newDrawer);
+      }
+      selectBtn.textContent = 'a';
+      if (selectBtn.parentElement !== bottomModRow) {
+        bottomModRow.prepend(selectBtn);
+      }
+    } else {
+      if (newDrawer.parentElement !== topLeftBar) {
+        topLeftBar.insertBefore(newDrawer, classesDrawer);
+      }
+      selectBtn.textContent = 'select all';
+      if (selectBtn.parentElement !== toolsContainer) {
+        toolsContainer.insertBefore(selectBtn, selectionActions);
+      }
+    }
+    syncBottomDockHeight();
   }
 
-  function scheduleZoomCheck(delay = 80) {
+  function syncBottomDockHeight() {
+    if (isSharePreview) {
+      document.documentElement.style.setProperty('--bottom-dock-height', '0px');
+      return 0;
+    }
+    const h = bottomDock.offsetHeight || 0;
+    document.documentElement.style.setProperty('--bottom-dock-height', `${h}px`);
+    return h;
+  }
+
+  function clampDropdownAboveBottomDock(anchorEl, bodyEl, alignLeft = false) {
+    if (!anchorEl || !bodyEl) return;
+    const dockHeight = syncBottomDockHeight();
+    const anchorRect = anchorEl.getBoundingClientRect();
+    if (bodyEl === newBody && bottomNewRow.contains(newDrawer)) {
+      const availH = Math.max(110, Math.floor(anchorRect.bottom - 8));
+      const availW = Math.max(120, Math.floor(anchorRect.left - 8));
+      bodyEl.style.maxHeight = `${availH}px`;
+      bodyEl.style.maxWidth = `${availW}px`;
+      return;
+    }
+    const fullWidthDockHeight =
+      (bottomActionRow.offsetHeight || 0) + (bottomModRow.offsetHeight || 0);
+    const effectiveDock = alignLeft ? fullWidthDockHeight : dockHeight;
+    const bottomLimit = Math.max(0, window.innerHeight - effectiveDock);
+    const available = Math.max(110, Math.floor(bottomLimit - anchorRect.bottom - 4));
+    bodyEl.style.maxHeight = `${available}px`;
+    if (alignLeft) {
+      const availW = Math.max(120, Math.floor(window.innerWidth - anchorRect.left - 8));
+      bodyEl.style.maxWidth = `${availW}px`;
+    }
+  }
+
+  function syncNewDrawerOptions() {
     if (isSharePreview) return;
-    if (zoomCheckTimer) clearTimeout(zoomCheckTimer);
-    zoomCheckTimer = setTimeout(() => {
-      zoomCheckTimer = null;
-      syncZoomLowResMode();
-    }, delay);
-  }
+    const isStorage = document.body.classList.contains('storage-open');
+    const isTrash = document.body.classList.contains('trash-open');
+    const isBackups = document.body.classList.contains('backups-open');
+    const isShares = document.body.classList.contains('shares-open');
+    const inMainBooks = !isStorage && !isTrash && !isBackups && !isShares;
+    const hasStorageImgs = isStorage && getSelectedStorageImages().length > 0;
 
-  if (!isSharePreview) {
-    storage.setPreferThumbnails(true);
-    syncZoomLowResMode();
-  }
+    const showBook = (inMainBooks || hasStorageImgs) && viewMode === 'book';
+    const showGroup = (inMainBooks || hasStorageImgs) && viewMode === 'layout';
+    const showSpread = inMainBooks && (viewMode === 'layout' || viewMode === 'spread' || viewMode === 'page');
+    const showPage =
+      (inMainBooks && (viewMode === 'layout' || viewMode === 'spread' || viewMode === 'page')) ||
+      (hasStorageImgs && (viewMode === 'spread' || viewMode === 'page'));
 
-  function closePasteBeforeMenu() {
-    pasteControl.classList.remove('before-open');
+    newBookBtn.hidden = !showBook;
+    newGroupBtn.hidden = !showGroup;
+    newSpreadBtn.hidden = !showSpread;
+    newPageBtn.hidden = !showPage;
+    newUploadBtn.hidden = false;
+    const uploadAllowed = !isBackups && !isShares;
+    newUploadBtn.classList.toggle('disabled', !uploadAllowed);
+    newUploadBtn.setAttribute('aria-disabled', uploadAllowed ? 'false' : 'true');
   }
 
   function openTopMenu() {
     if (isSharePreview) return;
-    closePasteBeforeMenu();
-    closeAddDrawer();
+    closeNewDrawer();
     closeClassesDrawer();
     locationSwitcher.classList.remove('open');
     topLevel.classList.add('menu-open');
     menuToggleBtn.setAttribute('aria-expanded', 'true');
+    clampDropdownAboveBottomDock(menuToggleBtn, topLevelButtons, false);
   }
 
   function closeTopMenu() {
@@ -918,33 +400,41 @@
     menuToggleBtn.setAttribute('aria-expanded', 'false');
   }
 
-  function openAddDrawer(shouldFocus = true) {
+  function openNewDrawer(shouldFocus = true) {
     if (isSharePreview) return;
-    closePasteBeforeMenu();
     closeClassesDrawer();
     closeTopMenu();
-    addDrawer.classList.add('open');
-    if (shouldFocus) addDrawer.focus({ preventScroll: true });
+    locationSwitcher.classList.remove('open');
+    syncNewDrawerOptions();
+    newDrawer.classList.add('open');
+    newToggle.setAttribute('aria-expanded', 'true');
+    clampDropdownAboveBottomDock(newToggle, newBody, true);
+    if (shouldFocus) newDrawer.focus({ preventScroll: true });
   }
 
-  function closeAddDrawer() {
-    if (!addDrawer.classList.contains('open')) return;
+  function closeNewDrawer() {
+    if (!newDrawer.classList.contains('open')) return;
     const active = document.activeElement;
-    if (active && addDrawer.contains(active) && typeof active.blur === 'function') {
+    if (active && newDrawer.contains(active) && typeof active.blur === 'function') {
       active.blur();
     }
-    addDrawer.classList.remove('open');
+    newDrawer.classList.remove('open');
+    newToggle.setAttribute('aria-expanded', 'false');
   }
 
   function openClassesDrawer(shouldFocus = true) {
     if (isSharePreview) return;
-    closePasteBeforeMenu();
-    closeAddDrawer();
+    const wasOpen = classesDrawer.classList.contains('open');
+    closeNewDrawer();
     closeTopMenu();
+    locationSwitcher.classList.remove('open');
     classesDrawer.classList.add('open');
+    classesToggle.setAttribute('aria-expanded', 'true');
+    if (!wasOpen) classesOpenedAt = Date.now();
     syncSpreadToggleUI();
     syncPageNumbersToggleUI();
     syncClassSelectionUI();
+    clampDropdownAboveBottomDock(classesToggle, classesBody, true);
     if (shouldFocus) classesDrawer.focus({ preventScroll: true });
   }
 
@@ -955,6 +445,36 @@
       active.blur();
     }
     classesDrawer.classList.remove('open');
+    classesToggle.setAttribute('aria-expanded', 'false');
+  }
+
+  if (!isSharePreview) {
+    locationSwitcher.addEventListener('mouseenter', () => {
+      closeNewDrawer();
+      closeClassesDrawer();
+    });
+    syncResponsiveControlsPlacement();
+    if (mobileDockMedia) {
+      if (typeof mobileDockMedia.addEventListener === 'function') {
+        mobileDockMedia.addEventListener('change', syncResponsiveControlsPlacement);
+      } else if (typeof mobileDockMedia.addListener === 'function') {
+        mobileDockMedia.addListener(syncResponsiveControlsPlacement);
+      }
+    }
+    requestAnimationFrame(syncResponsiveControlsPlacement);
+    window.addEventListener('load', syncResponsiveControlsPlacement);
+    window.addEventListener('resize', () => {
+      syncResponsiveControlsPlacement();
+      if (topLevel.classList.contains('menu-open')) {
+        clampDropdownAboveBottomDock(menuToggleBtn, topLevelButtons, false);
+      }
+      if (newDrawer.classList.contains('open')) {
+        clampDropdownAboveBottomDock(newToggle, newBody, true);
+      }
+      if (classesDrawer.classList.contains('open')) {
+        clampDropdownAboveBottomDock(classesToggle, classesBody, true);
+      }
+    });
   }
 
   function syncHistoryButtonsUI() {
@@ -1020,6 +540,38 @@
     return false;
   }
 
+  function canSelectItemsInCurrentView() {
+    if (isSharePreview) return false;
+    if (
+      document.body.classList.contains('backups-open') ||
+      document.body.classList.contains('shares-open')
+    ) {
+      return false;
+    }
+    const trayKey = getActiveTrayKey();
+    if (trayKey) {
+      return getTrayItems(trayKey).length > 0;
+    }
+    if (isBookMode()) {
+      return getVisibleBooks().length > 0;
+    }
+    const curBook = getCurrentBook();
+    if (!curBook) return false;
+    if (isGroupMode()) {
+      return getGroupViewItems(curBook).some((el) => !el.classList.contains('pending-new-sig'));
+    }
+    if (isElementsMode()) {
+      return getBookSubpageItems(curBook).length > 0 || getBookPages(curBook).length > 0;
+    }
+    return false;
+  }
+
+  function canSelectAllInCurrentView() {
+    if (!canSelectItemsInCurrentView()) return false;
+    if (!isOverlayOpen() && (isBookMode() || isGroupMode())) return false;
+    return true;
+  }
+
   function syncSelectionActionsUI() {
     if (isSharePreview) return;
     const hasSel = selectedEls.length > 0;
@@ -1032,7 +584,7 @@
     document.body.classList.toggle('has-class-selection', hasClassSel);
     document.body.classList.toggle('has-groupable-selection', canGroupSelection());
     document.body.classList.toggle('has-ungroupable-selection', canUngroupSelection());
-    if (!hasSel) {
+    if (!hasSel && !isTextInsertionMode()) {
       if (stickyShift || stickyCtrl) {
         stickyShift = false;
         stickyCtrl = false;
@@ -1045,14 +597,19 @@
       !document.body.classList.contains('backups-open') &&
       !document.body.classList.contains('shares-open');
     document.body.classList.toggle('has-clipboard', hasClip);
-    pasteBtn.disabled = !hasClip;
-    pasteBeforeBtn.disabled = !hasClip;
-    if (!hasClip) closePasteBeforeMenu();
+    pasteBeforeBtn.disabled = !canPasteAt('before');
+    pasteBtn.disabled = !canPasteAt('after');
     const effectiveTargets = getEffectiveActionTargets().targets;
     copyBtn.disabled = effectiveTargets.length === 0;
     const canDel = canDeleteSelectedElement();
     cutBtn.disabled = !canDel;
     deleteBtn.disabled = !canDel;
+    selectBtn.disabled = !canSelectAllInCurrentView();
+    const canMod = canSelectItemsInCurrentView() || isTextInsertionMode();
+    ctrlBtn.disabled = !canMod;
+    shiftBtn.disabled = !canMod;
+    emptyTrashBtn.disabled = emptyTrashBusy || trashContainer.querySelector(':scope > img') === null;
+    syncNewDrawerOptions();
   }
 
   function getSavedColorScheme() {
@@ -1242,10 +799,30 @@
 
   // DOM factories & queries
   function createInputDiv() {
-    const input = document.createElement('div');
-    input.className = 'input';
+    const input = document.createElement('p');
     input.contentEditable = 'false';
     return input;
+  }
+
+  function migrateLegacyInputDivs(root) {
+    if (!root || !root.querySelectorAll) return false;
+    let migrated = false;
+    const ownerDoc = root.ownerDocument || document;
+    root.querySelectorAll('div.input').forEach((divEl) => {
+      const pEl = ownerDoc.createElement('p');
+      for (const cls of Array.from(divEl.classList)) {
+        if (cls && cls !== 'input') pEl.classList.add(cls);
+      }
+      for (const attr of Array.from(divEl.attributes)) {
+        if (attr.name === 'class') continue;
+        pEl.setAttribute(attr.name, attr.value);
+      }
+      pEl.contentEditable = 'false';
+      while (divEl.firstChild) pEl.appendChild(divEl.firstChild);
+      divEl.replaceWith(pEl);
+      migrated = true;
+    });
+    return migrated;
   }
 
   function createPage() {
@@ -1271,222 +848,6 @@
     bookEl.querySelectorAll(':scope > .publish').forEach((btn) => btn.remove());
   }
 
-  function extractFilenameFromUrl(rawUrl) {
-    if (!rawUrl || typeof rawUrl !== 'string') return '';
-    const trimmed = rawUrl.trim();
-    if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return '';
-    try {
-      const parsed = new URL(trimmed, window.location.href);
-      const segments = parsed.pathname.split('/').filter(Boolean);
-      const last = segments.length > 0 ? segments[segments.length - 1] : '';
-      return last ? decodeURIComponent(last) : '';
-    } catch (_) {
-      const cleaned = trimmed.split(/[?#]/)[0];
-      const segments = cleaned.split('/').filter(Boolean);
-      const last = segments.length > 0 ? segments[segments.length - 1] : '';
-      try {
-        return last ? decodeURIComponent(last) : '';
-      } catch (__) {
-        return last;
-      }
-    }
-  }
-
-  function getImgFilename(img) {
-    if (!img || img.tagName !== 'IMG') return '';
-    const explicit = (img.dataset.filename || '').trim();
-    if (explicit) return explicit;
-    const alt = (img.alt || '').trim();
-    if (alt) return alt;
-    return extractFilenameFromUrl(img.dataset.r2Url || img.getAttribute('src') || img.src || '');
-  }
-
-  function createImgElement(entry, useThumb = false) {
-    const img = document.createElement('img');
-    img.draggable = false;
-    img.decoding = 'async';
-    if (useThumb) img.loading = 'lazy';
-    if (entry.alt) img.alt = entry.alt;
-    if (entry.filename && String(entry.filename).trim()) {
-      img.dataset.filename = String(entry.filename).trim();
-    }
-    if (entry.r2Url) img.dataset.r2Url = entry.r2Url;
-    if (entry.r2Key) img.dataset.r2Key = entry.r2Key;
-    if (entry.imgId) img.dataset.imgId = entry.imgId;
-
-    if (useThumb) {
-      if (!entry.r2Url && !entry.imgId && entry.src && !String(entry.src).startsWith('blob:')) {
-        img.dataset.lazySrc = entry.src;
-      }
-      observeTrayImage(img);
-      return img;
-    }
-
-    const effectiveThumb = Boolean(storage.preferThumbnails);
-    if (entry.imgId) {
-      const cached = effectiveThumb
-        ? storage.getCachedThumbnailUrl(entry.imgId)
-        : entry.url || storage.getCachedBlobUrl(entry.imgId);
-      if (cached) {
-        img.src = cached;
-      } else {
-        storage.hydrateImage(img, false);
-      }
-    } else if (entry.r2Url) {
-      storage.hydrateImage(img, false);
-    } else if (entry.src) {
-      img.src = entry.src;
-      if (entry.mirrorToR2 && /^https?:\/\//i.test(entry.src)) {
-        mirrorExternalImgToR2(img, entry.src);
-      }
-    }
-    return img;
-  }
-
-  function mirrorExternalImgToR2(img, src) {
-    storage.uploadUrlToR2(src).then((remote) => {
-      if (!remote || !img.isConnected || img.dataset.r2Url) return;
-      img.dataset.r2Url = remote.r2Url;
-      img.dataset.r2Key = remote.r2Key;
-      img.src = storage.getDisplayUrl(remote.r2Url);
-      syncStorageFromBooks();
-      if (history.length > 0 && historyIndex >= 0 && historyIndex < history.length) {
-        history[historyIndex] = makeSnapshot();
-      }
-      scheduleSaveToDB();
-      scheduleCloudSync();
-    });
-  }
-
-  function imagesMatch(a, b) {
-    if (!a || !b) return false;
-    if (a === b) return true;
-    if (a.dataset.r2Key && b.dataset.r2Key && a.dataset.r2Key === b.dataset.r2Key) return true;
-    if (a.dataset.r2Url && b.dataset.r2Url && a.dataset.r2Url === b.dataset.r2Url) return true;
-    if (a.dataset.imgId && b.dataset.imgId && a.dataset.imgId === b.dataset.imgId) return true;
-    const srcA = a.dataset.r2Url || a.dataset.lazySrc || a.getAttribute('src') || '';
-    const srcB = b.dataset.r2Url || b.dataset.lazySrc || b.getAttribute('src') || '';
-    return Boolean(srcA && srcB && !srcA.startsWith('blob:') && srcA === srcB);
-  }
-
-  function buildImgLookupIndex(container) {
-    const byR2Key = new Map();
-    const byR2Url = new Map();
-    const byImgId = new Map();
-    const bySrc = new Map();
-    const imgs = container ? Array.from(container.querySelectorAll('img')) : [];
-    const add = (img) => {
-      if (!img || img.tagName !== 'IMG') return;
-      if (img.dataset.r2Key) byR2Key.set(img.dataset.r2Key, img);
-      if (img.dataset.r2Url) byR2Url.set(img.dataset.r2Url, img);
-      if (img.dataset.imgId) byImgId.set(img.dataset.imgId, img);
-      const src = img.dataset.r2Url || img.dataset.lazySrc || img.getAttribute('src') || '';
-      if (src && !src.startsWith('blob:')) bySrc.set(src, img);
-    };
-    imgs.forEach(add);
-    return {
-      find(probe) {
-        if (!probe) return null;
-        const ds = probe.dataset || {};
-        if (ds.r2Key && byR2Key.has(ds.r2Key)) return byR2Key.get(ds.r2Key);
-        if (ds.r2Url && byR2Url.has(ds.r2Url)) return byR2Url.get(ds.r2Url);
-        if (ds.imgId && byImgId.has(ds.imgId)) return byImgId.get(ds.imgId);
-        const src =
-          ds.r2Url ||
-          ds.lazySrc ||
-          (typeof probe.getAttribute === 'function' ? probe.getAttribute('src') : '') ||
-          '';
-        if (src && !src.startsWith('blob:') && bySrc.has(src)) return bySrc.get(src);
-        return null;
-      },
-      add,
-    };
-  }
-
-  function cloneImgForTray(img, useThumb = false) {
-    return createImgElement(
-      {
-        imgId: img.dataset.imgId || null,
-        r2Url: img.dataset.r2Url || null,
-        r2Key: img.dataset.r2Key || null,
-        src: img.dataset.imgId
-          ? null
-          : img.dataset.r2Url || img.dataset.lazySrc || img.getAttribute('src') || img.src || '',
-        alt: img.alt || '',
-        filename: img.dataset.filename || '',
-      },
-      useThumb
-    );
-  }
-
-  function removeMatchingImgs(container, img) {
-    Array.from(container.querySelectorAll('img')).forEach((el) => {
-      if (imagesMatch(el, img)) {
-        const parentGroup = el.parentElement;
-        el.remove();
-        if (
-          parentGroup &&
-          parentGroup.classList &&
-          parentGroup.classList.contains('storage-group') &&
-          parentGroup.querySelectorAll('img').length === 0
-        ) {
-          parentGroup.remove();
-        }
-      }
-    });
-  }
-
-  function findMatchingImg(container, img) {
-    return (
-      Array.from(container.querySelectorAll('img')).find((el) => imagesMatch(el, img)) || null
-    );
-  }
-
-  function ensureImgsInStorage(imgList) {
-    if (isSharePreview || !Array.isArray(imgList) || imgList.length === 0) return;
-    const storageIdx = buildImgLookupIndex(storageContainer);
-    const trashIdx = buildImgLookupIndex(trashContainer);
-    const frag = document.createDocumentFragment();
-    let added = 0;
-
-    for (const img of imgList) {
-      if (!img || img.tagName !== 'IMG') continue;
-      const existing = storageIdx.find(img);
-      if (existing) {
-        if (img.dataset.r2Url && !existing.dataset.r2Url) {
-          existing.dataset.r2Url = img.dataset.r2Url;
-          storageIdx.add(existing);
-        }
-        if (img.dataset.r2Key && !existing.dataset.r2Key) {
-          existing.dataset.r2Key = img.dataset.r2Key;
-          storageIdx.add(existing);
-        }
-      } else {
-        const cloned = cloneImgForTray(img, true);
-        frag.appendChild(cloned);
-        storageIdx.add(cloned);
-        added++;
-      }
-      const trashed = trashIdx.find(img);
-      if (trashed) trashed.remove();
-    }
-    if (added > 0) {
-      storageContainer.appendChild(frag);
-    }
-  }
-
-  function syncStorageFromBooks() {
-    if (isSharePreview) return;
-    const bookImgs = Array.from(booksContainer.querySelectorAll('img'));
-    ensureImgsInStorage(bookImgs);
-    const trashImgs = Array.from(trashContainer.querySelectorAll(':scope > img'));
-    if (trashImgs.length > 0) {
-      const storageIdx = buildImgLookupIndex(storageContainer);
-      for (const tImg of trashImgs) {
-        if (storageIdx.find(tImg)) tImg.remove();
-      }
-    }
-  }
 
   function moveImgsToTrash(imgList) {
     if (!Array.isArray(imgList) || imgList.length === 0) return;
@@ -1681,85 +1042,94 @@
     return Array.from(bookEl.querySelectorAll(':scope > .page:not(.ghost)'));
   }
 
+  function hasLeadingSpread(pages) {
+    return (
+      Array.isArray(pages) &&
+      pages.length >= 2 &&
+      Boolean(pages[0] && pages[0].querySelector(':scope > img.spread-left')) &&
+      Boolean(pages[1] && pages[1].querySelector(':scope > img.spread-right'))
+    );
+  }
+
+  function getPageGridCol(pageEl) {
+    if (!pageEl || !pageEl.classList || !pageEl.classList.contains('page')) return 2;
+    const sig = pageEl.closest('.signature:not(.newsignature)');
+    const pages = sig
+      ? getRealPages(sig)
+      : (() => {
+          const b = pageEl.closest('.book');
+          return b ? Array.from(b.querySelectorAll(':scope > .page:not(.ghost)')) : [];
+        })();
+    const idx = pages.indexOf(pageEl);
+    if (idx === -1) return 2;
+    const startsAsSpread = hasLeadingSpread(pages);
+    if (startsAsSpread) return idx % 2 === 0 ? 1 : 2;
+    if (idx === 0) return 2;
+    return idx % 2 === 1 ? 1 : 2;
+  }
+
+  function buildSpreadsForPages(pages) {
+    if (!pages || pages.length === 0) return [];
+    const groups = [];
+    let i = 0;
+    if (!hasLeadingSpread(pages)) {
+      groups.push([pages[0]]);
+      i = 1;
+    }
+    while (i < pages.length) {
+      if (i + 1 < pages.length) {
+        groups.push([pages[i], pages[i + 1]]);
+        i += 2;
+      } else {
+        groups.push([pages[i]]);
+        i += 1;
+      }
+    }
+    return groups;
+  }
+
   function syncBookPageLayout(bookEl = null) {
     const books = bookEl ? [bookEl] : getBooks();
     for (const b of books) {
       const sigs = getRealSignatures(b).filter((s) => !s.classList.contains('pending-new-sig'));
       const allPages = [];
-      let prevPageCol = null;
+      let totalRows = 0;
+      let maxGroupRows = 1;
 
       if (sigs.length > 0) {
-        sigs.forEach((sig, sigIdx) => {
+        b.classList.remove('start-spread');
+        sigs.forEach((sig) => {
           const sigPages = getRealPages(sig);
-          const startsAsSpread = sig.classList.contains('start-spread');
-          sigPages.forEach((p, pIdx) => {
-            let col = 1;
-            let forceCol = null;
-            let pairedRight = false;
-
-            if (sigIdx === 0 && pIdx === 0) {
-              if (startsAsSpread) {
-                col = 1;
-                forceCol = 1;
-              } else {
-                col = 2;
-                forceCol = 2;
-              }
-            } else if (pIdx === 0 && startsAsSpread) {
-              col = 1;
-              forceCol = 1;
-            } else if (prevPageCol === 1) {
-              col = 2;
-              pairedRight = true;
-            } else {
-              col = 1;
-            }
-
-            p.dataset.bookCol = String(col);
-            if (forceCol) p.dataset.bookForceCol = String(forceCol);
-            else delete p.dataset.bookForceCol;
-
-            if (pairedRight) p.dataset.bookSide = 'right';
-            else delete p.dataset.bookSide;
-
+          const startsAsSpread = hasLeadingSpread(sigPages);
+          sig.classList.toggle('start-spread', startsAsSpread);
+          sigPages.forEach((p) => {
+            delete p.dataset.bookCol;
+            delete p.dataset.bookForceCol;
+            delete p.dataset.bookSide;
             delete p.dataset.bookFirst;
-            prevPageCol = col;
             allPages.push(p);
           });
+          const sigRows = Math.max(1, buildSpreadsForPages(sigPages).length);
+          totalRows += sigRows;
+          if (sigRows > maxGroupRows) maxGroupRows = sigRows;
         });
       } else {
         const directPages = Array.from(b.querySelectorAll(':scope > .page:not(.ghost)'));
-        directPages.forEach((p, idx) => {
-          let col = 1;
-          let forceCol = null;
-          let pairedRight = false;
-          if (idx === 0) {
-            if (p.dataset.bookForceCol === '1' || b.classList.contains('start-spread')) {
-              col = 1;
-              forceCol = 1;
-            } else {
-              col = 2;
-              forceCol = 2;
-            }
-          } else if (p.dataset.bookForceCol === '1') {
-            col = 1;
-            forceCol = 1;
-          } else if (prevPageCol === 1) {
-            col = 2;
-            pairedRight = true;
-          } else {
-            col = 1;
-          }
-          p.dataset.bookCol = String(col);
-          if (forceCol) p.dataset.bookForceCol = String(forceCol);
-          else delete p.dataset.bookForceCol;
-          if (pairedRight) p.dataset.bookSide = 'right';
-          else delete p.dataset.bookSide;
+        const bookStartsAsSpread = hasLeadingSpread(directPages);
+        b.classList.toggle('start-spread', bookStartsAsSpread);
+        directPages.forEach((p) => {
+          delete p.dataset.bookCol;
+          delete p.dataset.bookForceCol;
+          delete p.dataset.bookSide;
           delete p.dataset.bookFirst;
-          prevPageCol = col;
           allPages.push(p);
         });
+        totalRows = Math.max(1, buildSpreadsForPages(directPages).length);
+        maxGroupRows = totalRows;
       }
+
+      b.style.setProperty('--book-rows', String(Math.max(1, totalRows)));
+      b.style.setProperty('--layout-max-group-rows', String(Math.max(1, maxGroupRows)));
 
       const len = allPages.length;
       for (let i = 0; i < len; i++) {
@@ -1771,8 +1141,9 @@
       getSignatures(b).forEach((s) => delete s.dataset.bookCover);
       b.querySelectorAll('.page[data-book-cover]').forEach((p) => delete p.dataset.bookCover);
       if (sigs.length > 0) {
-        sigs[0].dataset.bookCover = '1';
-        const firstSigPages = getRealPages(sigs[0]);
+        const coverSig = sigs.find((s) => getRealPages(s).length > 0) || sigs[0];
+        coverSig.dataset.bookCover = '1';
+        const firstSigPages = getRealPages(coverSig);
         if (firstSigPages.length > 0) {
           firstSigPages[0].dataset.bookCover = '1';
         }
@@ -1794,28 +1165,18 @@
 
   function getVisualSpreads(containerEl) {
     if (!containerEl) return [];
-    const pages = containerEl.classList.contains('book')
-      ? getBookPages(containerEl)
-      : getRealPages(containerEl);
-    if (pages.length === 0) return [];
-    const groups = [];
-    for (let i = 0; i < pages.length; ) {
-      const p = pages[i];
-      const col = p.dataset.bookCol || (i === 0 ? '2' : i % 2 === 1 ? '1' : '2');
-      if (col === '1' && i + 1 < pages.length) {
-        const next = pages[i + 1];
-        const nextCol = next.dataset.bookCol || '2';
-        const nextForcesNewRow = next.dataset.bookForceCol === '1';
-        if (nextCol === '2' && !nextForcesNewRow) {
-          groups.push([p, next]);
-          i += 2;
-          continue;
-        }
+    if (containerEl.classList.contains('book')) {
+      const sigs = getRealSignatures(containerEl).filter(
+        (s) => !s.classList.contains('pending-new-sig')
+      );
+      if (sigs.length > 0) {
+        return sigs.flatMap((sig) => buildSpreadsForPages(getRealPages(sig)));
       }
-      groups.push([p]);
-      i += 1;
+      return buildSpreadsForPages(
+        Array.from(containerEl.querySelectorAll(':scope > .page:not(.ghost)'))
+      );
     }
-    return groups;
+    return buildSpreadsForPages(getRealPages(containerEl));
   }
 
   function getSpreadPagesForPage(pageEl) {
@@ -1996,12 +1357,12 @@
     const targets = getSelectedPageNumberTargets();
     if (targets.length === 0) {
       pageNumbersBtn.classList.remove('selected');
-      pageNumbersBtn.classList.add('disabled');
+      pageNumbersBtn.disabled = true;
       return;
     }
 
     const anyShown = targets.some((p) => !p.classList.contains('no-page-number'));
-    pageNumbersBtn.classList.remove('disabled');
+    pageNumbersBtn.disabled = false;
     pageNumbersBtn.classList.toggle('selected', anyShown);
   }
 
@@ -2009,7 +1370,7 @@
     if (isSharePreview) return;
     if (!arePagesInView()) {
       spreadBtn.classList.remove('selected');
-      spreadBtn.classList.add('disabled');
+      spreadBtn.disabled = true;
       return;
     }
     const orderedSelection = getSelectedElementsInDomOrder().filter((el) =>
@@ -2039,10 +1400,10 @@
     }
     if (!hasEligible) {
       spreadBtn.classList.remove('selected');
-      spreadBtn.classList.add('disabled');
+      spreadBtn.disabled = true;
       return;
     }
-    spreadBtn.classList.remove('disabled');
+    spreadBtn.disabled = false;
     spreadBtn.classList.toggle('selected', allSpread);
   }
 
@@ -2308,15 +1669,29 @@
     return true;
   }
 
+  const BOOK_SHELVES = {
+    home: { bodyClass: null, published: false },
+    published: { bodyClass: 'published-open', published: true },
+  };
+
   function isPublishedView() {
-    return document.body.classList.contains('published-open');
+    return document.body.classList.contains(BOOK_SHELVES.published.bodyClass);
+  }
+
+  function getActiveBookShelf() {
+    return isPublishedView() ? 'published' : 'home';
+  }
+
+  function isBookInShelf(bookEl, shelf = getActiveBookShelf()) {
+    if (!bookEl || !booksContainer.contains(bookEl)) return false;
+    const spec = BOOK_SHELVES[shelf] || BOOK_SHELVES.home;
+    return spec.published
+      ? bookEl.classList.contains('published')
+      : !bookEl.classList.contains('published');
   }
 
   function isBookVisibleInCurrentView(bookEl) {
-    if (!bookEl || !booksContainer.contains(bookEl)) return false;
-    return isPublishedView()
-      ? bookEl.classList.contains('published')
-      : !bookEl.classList.contains('published');
+    return isBookInShelf(bookEl, getActiveBookShelf());
   }
 
   function getVisibleBooks() {
@@ -2325,8 +1700,8 @@
 
   const modeMemory = {
     page: { bookEl: null, pageEl: null, subEl: null, viewportTop: null },
-    elements: { bookEl: null, pageEl: null, subEl: null, viewportTop: null },
-    group: { bookEl: null, itemEl: null, sigEl: null, scrollY: 0 },
+    spread: { bookEl: null, pageEl: null, subEl: null, viewportTop: null },
+    layout: { bookEl: null, itemEl: null, sigEl: null, scrollY: 0 },
     book: { bookEl: null, scrollLeft: 0, scrollY: 0 },
   };
 
@@ -2343,50 +1718,99 @@
     return viewMode === 'page';
   }
 
+  function isSpreadMode() {
+    return viewMode === 'spread';
+  }
+
   function isElementsMode() {
-    return viewMode === 'elements' || viewMode === 'page';
+    return viewMode === 'spread' || viewMode === 'page';
   }
 
   function isSubpageMode() {
-    return viewMode === 'elements' || viewMode === 'page';
+    return viewMode === 'spread' || viewMode === 'page';
   }
 
   function isPageOrSpreadMode() {
-    return viewMode === 'elements' || viewMode === 'page';
+    return viewMode === 'spread' || viewMode === 'page';
+  }
+
+  function isLayoutMode() {
+    return viewMode === 'layout';
   }
 
   function isGroupMode() {
-    return viewMode === 'group';
+    return viewMode === 'layout';
   }
 
   function isSigMode() {
-    return viewMode === 'group';
+    return viewMode === 'layout';
   }
 
   function isBookMode() {
     return viewMode === 'book';
   }
 
+  function getViewModeDisplayName(mode = viewMode) {
+    if (mode === 'book') return 'book';
+    if (mode === 'layout' || mode === 'group') return 'layout';
+    if (mode === 'spread' || mode === 'elements') return 'spread';
+    if (mode === 'page') return 'page';
+    return 'book';
+  }
+
+  function determineInitialViewMode() {
+    const visibleBooks = getVisibleBooks();
+    if (visibleBooks.length > 1) return 'book';
+    const curBook = getCurrentBook() || visibleBooks[0] || null;
+    if (!curBook) return 'page';
+    const realSigs = getRealSignatures(curBook).filter(
+      (s) => !s.classList.contains('pending-new-sig')
+    );
+    const hasGroups = realSigs.some((s) => !s.classList.contains('ungrouped'));
+    if (hasGroups) return 'layout';
+    const pages = getBookPages(curBook);
+    if (pages.length <= 1) return 'page';
+    return 'spread';
+  }
+
+  function syncLocationLevelsCol(showLevels) {
+    locationLevelsCol.replaceChildren();
+    if (!showLevels) return;
+    const curIdx = VIEW_MODES.indexOf(viewMode);
+    if (curIdx <= 0) return;
+    const aboveLevels = VIEW_MODES.slice(0, curIdx).reverse();
+    for (const lvl of aboveLevels) {
+      const btn = createDivButton('location-level-option', getViewModeDisplayName(lvl), {
+        'aria-label': `Go up to ${getViewModeDisplayName(lvl)}`,
+      });
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        locationSwitcher.classList.remove('open');
+        setViewMode(lvl, { useMemory: true });
+      });
+      locationLevelsCol.appendChild(btn);
+    }
+  }
+
   function syncViewModeButtons() {
     const isPublished = document.body.classList.contains('published-open');
     const isTrash = document.body.classList.contains('trash-open');
     const isStorage = document.body.classList.contains('storage-open');
+    const isBackups = document.body.classList.contains('backups-open');
+    const isShares = document.body.classList.contains('shares-open');
     const isHome = !isPublished && !isTrash && !isStorage;
+    const viewName = getViewModeDisplayName(viewMode);
+    homeBtn.textContent = viewName;
+    publishedBtn.textContent = isPublished && viewMode !== 'book' ? viewName : 'published';
     homeBtn.setAttribute('aria-pressed', isHome ? 'true' : 'false');
     publishedBtn.setAttribute('aria-pressed', isPublished ? 'true' : 'false');
     trashBtn.setAttribute('aria-pressed', isTrash ? 'true' : 'false');
     storageBtn.setAttribute('aria-pressed', isStorage ? 'true' : 'false');
-    backupsBtn.setAttribute(
-      'aria-pressed',
-      document.body.classList.contains('backups-open') ? 'true' : 'false'
-    );
-    sharesBtn.setAttribute(
-      'aria-pressed',
-      document.body.classList.contains('shares-open') ? 'true' : 'false'
-    );
-    const textAllowed = arePagesInView();
-    addTextBtn.classList.toggle('disabled', !textAllowed);
-    addTextBtn.setAttribute('aria-disabled', textAllowed ? 'false' : 'true');
+    backupsBtn.setAttribute('aria-pressed', isBackups ? 'true' : 'false');
+    sharesBtn.setAttribute('aria-pressed', isShares ? 'true' : 'false');
+    syncLocationLevelsCol(!isTrash && !isStorage && !isBackups && !isShares);
+    syncNewDrawerOptions();
+    syncBottomDockHeight();
   }
   syncViewModeButtons();
 
@@ -2439,7 +1863,9 @@
 
   function scrollSpreadPagesIntoViewInstant(pages) {
     if (!pages || pages.length === 0) return;
-    const r = getVisualSpreadRect(pages);
+    const firstPage = pages[0];
+    let r = firstPage && firstPage.getBoundingClientRect ? firstPage.getBoundingClientRect() : null;
+    if (!r || r.height <= 0) r = getVisualSpreadRect(pages);
     if (!r || r.height <= 0) return;
     const vpH = window.innerHeight || 800;
     const targetY = Math.max(0, window.scrollY + r.top + r.height / 2 - vpH / 2);
@@ -2447,12 +1873,30 @@
     window.scrollTo({ top: targetY, behavior: 'instant' });
   }
 
+  function getScrollAnchorRect(el) {
+    if (!el) return null;
+    if (el.classList && el.classList.contains('book')) {
+      const firstPage = getBookPages(el)[0] || null;
+      if (firstPage) {
+        const firstRect = firstPage.getBoundingClientRect();
+        if (firstRect && firstRect.height > 0) return firstRect;
+      }
+      return el.getBoundingClientRect();
+    }
+    if (el.classList && el.classList.contains('signature')) {
+      const firstPage = getRealPages(el)[0] || null;
+      if (firstPage) {
+        const firstRect = firstPage.getBoundingClientRect();
+        if (firstRect && firstRect.height > 0) return firstRect;
+      }
+      return getSignatureRect(el);
+    }
+    return el.getBoundingClientRect();
+  }
+
   function scrollElementCenteredVerticalInstant(el) {
     if (!el) return;
-    const r =
-      el.classList && el.classList.contains('signature')
-        ? getSignatureRect(el)
-        : el.getBoundingClientRect();
+    const r = getScrollAnchorRect(el);
     if (!r || r.height <= 0) return;
     const vpH = window.innerHeight || 800;
     const targetY = Math.max(0, window.scrollY + r.top + r.height / 2 - vpH / 2);
@@ -2462,10 +1906,7 @@
 
   function scrollElementCenterToViewportYInstant(el, viewportY) {
     if (!el) return;
-    const r =
-      el.classList && el.classList.contains('signature')
-        ? getSignatureRect(el)
-        : el.getBoundingClientRect();
+    const r = getScrollAnchorRect(el);
     if (!r || r.height <= 0) return;
     const targetY = Math.max(0, window.scrollY + r.top + r.height / 2 - viewportY);
     markProgrammaticScroll();
@@ -2549,42 +1990,124 @@
   }
 
   function addPageRelativeToSelectionOrView(position = 'after', count = 1, forceFirst = false) {
+    const addCount = Math.max(1, count | 0);
+    const curBook = getCurrentBook();
     let anchorPage = null;
+    let anchorGroupSig = null;
+
     if (forceFirst) {
-      const curBook = getCurrentBook();
-      anchorPage = curBook ? getBookPages(curBook)[0] || null : null;
+      if (isGroupMode()) {
+        const firstItem = curBook ? getGroupViewItems(curBook)[0] || null : null;
+        if (firstItem && isUngroupedPage(firstItem)) anchorPage = firstItem;
+        else if (firstItem && firstItem.classList.contains('signature')) anchorGroupSig = firstItem;
+      } else {
+        anchorPage = curBook ? getBookPages(curBook)[0] || null : null;
+      }
     }
+
     const ordered = getSelectedElementsInDomOrder().filter((el) => booksContainer.contains(el));
-    if (!anchorPage && ordered.length > 0) {
+    if (!anchorPage && !anchorGroupSig && ordered.length > 0) {
       const refEl = position === 'before' ? ordered[0] : ordered[ordered.length - 1];
       if (refEl.classList.contains('page') && !refEl.classList.contains('ghost')) {
         anchorPage = refEl;
+      } else if (isGroupMode() && isGroupedSignature(refEl)) {
+        anchorGroupSig = refEl;
       } else if (refEl.closest) {
         anchorPage = refEl.closest('.page:not(.ghost)');
       }
     }
-    if (!anchorPage && isGroupMode()) {
-      const curBook = getCurrentBook();
+
+    if (!anchorPage && !anchorGroupSig && isGroupMode()) {
       const curSpread = curBook ? getExplicitCurrentGroupSpread(curBook) : [];
       if (curSpread.length > 0) {
         anchorPage = position === 'before' ? curSpread[0] : curSpread[curSpread.length - 1];
       } else {
         const curItem = getCurrentGroupItem(curBook);
         if (curItem && isUngroupedPage(curItem)) anchorPage = curItem;
+        else if (curItem && curItem.classList.contains('signature')) anchorGroupSig = curItem;
       }
     }
+
     if (!anchorPage && isElementsMode()) {
       anchorPage = getCurrentPage();
     }
-    if (!anchorPage) {
+    if (!anchorPage && !anchorGroupSig && !isGroupMode()) {
       const viewPages = getCurrentEditableSpreadPagesInView();
       if (viewPages.length === 0) return;
       anchorPage = position === 'before' ? viewPages[0] : viewPages[viewPages.length - 1];
     }
+
+    // When inserting a full 2-page spread, anchor on the outer edge of the current spread so we don't split it
+    if (anchorPage && addCount === 2 && !forceFirst) {
+      if (isElementsMode() && !isPageMode()) {
+        const spreadPages = getSpreadPagesForPage(anchorPage);
+        if (spreadPages.length > 0) {
+          anchorPage = position === 'before' ? spreadPages[0] : spreadPages[spreadPages.length - 1];
+        }
+      } else if (isGroupMode() && anchorPage) {
+        const ownerSig = anchorPage.closest('.signature');
+        const spreadPages = getSpreadPagesForPage(anchorPage).filter(
+          (p) => p.closest('.signature') === ownerSig
+        );
+        if (spreadPages.length > 0) {
+          anchorPage = position === 'before' ? spreadPages[0] : spreadPages[spreadPages.length - 1];
+        }
+      }
+    }
+
+    if (isGroupMode() && !anchorPage) {
+      if (!curBook) return;
+      commitPendingNewSignatures(false);
+      let createdPages = [];
+      setWritable(null);
+      setBeforeFirst(false);
+      recordChange(
+        () => {
+          createdPages = Array.from({ length: addCount }, () => createPage());
+          if (anchorGroupSig && curBook.contains(anchorGroupSig)) {
+            const adjacent =
+              position === 'before'
+                ? anchorGroupSig.previousElementSibling
+                : anchorGroupSig.nextElementSibling;
+            if (
+              adjacent &&
+              adjacent.classList &&
+              adjacent.classList.contains('signature') &&
+              adjacent.classList.contains('ungrouped')
+            ) {
+              const adjPages = getRealPages(adjacent);
+              if (position === 'before') adjPages.push(...createdPages);
+              else adjPages.unshift(...createdPages);
+              layoutPages(adjacent, adjPages);
+            } else {
+              const ungroupedSig = document.createElement('div');
+              ungroupedSig.className = 'signature ungrouped';
+              layoutPages(ungroupedSig, createdPages);
+              if (position === 'before') anchorGroupSig.before(ungroupedSig);
+              else anchorGroupSig.after(ungroupedSig);
+            }
+          } else {
+            const ungroupedSig = document.createElement('div');
+            ungroupedSig.className = 'signature ungrouped';
+            layoutPages(ungroupedSig, createdPages);
+            const trailing = curBook.querySelector(':scope > .signature.newsignature');
+            if (trailing) trailing.before(ungroupedSig);
+            else curBook.appendChild(ungroupedSig);
+          }
+        },
+        () => {
+          if (createdPages.length > 0 && booksContainer.contains(createdPages[0])) {
+            setCurrentGroupItem(createdPages[0]);
+            scrollElementCenteredVerticalInstant(createdPages[0]);
+          }
+        }
+      );
+      return;
+    }
+
     const sigEl = anchorPage && anchorPage.closest('.signature');
     if (!sigEl) return;
 
-    const addCount = Math.max(1, count | 0);
     let createdPages = [];
     setWritable(null);
     setBeforeFirst(false);
@@ -2605,7 +2128,9 @@
             scrollElementCenteredVerticalInstant(createdPages[0]);
           } else {
             setCurrentPage(createdPages[0]);
-            scrollSpreadPagesIntoViewInstant(getSpreadPagesForPage(createdPages[0]));
+            scrollSpreadPagesIntoViewInstant(
+              isPageMode() ? [createdPages[0]] : getSpreadPagesForPage(createdPages[0])
+            );
           }
         }
       }
@@ -2642,19 +2167,27 @@
     commitPendingNewSignatures(false);
     setBeforeFirst(false);
 
-    const orderedSigs = getSelectedElementsInDomOrder().filter(
-      (el) =>
-        el.classList.contains('signature') &&
-        !el.classList.contains('newsignature') &&
-        bookEl.contains(el)
-    );
+    const orderedInBook = getSelectedElementsInDomOrder().filter((el) => bookEl.contains(el));
+    const orderedSigs = orderedInBook
+      .map((el) =>
+        el.classList.contains('signature') && !el.classList.contains('newsignature')
+          ? el
+          : el.closest && el.closest('.signature:not(.newsignature)')
+      )
+      .filter((el) => el && bookEl.contains(el));
+    const curItem = getCurrentGroupItem(bookEl);
+    const curItemSig = curItem
+      ? curItem.classList.contains('signature') && !curItem.classList.contains('newsignature')
+        ? curItem
+        : curItem.closest && curItem.closest('.signature:not(.newsignature)')
+      : null;
     const refSig = forceFirst
       ? getRealSignatures(bookEl)[0] || null
       : orderedSigs.length > 0
         ? position === 'before'
           ? orderedSigs[0]
           : orderedSigs[orderedSigs.length - 1]
-        : getCurrentSignature(bookEl);
+        : curItemSig || getCurrentSignature(bookEl);
 
     let createdSig = null;
     recordChange(() => {
@@ -2942,7 +2475,7 @@
   function saveCurrentModeMemory() {
     if (isOverlayOpen()) return;
     const curBook = getCurrentBook();
-    if (viewMode === 'elements' || viewMode === 'page') {
+    if (viewMode === 'spread' || viewMode === 'page') {
       const anchor = curBook ? getViewportAnchor(curBook) : null;
       const curPage = getCurrentPage(curBook) || (anchor ? anchor.page : null);
       const curSub = getCurrentSubpage(curBook, curPage);
@@ -2952,7 +2485,7 @@
         subEl: curSub,
         viewportTop: anchor ? anchor.viewportTop : null,
       };
-    } else if (viewMode === 'group') {
+    } else if (viewMode === 'layout') {
       const curItem =
         selectedEl &&
         booksContainer.contains(selectedEl) &&
@@ -2964,7 +2497,7 @@
           ? curItem
           : (curItem && curItem.closest && curItem.closest('.signature:not(.newsignature)')) ||
             getCurrentSignature(curBook);
-      modeMemory.group = {
+      modeMemory.layout = {
         bookEl: curBook,
         itemEl: curItem,
         sigEl: selSig,
@@ -2986,7 +2519,9 @@
   function scrollSpreadGroupToViewportY(pages, anchorViewportY = null) {
     if (!pages || pages.length === 0) return;
     if (typeof anchorViewportY === 'number' && Number.isFinite(anchorViewportY)) {
-      const r = getVisualSpreadRect(pages);
+      const firstPage = pages[0];
+      let r = firstPage && firstPage.getBoundingClientRect ? firstPage.getBoundingClientRect() : null;
+      if (!r || r.height <= 0) r = getVisualSpreadRect(pages);
       if (r && r.height > 0) {
         const targetY = Math.max(0, window.scrollY + r.top + r.height / 2 - anchorViewportY);
         markProgrammaticScroll();
@@ -2997,18 +2532,33 @@
     scrollSpreadPagesIntoViewInstant(pages);
   }
 
-  function setViewMode(nextMode, opts = {}) {
+  function normalizeViewModeName(mode) {
+    if (mode === 'group') return 'layout';
+    if (mode === 'elements') return 'spread';
+    return mode;
+  }
+
+  function setViewMode(rawNextMode, opts = {}) {
+    const nextMode = normalizeViewModeName(rawNextMode);
     if (!VIEW_MODES.includes(nextMode)) return;
     markProgrammaticScroll(240);
+    locationSwitcher.classList.remove('open');
+    closeTopMenu();
     closePublishPrompt();
-    closePasteBeforeMenu();
-    closeAddDrawer();
+    closeNewDrawer();
     closeClassesDrawer();
     closeStorageClassFilter();
     unloadTrayImages(storageContainer);
     unloadTrayImages(trashContainer);
     setBeforeFirst(false);
     setWritable(null);
+    if (
+      document.activeElement &&
+      document.activeElement !== document.body &&
+      typeof document.activeElement.blur === 'function'
+    ) {
+      document.activeElement.blur();
+    }
     clearPreselected();
     const preservedClassSelection =
       selectedEls.length > 0 &&
@@ -3017,7 +2567,7 @@
       )
         ? [...selectedEls]
         : [];
-    if (viewMode === 'group' && nextMode !== 'group') {
+    if (viewMode === 'layout' && nextMode !== 'layout') {
       commitPendingNewSignatures(false);
     }
     saveCurrentModeMemory();
@@ -3028,9 +2578,11 @@
       'backups-open',
       'shares-open',
       'mode-book',
+      'mode-layout',
+      'mode-spread',
+      'mode-page',
       'mode-group',
       'mode-elements',
-      'mode-page',
       'native-zoomed'
     );
     viewMode = nextMode;
@@ -3038,6 +2590,7 @@
     document.body.classList.toggle('native-zoomed', isPageMode() && getViewportZoomScale() > 1.01);
     syncViewModeButtons();
     syncZoomLowResMode();
+    requestAnimationFrame(() => syncZoomLowResMode());
 
     const applyPostModeSelection = () => {
       if (preservedClassSelection.length > 0) {
@@ -3048,7 +2601,7 @@
       syncClassSelectionUI();
     };
 
-    if (nextMode === 'elements' || nextMode === 'page') {
+    if (nextMode === 'spread' || nextMode === 'page') {
       if (opts.targetBook && booksContainer.contains(opts.targetBook)) {
         setCurrentBook(opts.targetBook, opts.targetSig || null);
       } else if (opts.targetSig && booksContainer.contains(opts.targetSig)) {
@@ -3085,12 +2638,17 @@
         if (ownerSig && curBook.contains(ownerSig)) {
           setCurrentSignature(ownerSig);
         }
-        setCurrentSpread(nextMode === 'page' ? [resolvedPage] : getSpreadPagesForPage(resolvedPage));
-        setCurrentPage(resolvedPage);
+        if (nextMode === 'page') {
+          setCurrentSpread([]);
+          setCurrentPage(resolvedPage);
+        } else {
+          setCurrentPage(resolvedPage);
+          setCurrentSpread(getSpreadPagesForPage(resolvedPage));
+        }
         const targetSub =
           opts.targetSubpage && curBook.contains(opts.targetSubpage)
             ? opts.targetSubpage
-            : getFirstSubpageOnPage(resolvedPage) || getCurrentSubpage(curBook, resolvedPage);
+            : null;
         setCurrentSubpage(targetSub);
       } else {
         setCurrentSpread([]);
@@ -3133,7 +2691,7 @@
       return;
     }
 
-    if (nextMode === 'group') {
+    if (nextMode === 'layout') {
       let targetBook =
         opts.targetBook && booksContainer.contains(opts.targetBook) && isBookVisibleInCurrentView(opts.targetBook)
           ? opts.targetBook
@@ -3141,10 +2699,10 @@
       if (
         !targetBook &&
         opts.useMemory &&
-        modeMemory.group.bookEl &&
-        isBookVisibleInCurrentView(modeMemory.group.bookEl)
+        modeMemory.layout.bookEl &&
+        isBookVisibleInCurrentView(modeMemory.layout.bookEl)
       ) {
-        targetBook = modeMemory.group.bookEl;
+        targetBook = modeMemory.layout.bookEl;
       }
       if (!targetBook) {
         targetBook = getCurrentBook();
@@ -3161,12 +2719,12 @@
       if (
         !targetItem &&
         opts.useMemory &&
-        modeMemory.group.bookEl === targetBook &&
-        modeMemory.group.itemEl &&
+        modeMemory.layout.bookEl === targetBook &&
+        modeMemory.layout.itemEl &&
         targetBook &&
-        targetBook.contains(modeMemory.group.itemEl)
+        targetBook.contains(modeMemory.layout.itemEl)
       ) {
-        targetItem = modeMemory.group.itemEl;
+        targetItem = modeMemory.layout.itemEl;
       }
       if (!targetItem && targetBook) {
         targetItem = getCurrentGroupItem(targetBook);
@@ -3186,8 +2744,8 @@
           setCurrentPage(null);
         }
         applyPostModeSelection();
-        if (opts.useMemory && modeMemory.group.bookEl === targetBook && !opts.targetSig && !opts.targetPage) {
-          window.scrollTo({ top: modeMemory.group.scrollY || 0, behavior: 'instant' });
+        if (opts.useMemory && modeMemory.layout.bookEl === targetBook && !opts.targetSig && !opts.targetPage) {
+          window.scrollTo({ top: modeMemory.layout.scrollY || 0, behavior: 'instant' });
         } else if (targetItem) {
           if (typeof opts.anchorViewportY === 'number' && Number.isFinite(opts.anchorViewportY)) {
             scrollElementCenterToViewportYInstant(targetItem, opts.anchorViewportY);
@@ -3227,6 +2785,8 @@
       setCurrentSubpage(null);
       if (targetBook) {
         setCurrentBook(targetBook);
+        // Clear book-level subunit markers on fresh entry to book view
+        targetBook.querySelectorAll('.signature.currentsignature').forEach((s) => s.classList.remove('currentsignature'));
         applyPostModeSelection();
         if (opts.useMemory && modeMemory.book.bookEl === targetBook) {
           booksContainer.scrollTo({ left: modeMemory.book.scrollLeft || 0, behavior: 'instant' });
@@ -3278,21 +2838,41 @@
     if (direction > 0) {
       if (viewMode === 'book') {
         let targetBook = null;
+        let targetSig = null;
+        let targetPage = null;
         if (hasPoint) {
           const hit = getTargetAtPoint(clientX, clientY, { hasModifier: false, allowCycle: false });
           if (hit && hit.classList.contains('book')) targetBook = hit;
+          else if (hit && hit.closest && hit.closest('.book')) {
+            targetBook = hit.closest('.book');
+            if (hit.classList.contains('signature')) targetSig = hit;
+            else if (hit.classList.contains('page')) {
+              targetPage = hit;
+              targetSig = hit.closest('.signature:not(.newsignature)');
+            }
+          }
         }
-        if (!targetBook && selectedEl && selectedEl.classList.contains('book')) {
-          targetBook = selectedEl;
+        if (!targetBook && selectedEl && booksContainer.contains(selectedEl)) {
+          if (selectedEl.classList.contains('book')) targetBook = selectedEl;
+          else if (selectedEl.closest('.book')) {
+            targetBook = selectedEl.closest('.book');
+            if (selectedEl.classList.contains('signature')) targetSig = selectedEl;
+            else if (selectedEl.classList.contains('page')) {
+              targetPage = selectedEl;
+              targetSig = selectedEl.closest('.signature:not(.newsignature)');
+            }
+          }
         }
-        setViewMode('group', {
+        setViewMode('layout', {
           targetBook: targetBook || curBook,
+          targetSig,
+          targetPage,
           anchorViewportY,
         });
         return true;
       }
 
-      if (viewMode === 'group') {
+      if (viewMode === 'layout') {
         let targetSig = null;
         let targetPage = null;
         if (hasPoint && curBook) {
@@ -3327,11 +2907,11 @@
         if (targetSig && targetSig.classList.contains('pending-new-sig')) {
           commitPendingNewSignatures(false);
         }
-        setViewMode('elements', { targetBook: curBook, targetSig, targetPage, anchorViewportY });
+        setViewMode('spread', { targetBook: curBook, targetSig, targetPage, anchorViewportY });
         return true;
       }
 
-      if (viewMode === 'elements') {
+      if (viewMode === 'spread') {
         const hitPage = hasPoint && curBook ? getPageAtPoint(curBook, clientX, clientY) : null;
         const selPage =
           selectedEl && selectedEl.closest ? selectedEl.closest('.page:not(.ghost)') : null;
@@ -3341,7 +2921,7 @@
           selectedEl && curBook && curBook.contains(selectedEl) &&
           (selectedEl.tagName === 'IMG' || (selectedEl.matches && selectedEl.matches(INPUT_SELECTOR)))
             ? selectedEl
-            : getCurrentSubpage(curBook, refPage);
+            : getExplicitCurrentSubpage(curBook);
         setViewMode('page', {
           targetBook: curBook,
           targetPage: refPage,
@@ -3365,8 +2945,8 @@
         selectedEl && curBook && curBook.contains(selectedEl) &&
         (selectedEl.tagName === 'IMG' || (selectedEl.matches && selectedEl.matches(INPUT_SELECTOR)))
           ? selectedEl
-          : getCurrentSubpage(curBook, refPage);
-      setViewMode('elements', {
+          : getExplicitCurrentSubpage(curBook);
+      setViewMode('spread', {
         targetBook: curBook,
         targetPage: refPage,
         targetSubpage,
@@ -3375,7 +2955,7 @@
       return true;
     }
 
-    if (viewMode === 'elements') {
+    if (viewMode === 'spread') {
       const hitPage = hasPoint && curBook ? getPageAtPoint(curBook, clientX, clientY) : null;
       const selPage =
         selectedEl && selectedEl.closest ? selectedEl.closest('.page:not(.ghost)') : null;
@@ -3384,7 +2964,7 @@
       const targetSig =
         (refPage && refPage.closest('.signature:not(.newsignature)')) ||
         getCurrentSignature(curBook);
-      setViewMode('group', {
+      setViewMode('layout', {
         targetBook: curBook,
         targetSig,
         targetPage: refPage,
@@ -3393,7 +2973,7 @@
       return true;
     }
 
-    if (viewMode === 'group') {
+    if (viewMode === 'layout') {
       setViewMode('book', { targetBook: curBook });
       return true;
     }
@@ -3413,10 +2993,11 @@
 
     realSigs.forEach((sigEl) => {
       const sigCustomClasses = getCustomClasses(sigEl, SIGNATURE_SYSTEM_CLASSES);
-      const startsAsSpread = sigEl.classList.contains('start-spread');
+      const sigPages = getRealPages(sigEl);
+      const startsAsSpread = hasLeadingSpread(sigPages);
       let isFirstPageOfSig = true;
 
-      for (const p of getRealPages(sigEl)) {
+      for (const p of sigPages) {
         const clone = p.cloneNode(true);
         clone.classList.remove(
           'selected',
@@ -3431,6 +3012,9 @@
         );
         clone.removeAttribute('draggable');
         delete clone.dataset.bookFirst;
+        delete clone.dataset.bookCol;
+        delete clone.dataset.bookForceCol;
+        delete clone.dataset.bookSide;
         delete clone.dataset.bookEdge;
         delete clone.dataset.bookCover;
         delete clone.dataset.spreadPos;
@@ -3445,6 +3029,10 @@
         clone.querySelectorAll('img').forEach((img) => {
           img.draggable = false;
         });
+
+        for (const cls of sigCustomClasses) {
+          clone.classList.add(cls);
+        }
 
         if (includeSignatureMarkers && isFirstPageOfSig) {
           clone.dataset.signatureStart = '1';
@@ -3465,10 +3053,8 @@
     const bookCustomClasses = getCustomClasses(bookEl, BOOK_SYSTEM_CLASSES);
     const flatBook = document.createElement('div');
     flatBook.className = ['book', 'currentbook', ...bookCustomClasses].join(' ');
-    if (realSigs[0] && realSigs[0].classList.contains('start-spread')) {
-      flatBook.classList.add('start-spread');
-    }
     flatBook.append(...clonedPages);
+    syncBookPageLayout(flatBook);
 
     if (forPublish) {
       migrateLegacyPageNumbers(flatBook);
@@ -3589,7 +3175,7 @@
   function setCurrentGroupItem(itemEl) {
     if (!itemEl || !booksContainer.contains(itemEl)) return null;
     setCurrentSpread([]);
-    if (isUngroupedPage(itemEl)) {
+    if (itemEl.classList.contains('page') && !itemEl.classList.contains('ghost')) {
       const ownerSig = itemEl.closest('.signature:not(.newsignature)');
       if (ownerSig) setCurrentSignature(ownerSig);
       setCurrentPage(itemEl);
@@ -3726,23 +3312,168 @@
       return null;
     }
     const parentPage = subEl.closest('.page:not(.ghost)');
-    if (!parentPage) return null;
+    if (!parentPage) {
+      return null;
+    }
     subEl.classList.add('currentsubpage');
     setCurrentSpread([parentPage]);
     setCurrentPage(parentPage);
     return subEl;
   }
 
+  function findClosestItemToViewportCenter(items, centerY) {
+    const measured = [];
+    for (const item of items) {
+      if (!item) continue;
+      const r =
+        item.classList && item.classList.contains('signature')
+          ? getSignatureRect(item)
+          : item.getBoundingClientRect();
+      if (!r || (r.width <= 0 && r.height <= 0)) continue;
+      measured.push({
+        item,
+        top: r.top,
+        bottom: r.bottom,
+        height: Math.max(1, r.bottom - r.top),
+        midY: (r.top + r.bottom) / 2,
+      });
+    }
+    if (measured.length === 0) return null;
+
+    const rows = [];
+    for (const m of measured) {
+      const lastRow = rows[rows.length - 1];
+      const tol = lastRow ? Math.max(10, Math.min(lastRow.avgHeight, m.height) * 0.45) : 0;
+      if (lastRow && Math.abs(m.midY - lastRow.midY) <= tol) {
+        lastRow.items.push(m.item);
+        lastRow.top = Math.min(lastRow.top, m.top);
+        lastRow.bottom = Math.max(lastRow.bottom, m.bottom);
+        const n = lastRow.items.length;
+        lastRow.midY = (lastRow.midY * (n - 1) + m.midY) / n;
+        lastRow.avgHeight = (lastRow.avgHeight * (n - 1) + m.height) / n;
+      } else {
+        rows.push({
+          items: [m.item],
+          top: m.top,
+          bottom: m.bottom,
+          midY: m.midY,
+          avgHeight: m.height,
+        });
+      }
+    }
+
+    let bestRow = null;
+    let bestEdgeDist = Infinity;
+    let bestMidDist = Infinity;
+    for (const row of rows) {
+      const edgeDist =
+        centerY < row.top ? row.top - centerY : centerY > row.bottom ? centerY - row.bottom : 0;
+      const midDist = Math.abs(row.midY - centerY);
+      if (
+        edgeDist < bestEdgeDist - 0.5 ||
+        (Math.abs(edgeDist - bestEdgeDist) <= 0.5 && midDist < bestMidDist)
+      ) {
+        bestEdgeDist = edgeDist;
+        bestMidDist = midDist;
+        bestRow = row;
+      }
+    }
+    if (!bestRow) return null;
+    if (bestRow.items.length === 1) return bestRow.items[0];
+
+    const rowHeight = Math.max(1, bestRow.bottom - bestRow.top);
+    const clampedT = Math.max(0, Math.min(0.9999, (centerY - bestRow.top) / rowHeight));
+    return bestRow.items[Math.floor(clampedT * bestRow.items.length)];
+  }
+
+  function getOverlayItemsForSelection() {
+    return getTrayItems();
+  }
+
+  function getCurrentSelectionCandidate() {
+    if (isSharePreview) return null;
+    if (
+      document.body.classList.contains('backups-open') ||
+      document.body.classList.contains('shares-open')
+    ) {
+      return null;
+    }
+    const centerY = (window.innerHeight || 800) / 2;
+    const centerX = (window.innerWidth || 800) / 2;
+    const trayKey = getActiveTrayKey();
+    if (trayKey) {
+      const items = getTrayItems(trayKey);
+      if (items.length === 0) return null;
+      return findClosestItemToViewportCenter(items, centerY, centerX) || items[0];
+    }
+    if (isBookMode()) {
+      const curBook = getCurrentBook() || getVisibleBooks()[0] || null;
+      if (curBook && isBookModeSubunitContext(curBook)) {
+        const sub = getExplicitBookSubunit(curBook);
+        if (sub) return sub;
+      }
+      return curBook;
+    }
+    const curBook = getCurrentBook();
+    if (!curBook) return null;
+    if (isGroupMode()) {
+      const hasGroupedPageSel =
+        selectedEls.length > 0 &&
+        selectedEls.every(
+          (el) => el.classList && el.classList.contains('page') && !el.classList.contains('ghost')
+        ) &&
+        selectedEls.some((el) => !isUngroupedPage(el));
+      if (hasGroupedPageSel) {
+        const pages = getBookPages(curBook);
+        return findClosestItemToViewportCenter(pages, centerY) || pages[0] || null;
+      }
+      const curSpread = getExplicitCurrentGroupSpread(curBook);
+      if (curSpread.length > 0) return curSpread[0];
+      return getCurrentGroupItem(curBook);
+    }
+    if (isElementsMode()) {
+      const curSub = getExplicitCurrentSubpage(curBook);
+      if (curSub) return curSub;
+      if (isPageMode()) {
+        return getExplicitCurrentPage(curBook) || getCurrentPage(curBook);
+      }
+      const curSpread = getCurrentSpread(curBook);
+      if (curSpread.length > 0) return curSpread[0];
+      return getExplicitCurrentPage(curBook) || getCurrentPage(curBook);
+    }
+    return null;
+  }
+
   function syncCurrentFromViewportCenter() {
     if (
       isSharePreview ||
-      isOverlayOpen() ||
       isTextInsertionMode() ||
       Date.now() < programmaticScrollUntil ||
       booksContainer.classList.contains('zooming')
     ) {
       return;
     }
+
+    const centerY = (window.innerHeight || 800) / 2;
+    const centerX = (window.innerWidth || 800) / 2;
+
+    if (isOverlayOpen()) {
+      if (
+        stickyShift &&
+        (document.body.classList.contains('storage-open') ||
+          document.body.classList.contains('trash-open')) &&
+        !document.body.classList.contains('backups-open') &&
+        !document.body.classList.contains('shares-open')
+      ) {
+        const items = getOverlayItemsForSelection();
+        const bestOverlay = findClosestItemToViewportCenter(items, centerY, centerX);
+        if (bestOverlay && bestOverlay !== selectionFocus) {
+          selectRangeTo(bestOverlay, 'after', null, stickyCtrl);
+        }
+      }
+      return;
+    }
+
     if (isBeforeFirst) {
       setBeforeFirst(false);
     }
@@ -3750,7 +3481,6 @@
     if (isBookMode()) {
       const books = getVisibleBooks();
       if (books.length === 0) return;
-      const centerX = (window.innerWidth || 800) / 2;
       let bestBook = null;
       let bestDist = Infinity;
       for (const b of books) {
@@ -3762,39 +3492,47 @@
           bestBook = b;
         }
       }
-      if (bestBook && bestBook !== getCurrentBook()) {
-        setCurrentBook(bestBook);
-        syncSelectionActionsUI();
+      if (bestBook) {
+        if (bestBook !== getCurrentBook()) {
+          setCurrentBook(bestBook);
+          syncSelectionActionsUI();
+        }
+        if (stickyShift && bestBook !== selectionFocus) {
+          selectRangeTo(bestBook, 'after', null, stickyCtrl);
+        }
       }
       return;
     }
 
     const curBook = getCurrentBook();
     if (!curBook) return;
-    const centerY = (window.innerHeight || 800) / 2;
 
     if (isGroupMode()) {
+      if (isGroupModePageContext(curBook)) {
+        const bestPage = findClosestItemToViewportCenter(getBookPages(curBook), centerY);
+        if (bestPage) {
+          if (bestPage !== getExplicitCurrentPage(curBook)) {
+            setCurrentGroupItem(bestPage);
+            syncSelectionActionsUI();
+          }
+          if (stickyShift && bestPage !== selectionFocus) {
+            selectRangeTo(bestPage, 'after', null, stickyCtrl);
+          }
+        }
+        return;
+      }
       const items = getGroupViewItems(curBook);
       if (items.length === 0) return;
-      let bestItem = null;
-      let bestDist = Infinity;
-      for (const item of items) {
-        const r = item.classList.contains('signature')
-          ? getSignatureRect(item)
-          : item.getBoundingClientRect();
-        if (!r || r.height <= 0) continue;
-        const dist = Math.abs((r.top + r.bottom) / 2 - centerY);
-        if (dist < bestDist - 4) {
-          bestDist = dist;
-          bestItem = item;
-        }
-      }
+      const bestItem = findClosestItemToViewportCenter(items, centerY);
       if (bestItem) {
         const curSpread = getExplicitCurrentGroupSpread(curBook);
         const alreadyInSpread = curSpread.length > 0 && curSpread.includes(bestItem);
         if (!alreadyInSpread && bestItem !== getCurrentGroupItem(curBook)) {
           setCurrentGroupItem(bestItem);
           syncSelectionActionsUI();
+        }
+        if (stickyShift && bestItem !== selectionFocus) {
+          selectRangeTo(bestItem, 'after', null, stickyCtrl);
         }
       }
       return;
@@ -3806,7 +3544,9 @@
       let bestGroup = null;
       let bestGroupDist = Infinity;
       for (const g of groups) {
-        const r = getVisualSpreadRect(g);
+        const firstPage = g[0];
+        let r = firstPage && firstPage.getBoundingClientRect ? firstPage.getBoundingClientRect() : null;
+        if (!r || r.height <= 0) r = getVisualSpreadRect(g);
         if (!r || r.height <= 0) continue;
         const dist = Math.abs((r.top + r.bottom) / 2 - centerY);
         if (dist < bestGroupDist - 4) {
@@ -3816,40 +3556,75 @@
       }
       if (!bestGroup || bestGroup.length === 0) return;
 
-      const subEls = bestGroup.flatMap((p) =>
-        Array.from(p.children).filter(
-          (c) => c.tagName === 'IMG' || (c.matches && c.matches(INPUT_SELECTOR))
-        )
+      const inElementContext = Boolean(
+        getExplicitCurrentSubpage(curBook) ||
+          (selectedEls.length > 0 &&
+            selectedEls.every(
+              (el) => el.tagName === 'IMG' || (el.matches && el.matches(INPUT_SELECTOR))
+            ))
       );
-      if (subEls.length > 0) {
-        let bestEl = null;
-        let bestDy = Infinity;
-        for (const el of subEls) {
-          const r = el.getBoundingClientRect();
-          if (r.width <= 0 && r.height <= 0) continue;
-          const dy = Math.abs((r.top + r.bottom) / 2 - centerY);
-          if (dy < bestDy - 4) {
-            bestDy = dy;
-            bestEl = el;
+
+      if (inElementContext) {
+        const subEls = bestGroup.flatMap((p) =>
+          Array.from(p.children).filter(
+            (c) => c.tagName === 'IMG' || (c.matches && c.matches(INPUT_SELECTOR))
+          )
+        );
+        if (subEls.length > 0) {
+          const bestEl = findClosestItemToViewportCenter(subEls, centerY);
+          if (bestEl) {
+            if (bestEl !== getExplicitCurrentSubpage(curBook)) {
+              setCurrentSubpage(bestEl);
+              syncSelectionActionsUI();
+            }
+            if (stickyShift && bestEl !== selectionFocus) {
+              selectRangeTo(bestEl, 'after', null, true);
+            }
+          }
+          return;
+        }
+      }
+
+      if (isPageMode()) {
+        const bestPage = bestGroup[0];
+        if (bestPage) {
+          const curPage = getExplicitCurrentPage(curBook);
+          if (getExplicitCurrentSubpage(curBook) || !curPage || curPage !== bestPage) {
+            setCurrentPage(bestPage);
+            setCurrentSpread([]);
+            setCurrentSubpage(null);
+            syncSelectionActionsUI();
+          }
+          if (stickyShift && bestPage !== selectionFocus) {
+            selectRangeTo(bestPage, 'after', null, true);
           }
         }
-        if (bestEl && bestEl !== getExplicitCurrentSubpage(curBook)) {
-          setCurrentSubpage(bestEl);
-          syncSelectionActionsUI();
-        }
       } else {
-        const curPage = getExplicitCurrentPage(curBook);
-        if (getExplicitCurrentSubpage(curBook) || !curPage || !bestGroup.includes(curPage)) {
-          setCurrentPage(bestGroup[0]);
-          setCurrentSpread([]);
+        const bestPage = bestGroup[0];
+        const curSpread = getCurrentSpread(curBook);
+        const sameSpread =
+          curSpread.length === bestGroup.length &&
+          bestGroup.every((p, i) => curSpread[i] === p);
+        if (getExplicitCurrentSubpage(curBook) || !sameSpread) {
+          setCurrentPage(bestPage);
+          setCurrentSpread(bestGroup, true);
           setCurrentSubpage(null);
           syncSelectionActionsUI();
+        }
+        if (stickyShift && bestPage && bestPage !== selectionFocus) {
+          selectRangeTo(bestGroup[bestGroup.length - 1], 'after', null, true);
         }
       }
     }
   }
 
   function scheduleSyncCurrentFromViewport() {
+    if (Date.now() >= programmaticScrollUntil) {
+      hasScrolledSinceSelection = true;
+    }
+    if (!isOverlayOpen() && (viewMode === 'book' || viewMode === 'layout')) {
+      scheduleZoomCheck(180);
+    }
     if (viewportCurrentRaf) return;
     viewportCurrentRaf = requestAnimationFrame(() => {
       viewportCurrentRaf = 0;
@@ -3875,319 +3650,6 @@
     }
   }
 
-  // User CSS classes
-  function createNewClassDiv() {
-    const div = document.createElement('div');
-    div.className = 'newclass';
-    div.contentEditable = 'false';
-    return div;
-  }
-
-  function getUserClassElements() {
-    return Array.from(classesContainer.querySelectorAll(':scope > .userclass'));
-  }
-
-  function generateUserClassName() {
-    const existing = new Set(
-      getUserClassElements()
-        .map((el) => el.dataset.className)
-        .filter(Boolean)
-    );
-    let n = 1;
-    while (existing.has('ucls_' + n)) n++;
-    return 'ucls_' + n;
-  }
-
-  function ensureNewClass() {
-    const newClasses = Array.from(classesContainer.querySelectorAll(':scope > .newclass'));
-    while (newClasses.length > 1) newClasses.pop().remove();
-    const existing = classesContainer.querySelector(':scope > .newclass');
-    if (!existing) {
-      classesContainer.appendChild(createNewClassDiv());
-    } else if (existing !== classesContainer.lastElementChild) {
-      classesContainer.appendChild(existing);
-    }
-  }
-
-  function shortenClassCss(fullCss) {
-    const raw = String(fullCss || '').trim();
-    if (!raw) return '';
-    const parts = raw
-      .split(/[\n;]+/)
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const colonIdx = part.indexOf(':');
-        if (colonIdx === -1) return part;
-        const after = part.slice(colonIdx + 1).trim();
-        return after || part;
-      });
-    return parts.join('\n') || raw;
-  }
-
-  function getUserClassFullCss(el) {
-    if (!el) return '';
-    if (el === writableEl || el.classList.contains('writeable')) {
-      return (el.textContent || '').trim();
-    }
-    if (typeof el.dataset.cssText === 'string') {
-      return el.dataset.cssText.trim();
-    }
-    return (el.textContent || '').trim();
-  }
-
-  function expandUserClassEl(el) {
-    if (!el || !el.classList.contains('userclass')) return;
-    const full = getUserClassFullCss(el);
-    el.dataset.cssText = full;
-    el.textContent = full;
-  }
-
-  function collapseUserClassEl(el) {
-    if (!el || !el.classList.contains('userclass')) return;
-    if (el === writableEl || el.classList.contains('writeable')) return;
-    const full =
-      typeof el.dataset.cssText === 'string'
-        ? el.dataset.cssText.trim()
-        : (el.textContent || '').trim();
-    el.dataset.cssText = full;
-    el.textContent = shortenClassCss(full);
-  }
-
-  function getClassScopeRoots() {
-    if (isBookMode() || isOverlayOpen()) {
-      return getVisibleBooks();
-    }
-    const curBook = getCurrentBook();
-    return curBook ? [curBook] : [];
-  }
-
-  function isClassUsedInRoots(cls, roots) {
-    if (!cls || !roots || roots.length === 0) return false;
-    const sel = '.' + CSS.escape(cls);
-    return roots.some((root) => root && (root.classList.contains(cls) || Boolean(root.querySelector(sel))));
-  }
-
-  function getVisibleUserClassElements() {
-    return getUserClassElements().filter((el) => !el.classList.contains('class-out-of-scope'));
-  }
-
-  function syncUserClassUnusedState() {
-    const scopeRoots = getClassScopeRoots();
-    const selectedSet = new Set(selectedEls);
-    for (const el of getUserClassElements()) {
-      const cls = el.dataset.className;
-      const isUsedAnywhere = Boolean(cls && booksContainer.querySelector('.' + CSS.escape(cls)));
-      el.classList.toggle('unused', !isUsedAnywhere);
-      const isEditing = el === writableEl || el.classList.contains('writeable');
-      const isSelected = selectedSet.has(el);
-      const inScope = !isUsedAnywhere || isEditing || isSelected || isClassUsedInRoots(cls, scopeRoots);
-      el.classList.toggle('class-out-of-scope', !inScope);
-    }
-  }
-
-  function syncClassMatchHighlights() {
-    booksContainer.querySelectorAll('.class-match-highlight').forEach((el) => {
-      el.classList.remove('class-match-highlight');
-    });
-    if (isOverlayOpen()) return;
-    const activeClassNames = [];
-    const seen = new Set();
-    for (const el of selectedEls) {
-      if (el && el.classList.contains('userclass') && classesContainer.contains(el) && el.dataset.className) {
-        if (!seen.has(el.dataset.className)) {
-          seen.add(el.dataset.className);
-          activeClassNames.push(el.dataset.className);
-        }
-      }
-    }
-    if (
-      writableEl &&
-      writableEl.classList.contains('userclass') &&
-      classesContainer.contains(writableEl) &&
-      writableEl.dataset.className &&
-      !seen.has(writableEl.dataset.className)
-    ) {
-      activeClassNames.push(writableEl.dataset.className);
-    }
-    if (activeClassNames.length === 0) return;
-
-    const selectors = activeClassNames.map((cls) => '.' + CSS.escape(cls));
-    const matchesAnyClass = (node) =>
-      Boolean(node && activeClassNames.some((cls) => node.classList && node.classList.contains(cls)));
-    const containsAnyClass = (node) =>
-      Boolean(node && (matchesAnyClass(node) || selectors.some((sel) => Boolean(node.querySelector(sel)))));
-
-    if (isBookMode()) {
-      for (const book of getVisibleBooks()) {
-        if (containsAnyClass(book)) book.classList.add('class-match-highlight');
-      }
-      return;
-    }
-
-    const curBook = getCurrentBook();
-    if (!curBook) return;
-
-    if (isGroupMode()) {
-      for (const item of getGroupViewItems(curBook)) {
-        const ownerSig = isUngroupedPage(item) ? item.closest('.signature:not(.newsignature)') : null;
-        if (containsAnyClass(item) || (ownerSig && matchesAnyClass(ownerSig))) {
-          item.classList.add('class-match-highlight');
-        }
-      }
-      return;
-    }
-
-    if (isElementsMode()) {
-      if (matchesAnyClass(curBook)) {
-        getBookPages(curBook).forEach((p) => p.classList.add('class-match-highlight'));
-      }
-      for (const sel of selectors) {
-        curBook.querySelectorAll(sel).forEach((node) => {
-          if (node.classList.contains('signature') && !node.classList.contains('newsignature')) {
-            getRealPages(node).forEach((p) => p.classList.add('class-match-highlight'));
-          } else if (
-            (node.classList.contains('page') && !node.classList.contains('ghost')) ||
-            node.tagName === 'IMG' ||
-            (node.matches && node.matches(INPUT_SELECTOR))
-          ) {
-            node.classList.add('class-match-highlight');
-          }
-        });
-      }
-    }
-  }
-
-  function syncUserClassStyles() {
-    const rules = [];
-    for (const el of getUserClassElements()) {
-      const cls = el.dataset.className;
-      if (el === writableEl || el.classList.contains('writeable')) {
-        el.dataset.cssText = (el.textContent || '').trim();
-      } else if (typeof el.dataset.cssText !== 'string') {
-        el.dataset.cssText = (el.textContent || '').trim();
-        el.textContent = shortenClassCss(el.dataset.cssText);
-      }
-      const css = getUserClassFullCss(el);
-      if (cls && css) rules.push(`.${cls} {\n${css}\n}`);
-    }
-    userClassesStyle.textContent = rules.join('\n\n');
-    syncUserClassUnusedState();
-    syncClassMatchHighlights();
-  }
-
-  function resolveClassTarget(el) {
-    if (!el || isOverlayOpen()) return null;
-    if (isBookMode()) {
-      return el.classList.contains('book') && booksContainer.contains(el) ? el : null;
-    }
-    if (isGroupMode()) {
-      if (isGroupedSignature(el) && booksContainer.contains(el)) return el;
-      if (isUngroupedPage(el) && booksContainer.contains(el)) return el;
-      return null;
-    }
-    if (
-      (el.classList.contains('page') && !el.classList.contains('ghost')) ||
-      el.tagName === 'IMG' ||
-      el.matches(INPUT_SELECTOR)
-    ) {
-      return el;
-    }
-    return null;
-  }
-
-  function getPairedSpreadImg(imgEl) {
-    if (!imgEl || imgEl.tagName !== 'IMG') return null;
-    const isLeft = imgEl.classList.contains('spread-left');
-    const isRight = imgEl.classList.contains('spread-right');
-    if (!isLeft && !isRight) return null;
-    const page = imgEl.parentElement;
-    if (!page || !page.classList.contains('page') || page.classList.contains('ghost')) return null;
-    const bookEl = page.closest('.book');
-    if (!bookEl) return null;
-    const spreads = getVisualSpreads(bookEl);
-    for (const pair of spreads) {
-      if (pair.length < 2) continue;
-      if (isLeft && pair[0] === page) {
-        const right = pair[1].querySelector(':scope > img.spread-right');
-        if (right && imagesMatch(imgEl, right)) return right;
-      } else if (isRight && pair[1] === page) {
-        const left = pair[0].querySelector(':scope > img.spread-left');
-        if (left && imagesMatch(imgEl, left)) return left;
-      }
-    }
-    return null;
-  }
-
-  function expandClassTargets(list) {
-    const seen = new Set();
-    const targets = [];
-    for (const el of list) {
-      const t = resolveClassTarget(el);
-      if (!t) continue;
-      if (!seen.has(t)) {
-        seen.add(t);
-        targets.push(t);
-      }
-      const paired = getPairedSpreadImg(t);
-      if (paired && !seen.has(paired)) {
-        seen.add(paired);
-        targets.push(paired);
-      }
-    }
-    return targets;
-  }
-
-  function getSelectedClassTargets() {
-    if (isOverlayOpen() || selectedEls.length === 0) return [];
-    if (selectedEls.some((el) => classesContainer.contains(el))) return [];
-    return expandClassTargets(selectedEls);
-  }
-
-  function syncClassSelectionUI() {
-    const pills = getUserClassElements();
-    const targets = getSelectedClassTargets();
-
-    for (const pill of pills) {
-      const cls = pill.dataset.className;
-      if (targets.length > 0 && cls) {
-        pill.classList.toggle('selected', targets.some((t) => t.classList.contains(cls)));
-      } else {
-        pill.classList.toggle('selected', selectedEls.includes(pill));
-      }
-    }
-    syncUserClassUnusedState();
-    syncClassMatchHighlights();
-  }
-
-  function removeUserClassEverywhere(className) {
-    if (!className) return;
-    const sel = '.' + CSS.escape(className);
-    booksContainer.querySelectorAll(sel).forEach((el) => el.classList.remove(className));
-  }
-
-  function stripTransientClasses(root) {
-    const transient = [
-      'preselected',
-      'droppable',
-      'moving',
-      'currentspread',
-      'currentpage',
-      'currentsubpage',
-      'before-first-anchor',
-      'unused',
-      'class-out-of-scope',
-      'class-match-highlight',
-    ];
-    if (root && root.classList) {
-      root.classList.remove(...transient);
-    }
-    root
-      .querySelectorAll(transient.map((c) => '.' + c).join(', '))
-      .forEach((el) => {
-        el.classList.remove(...transient);
-      });
-  }
 
   function syncBookButtons() {
     syncBookPageLayout();
@@ -4197,6 +3659,7 @@
   function getCleanBooksHTML() {
     const clone = inertDoc.importNode(booksContainer, true);
     stripTransientClasses(clone);
+    migrateLegacyInputDivs(clone);
     migrateLegacyPageNumbers(clone);
     storage.dehydrateImages(clone);
     clone
@@ -4483,6 +3946,24 @@
     };
   }
 
+  function replaceCurrentSnapshot({
+    save = true,
+    immediateSave = false,
+    syncCloud = false,
+    immediateCloud = false,
+  } = {}) {
+    if (history.length > 0 && historyIndex >= 0 && historyIndex < history.length) {
+      history[historyIndex] = makeSnapshot();
+    }
+    if (save) {
+      if (immediateSave) saveToDB().catch(() => {});
+      else scheduleSaveToDB();
+    }
+    if (syncCloud) {
+      scheduleCloudSync(immediateCloud);
+    }
+  }
+
   function recordChange(mutate, afterSync) {
     history[historyIndex] = makeSnapshot();
     history.splice(historyIndex + 1);
@@ -4512,11 +3993,13 @@
     syncHistoryButtonsUI();
     syncSelectionActionsUI();
     scheduleSaveToDB();
+    scheduleZoomCheck(120);
   }
 
   function applySnapshot(snap, runCleanupOnBooks = false) {
     booksContainer.replaceChildren(parseHtmlForLiveDom(snap.html || ''));
     stripTransientClasses(booksContainer);
+    const inputMigrated = migrateLegacyInputDivs(booksContainer);
     storage.hydrateImages(booksContainer);
     booksContainer.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
       el.contentEditable = 'false';
@@ -4673,7 +4156,7 @@
     draggedEls = [];
     pendingDragEl = null;
     dragHandleEl = null;
-    return migrated || spreadImgMigrated || spreadUnwrapped;
+    return migrated || spreadImgMigrated || spreadUnwrapped || inputMigrated;
   }
 
   function restoreHistory(index) {
@@ -4738,7 +4221,7 @@
       return { key: 'singleton', chain: [el] };
     }
     const bookIdx = getBooks().indexOf(parentBook);
-    if (isGroupMode() && (isGroupedSignature(el) || isUngroupedPage(el))) {
+    if ((isGroupMode() || isBookMode()) && (isGroupedSignature(el) || isUngroupedPage(el))) {
       return {
         key: `book:${bookIdx}:group-item`,
         chain: getGroupViewItems(parentBook),
@@ -4833,6 +4316,11 @@
     for (const prev of selectedEls) {
       if (!nextSet.has(prev)) {
         prev.classList.remove('selected');
+        if (prev.classList && prev.classList.contains('page')) {
+          prev.classList.remove('currentpage', 'currentspread', 'preselected');
+          if (preselectedEl === prev) preselectedEl = null;
+          preselectedEls = preselectedEls.filter((el) => el !== prev);
+        }
         if (
           prev.matches &&
           (prev.matches(INPUT_SELECTOR) || prev.matches(CLASS_ITEM_SELECTOR)) &&
@@ -4844,6 +4332,7 @@
     }
 
     selectedEls = nextEls;
+    hasScrolledSinceSelection = false;
     if (nextEls.length > 0 && isBeforeFirst) {
       setBeforeFirst(false);
     }
@@ -4871,7 +4360,11 @@
     if (selectedEl) {
       if (selectedEl.classList.contains('book')) {
         setCurrentBook(selectedEl);
-      } else if (isGroupMode() && (isGroupedSignature(selectedEl) || isUngroupedPage(selectedEl))) {
+      } else if (
+        isGroupMode() &&
+        (isGroupedSignature(selectedEl) ||
+          (selectedEl.classList.contains('page') && !selectedEl.classList.contains('ghost')))
+      ) {
         setCurrentGroupItem(selectedEl);
       } else if (selectedEl.classList.contains('signature') && !selectedEl.classList.contains('newsignature')) {
         setCurrentSignature(selectedEl);
@@ -4882,6 +4375,12 @@
         (selectedEl.tagName === 'IMG' || (selectedEl.matches && selectedEl.matches(INPUT_SELECTOR)))
       ) {
         setCurrentSubpage(selectedEl);
+      } else if (
+        storageContainer.contains(selectedEl) ||
+        storageClassView.contains(selectedEl) ||
+        trashContainer.contains(selectedEl)
+      ) {
+        setOverlayCursor(selectedEl);
       } else {
         const ownerSig = resolveOwnerSignature(selectedEl);
         if (ownerSig && !ownerSig.classList.contains('newsignature')) {
@@ -4915,40 +4414,58 @@
     applySelectedState(ordered, resolvedAnchor, resolvedFocus, 'after', null);
   }
 
+  function resolveSharedSelectionDomain(existingEls, target) {
+    const targetDomain = getSelectionDomain(target);
+    if (!targetDomain || targetDomain.key === 'singleton') return null;
+    if (!existingEls || existingEls.length === 0) return targetDomain;
+    const firstDomain = getSelectionDomain(existingEls[0]);
+    if (firstDomain && firstDomain.key === targetDomain.key) return targetDomain;
+    if (
+      isGroupMode() &&
+      target.classList.contains('page') &&
+      !target.classList.contains('ghost') &&
+      existingEls.every((el) => el && el.classList && el.classList.contains('page') && !el.classList.contains('ghost'))
+    ) {
+      const targetBook = target.closest && target.closest('.book');
+      const existingBook = existingEls[0].closest && existingEls[0].closest('.book');
+      if (targetBook && targetBook === existingBook && booksContainer.contains(targetBook)) {
+        const bookIdx = getBooks().indexOf(targetBook);
+        return { key: `book:${bookIdx}:page`, chain: getBookPages(targetBook) };
+      }
+    }
+    return null;
+  }
+
   function selectRangeTo(target, half = 'after', insertBefore = null, additive = false) {
     if (!target || !isManagedElement(target)) {
       setSelected(null);
       return;
     }
-    const targetDomain = getSelectionDomain(target);
     const anchor =
       selectionAnchor && isManagedElement(selectionAnchor) ? selectionAnchor : selectedEl;
-    const anchorDomain = anchor ? getSelectionDomain(anchor) : null;
+    const existingValid = getSelectedElementsInDomOrder(selectedEls);
+    const sharedDomain = anchor
+      ? resolveSharedSelectionDomain(existingValid.length > 0 ? existingValid : [anchor], target)
+      : null;
 
-    if (
-      !anchor ||
-      !targetDomain ||
-      !anchorDomain ||
-      targetDomain.key === 'singleton' ||
-      targetDomain.key !== anchorDomain.key
-    ) {
+    if (!anchor || !sharedDomain || sharedDomain.key === 'singleton') {
       setSelected(target, half, insertBefore);
       return;
     }
 
-    const aIdx = targetDomain.chain.indexOf(anchor);
-    const tIdx = targetDomain.chain.indexOf(target);
+    const aIdx = sharedDomain.chain.indexOf(anchor);
+    const tIdx = sharedDomain.chain.indexOf(target);
     if (aIdx === -1 || tIdx === -1) {
       setSelected(target, half, insertBefore);
       return;
     }
 
-    const rangeSlice = targetDomain.chain.slice(Math.min(aIdx, tIdx), Math.max(aIdx, tIdx) + 1);
+    const rangeSlice = sharedDomain.chain.slice(Math.min(aIdx, tIdx), Math.max(aIdx, tIdx) + 1);
     let nextEls = rangeSlice;
     if (additive && selectedEls.length > 0) {
       const rangeSet = new Set(rangeSlice);
       const existingSet = new Set(selectedEls);
-      nextEls = targetDomain.chain.filter((el) => rangeSet.has(el) || existingSet.has(el));
+      nextEls = sharedDomain.chain.filter((el) => rangeSet.has(el) || existingSet.has(el));
     }
 
     applySelectedState(nextEls, anchor, target, half, insertBefore);
@@ -4959,15 +4476,9 @@
       setSelected(null);
       return;
     }
-    const targetDomain = getSelectionDomain(target);
-    if (!targetDomain || targetDomain.key === 'singleton') {
-      setSelected(target, half, insertBefore);
-      return;
-    }
-
     const existingValid = getSelectedElementsInDomOrder(selectedEls);
-    const existingDomain = existingValid.length > 0 ? getSelectionDomain(existingValid[0]) : null;
-    if (!existingDomain || existingDomain.key !== targetDomain.key) {
+    const sharedDomain = resolveSharedSelectionDomain(existingValid, target);
+    if (!sharedDomain || sharedDomain.key === 'singleton') {
       setSelected(target, half, insertBefore);
       return;
     }
@@ -4989,8 +4500,269 @@
     }
 
     const existingSet = new Set(existingValid);
-    const merged = targetDomain.chain.filter((el) => el === target || existingSet.has(el));
+    const merged = sharedDomain.chain.filter((el) => el === target || existingSet.has(el));
     applySelectedState(merged, target, target, half, insertBefore);
+  }
+
+  let overlayCursorEl = null;
+
+  function setOverlayCursor(el) {
+    if (overlayCursorEl && overlayCursorEl !== el && overlayCursorEl.classList) {
+      overlayCursorEl.classList.remove('currentoverlay');
+    }
+    overlayCursorEl = el && el.isConnected ? el : null;
+    if (overlayCursorEl && overlayCursorEl.classList) {
+      overlayCursorEl.classList.add('currentoverlay');
+    }
+  }
+
+  function getExplicitBookSubunit(bookEl = null) {
+    const curBook = bookEl || getCurrentBook();
+    if (!curBook) return null;
+    const curPage = curBook.querySelector('.page.currentpage:not(.ghost)');
+    if (curPage) return curPage;
+    const curSig = curBook.querySelector('.signature.currentsignature:not(.newsignature):not(.ungrouped)');
+    if (curSig) return curSig;
+    return null;
+  }
+
+  function isBookModeSubunitContext(bookEl = null) {
+    if (!isBookMode()) return false;
+    const curBook = bookEl || getCurrentBook();
+    if (!curBook) return false;
+    if (
+      selectedEls.some(
+        (el) =>
+          el &&
+          el !== curBook &&
+          curBook.contains(el) &&
+          (isGroupedSignature(el) || (el.classList.contains('page') && !el.classList.contains('ghost')))
+      )
+    ) {
+      return true;
+    }
+    return Boolean(getExplicitBookSubunit(curBook));
+  }
+
+  function clearBookSubunitPreselect(bookEl = null) {
+    const curBook = bookEl || getCurrentBook();
+    if (!curBook) return;
+    curBook
+      .querySelectorAll('.signature.currentsignature, .page.currentpage, .page.currentspread')
+      .forEach((el) => el.classList.remove('currentsignature', 'currentpage', 'currentspread'));
+  }
+
+  function isGroupModePageContext(bookEl = null) {
+    if (!isGroupMode()) return false;
+    const curBook = bookEl || getCurrentBook();
+    if (!curBook) return false;
+    if (
+      selectedEls.some(
+        (el) =>
+          el &&
+          el.classList &&
+          el.classList.contains('page') &&
+          !el.classList.contains('ghost') &&
+          !isUngroupedPage(el) &&
+          curBook.contains(el)
+      )
+    ) {
+      return true;
+    }
+    if (
+      curBook.querySelector(
+        '.signature:not(.newsignature):not(.ungrouped) > .page.currentpage:not(.ghost)'
+      )
+    ) {
+      return true;
+    }
+    if (
+      curBook.querySelector(
+        '.signature:not(.newsignature):not(.ungrouped) > .page.currentspread:not(.ghost)'
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function extendSelectionRangeOnChain(chain, anchorEl, prevFocusEl, nextEl, preserveOutside = true) {
+    if (!Array.isArray(chain) || chain.length === 0 || !nextEl) return;
+    const aIdx = chain.indexOf(anchorEl);
+    const nIdx = chain.indexOf(nextEl);
+    if (aIdx === -1 || nIdx === -1) {
+      setSelected(nextEl, 'after', null);
+      return;
+    }
+    const newRange = chain.slice(Math.min(aIdx, nIdx), Math.max(aIdx, nIdx) + 1);
+    const newRangeSet = new Set(newRange);
+    let nextEls = newRange;
+    if (preserveOutside && selectedEls.length > 0) {
+      const compatibleExisting = selectedEls.filter((el) => chain.includes(el));
+      if (compatibleExisting.length > 0) {
+        const fIdx = prevFocusEl ? chain.indexOf(prevFocusEl) : -1;
+        const prevRangeSet =
+          fIdx !== -1
+            ? new Set(chain.slice(Math.min(aIdx, fIdx), Math.max(aIdx, fIdx) + 1))
+            : new Set();
+        const existingSet = new Set(compatibleExisting);
+        nextEls = chain.filter(
+          (el) => newRangeSet.has(el) || (existingSet.has(el) && !prevRangeSet.has(el))
+        );
+      }
+    }
+    applySelectedState(nextEls, anchorEl, nextEl, 'after', null);
+  }
+
+  function toggleSelectElements(targets, restoreCursor = null) {
+    const validTargets = (targets || []).filter((el) => el && isManagedElement(el));
+    if (validTargets.length === 0) return false;
+
+    const existingValid = getSelectedElementsInDomOrder(selectedEls);
+    const allAlreadySelected = validTargets.every((t) => existingValid.includes(t));
+
+    if (allAlreadySelected) {
+      const targetSet = new Set(validTargets);
+      const remaining = existingValid.filter((el) => !targetSet.has(el));
+      if (remaining.length === 0) {
+        setSelected(null);
+      } else {
+        const nextAnchor = remaining.includes(selectionAnchor)
+          ? selectionAnchor
+          : remaining[remaining.length - 1];
+        const nextFocus = remaining.includes(selectionFocus)
+          ? selectionFocus
+          : remaining[remaining.length - 1];
+        applySelectedState(remaining, nextAnchor, nextFocus, 'after', null);
+      }
+      if (typeof restoreCursor === 'function') restoreCursor();
+      return true;
+    }
+
+    let merged = null;
+    if (existingValid.length > 0) {
+      const sharedDomain = resolveSharedSelectionDomain(existingValid, validTargets[0]);
+      if (
+        sharedDomain &&
+        sharedDomain.key !== 'singleton' &&
+        validTargets.every((t) => sharedDomain.chain.includes(t))
+      ) {
+        const mergedSet = new Set([...existingValid, ...validTargets]);
+        merged = sharedDomain.chain.filter((el) => mergedSet.has(el));
+      }
+    }
+
+    const lastTarget = validTargets[validTargets.length - 1];
+    if (merged && merged.length > 0) {
+      applySelectedState(merged, lastTarget, lastTarget, 'after', null);
+    } else if (validTargets.length === 1) {
+      setSelected(validTargets[0], 'after', null);
+    } else {
+      setSelectedMany(validTargets, validTargets[0], lastTarget);
+    }
+    return true;
+  }
+
+  function toggleSelectCurrentItem() {
+    if (isSharePreview || isTextInsertionMode()) return false;
+
+    if (isOverlayOpen()) {
+      if (
+        document.body.classList.contains('backups-open') ||
+        document.body.classList.contains('shares-open')
+      ) {
+        return false;
+      }
+      const items = getOverlayGridItems();
+      if (items.length === 0) return false;
+      const curOverlay =
+        (overlayCursorEl && items.includes(overlayCursorEl) ? overlayCursorEl : null) ||
+        (selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
+        (selectedEl && items.includes(selectedEl) ? selectedEl : null) ||
+        getCurrentSelectionCandidate();
+      if (curOverlay && items.includes(curOverlay)) {
+        setOverlayCursor(curOverlay);
+        return toggleSelectElements([curOverlay], () => setOverlayCursor(curOverlay));
+      }
+      return false;
+    }
+
+    if (isBookMode()) {
+      const curBook = getCurrentBook();
+      if (!curBook) return false;
+      if (isBookModeSubunitContext(curBook)) {
+        const sub = getExplicitBookSubunit(curBook);
+        if (sub) {
+          return toggleSelectElements([sub], () => setCurrentGroupItem(sub));
+        }
+      }
+      return toggleSelectElements([curBook], () => {
+        setCurrentBook(curBook);
+        clearBookSubunitPreselect(curBook);
+      });
+    }
+
+    if (isGroupMode()) {
+      const curBook = getCurrentBook();
+      if (!curBook) return false;
+      const explicitGroupedPage = curBook.querySelector(
+        '.signature:not(.newsignature):not(.ungrouped) > .page.currentpage:not(.ghost)'
+      );
+      if (explicitGroupedPage) {
+        return toggleSelectElements([explicitGroupedPage], () =>
+          setCurrentGroupItem(explicitGroupedPage)
+        );
+      }
+      const curSpread = getExplicitCurrentGroupSpread(curBook);
+      if (curSpread.length > 0) {
+        return toggleSelectElements(curSpread, () => {
+          setCurrentPage(null);
+          setCurrentSpread(curSpread, true);
+        });
+      }
+      const curItem = getCurrentGroupItem(curBook);
+      if (curItem) {
+        return toggleSelectElements([curItem], () => setCurrentGroupItem(curItem));
+      }
+      return false;
+    }
+
+    if (isElementsMode()) {
+      const curSub = getExplicitCurrentSubpage();
+      if (curSub) {
+        return toggleSelectElements([curSub], () => setCurrentSubpage(curSub));
+      }
+      if (isPageMode()) {
+        const curPage = getExplicitCurrentPage() || getCurrentPage();
+        if (curPage) {
+          return toggleSelectElements([curPage], () => {
+            setCurrentPage(curPage);
+            setCurrentSpread([]);
+            setCurrentSubpage(null);
+          });
+        }
+        return false;
+      }
+      const curSpread = getCurrentSpread();
+      if (curSpread.length > 0) {
+        return toggleSelectElements(curSpread, () => {
+          setCurrentPage(curSpread[0]);
+          setCurrentSpread(curSpread);
+          setCurrentSubpage(null);
+        });
+      }
+      const curPage = getExplicitCurrentPage() || getCurrentPage();
+      if (curPage) {
+        return toggleSelectElements([curPage], () => {
+          setCurrentPage(curPage);
+          setCurrentSpread([]);
+          setCurrentSubpage(null);
+        });
+      }
+      return false;
+    }
+
+    return false;
   }
 
   function handleItemClickSelection(target, e, half = 'after', insertBefore = null) {
@@ -5017,6 +4789,9 @@
         !(selectedEls.length === 1 && selectedEls[0] === prevWritable)
       ) {
         prevWritable.contentEditable = 'false';
+      }
+      if (document.activeElement === prevWritable && typeof prevWritable.blur === 'function') {
+        prevWritable.blur();
       }
     }
 
@@ -5049,6 +4824,7 @@
     ) {
       syncClassSelectionUI();
     }
+    syncSelectionActionsUI();
   }
 
   function clearPreselected() {
@@ -5198,7 +4974,11 @@
     const topEl = document.elementFromPoint(x, y);
     if (
       topEl &&
-      (locationSwitcher.contains(topEl) || topLevel.contains(topEl) || toolsContainer.contains(topEl))
+      (topLeftBar.contains(topEl) ||
+        locationSwitcher.contains(topEl) ||
+        topLevel.contains(topEl) ||
+        toolsContainer.contains(topEl) ||
+        bottomDock.contains(topEl))
     ) {
       if (!isOverlayOpen()) {
         const classItem = topEl.closest && topEl.closest(CLASS_ITEM_SELECTOR);
@@ -5232,9 +5012,29 @@
     }
 
     if (isBookMode()) {
+      const curBook = getCurrentBook();
+      const bookSelectionActive =
+        selectedEls.length > 0 && selectedEls.every((el) => el.classList.contains('book'));
       for (const bookEl of getVisibleBooks()) {
         const br = bookEl.getBoundingClientRect();
         if (br.width > 0 && br.height > 0 && isPointInRect(x, y, br)) {
+          const canDrillSubunit =
+            bookEl === curBook &&
+            !opts.hasModifier &&
+            (isBookModeSubunitContext(bookEl) ||
+              (selectedEls.length === 1 && selectedEls[0] === bookEl));
+          const modInSubunit =
+            bookEl === curBook && opts.hasModifier && !bookSelectionActive && isBookModeSubunitContext(bookEl);
+          if (canDrillSubunit || modInSubunit) {
+            for (const item of getGroupViewItems(bookEl)) {
+              const ir = item.classList.contains('signature')
+                ? getSignatureRect(item)
+                : item.getBoundingClientRect();
+              if (ir && ir.width > 0 && ir.height > 0 && isPointInRect(x, y, ir)) {
+                return item;
+              }
+            }
+          }
           return bookEl;
         }
       }
@@ -5249,6 +5049,14 @@
           ? getSignatureRect(item)
           : item.getBoundingClientRect();
         if (r && r.width > 0 && r.height > 0 && isPointInRect(x, y, r)) {
+          if (item.classList.contains('signature') && !item.classList.contains('pending-new-sig')) {
+            for (const p of getRealPages(item)) {
+              const pr = p.getBoundingClientRect();
+              if (pr.width > 0 && pr.height > 0 && isPointInRect(x, y, pr)) {
+                return p;
+              }
+            }
+          }
           return item;
         }
       }
@@ -5338,13 +5146,19 @@
     if (draggedSig) {
       if (!isSigMode()) return null;
       const el = getTargetAtPoint(x, y, { hasModifier: false, allowCycle: false });
+      const targetSig =
+        el && el.classList.contains('signature')
+          ? el
+          : el && el.closest
+            ? el.closest('.signature:not(.newsignature)')
+            : null;
       if (
-        el &&
-        el.classList.contains('signature') &&
-        !el.classList.contains('newsignature') &&
-        !draggedSigs.includes(el)
+        targetSig &&
+        targetSig.classList.contains('signature') &&
+        !targetSig.classList.contains('newsignature') &&
+        !draggedSigs.includes(targetSig)
       ) {
-        return el;
+        return targetSig;
       }
       return null;
     }
@@ -5389,7 +5203,7 @@
       if (
         !dragged &&
         ((el.classList.contains('signature') && !el.classList.contains('newsignature')) ||
-          isUngroupedPage(el))
+          (el.classList.contains('page') && !el.classList.contains('ghost')))
       ) {
         return el;
       }
@@ -5432,6 +5246,41 @@
     if (trailing) trailing.before(newSig);
     else bookEl.appendChild(newSig);
     return newSig;
+  }
+
+  function insertPagesIntoBook(bookEl, pages, position = 'after') {
+    if (!bookEl || !Array.isArray(pages) || pages.length === 0) return null;
+    if (position === 'before') {
+      const firstSig = bookEl.querySelector(':scope > .signature:not(.newsignature)');
+      if (firstSig && firstSig.classList.contains('ungrouped')) {
+        const existing = getRealPages(firstSig);
+        existing.unshift(...pages);
+        layoutPages(firstSig, existing);
+        return firstSig;
+      }
+      const ungroupedSig = document.createElement('div');
+      ungroupedSig.className = 'signature ungrouped';
+      layoutPages(ungroupedSig, pages);
+      const anchorSig = firstSig || bookEl.querySelector(':scope > .signature');
+      if (anchorSig) anchorSig.before(ungroupedSig);
+      else bookEl.appendChild(ungroupedSig);
+      return ungroupedSig;
+    }
+    const realSigs = getRealSignatures(bookEl);
+    const lastSig = realSigs[realSigs.length - 1] || null;
+    if (lastSig && lastSig.classList.contains('ungrouped')) {
+      const existing = getRealPages(lastSig);
+      existing.push(...pages);
+      layoutPages(lastSig, existing);
+      return lastSig;
+    }
+    const ungroupedSig = document.createElement('div');
+    ungroupedSig.className = 'signature ungrouped';
+    layoutPages(ungroupedSig, pages);
+    const trailing = bookEl.querySelector(':scope > .signature.newsignature');
+    if (trailing) trailing.before(ungroupedSig);
+    else bookEl.appendChild(ungroupedSig);
+    return ungroupedSig;
   }
 
   function placeContentAtTarget(target, el, position = 'after', beforeNode = null) {
@@ -6200,8 +6049,16 @@
         ...targets.map((t) => allBookPages.indexOf(t)).filter((i) => i >= 0)
       );
       const allGroupItems = getGroupViewItems(parentBook);
+      const deletedGroupedPage = targets.some((t) => !isUngroupedPage(t));
       const firstGroupIdx = Math.min(
-        ...targets.map((t) => allGroupItems.indexOf(t)).filter((i) => i >= 0)
+        ...targets
+          .map((t) => {
+            const directIdx = allGroupItems.indexOf(t);
+            if (directIdx >= 0) return directIdx;
+            const ownerSig = t.closest && t.closest('.signature:not(.newsignature)');
+            return ownerSig ? allGroupItems.indexOf(ownerSig) : -1;
+          })
+          .filter((i) => i >= 0)
       );
       const removedImgs = targets.flatMap((p) => Array.from(p.querySelectorAll('img')));
 
@@ -6223,7 +6080,7 @@
           const deletedFirstSoloPage =
             oldRealPages.length >= 3 &&
             targetSet.has(oldRealPages[0]) &&
-            oldRealPages[0].dataset.bookCol === '2';
+            !hasLeadingSpread(oldRealPages);
           const nextPairIsSpread =
             remainingPages.length >= 2 &&
             Boolean(remainingPages[0].querySelector(':scope > img.spread-left')) &&
@@ -6251,6 +6108,8 @@
           removed: true,
           deletedGroupBook: parentBook,
           deletedGroupIdx: Number.isFinite(firstGroupIdx) ? firstGroupIdx : 0,
+          deletedGroupPageIdx:
+            deletedGroupedPage && Number.isFinite(firstBookPageIdx) ? firstBookPageIdx : null,
           fromViewport,
         };
       }
@@ -6295,6 +6154,19 @@
   function applyPostDeleteBookSelection(result) {
     if (!result) return;
     if (result.deletedGroupBook && booksContainer.contains(result.deletedGroupBook)) {
+      if (typeof result.deletedGroupPageIdx === 'number') {
+        const remPages = getBookPages(result.deletedGroupBook);
+        if (remPages.length > 0) {
+          const nextPage =
+            remPages[Math.max(0, Math.min(result.deletedGroupPageIdx, remPages.length - 1))];
+          setCurrentGroupItem(nextPage);
+          if (isGroupMode()) {
+            if (!result.fromViewport) setSelected(nextPage);
+            scrollElementCenteredVerticalInstant(nextPage);
+          }
+          return;
+        }
+      }
       const remItems = getGroupViewItems(result.deletedGroupBook);
       if (remItems.length > 0) {
         const nextItem = remItems[Math.min(result.deletedGroupIdx || 0, remItems.length - 1)];
@@ -6354,28 +6226,12 @@
     return Boolean(result && result.removed);
   }
 
-  function ensureClassPillExists(className, css) {
-    let pill = classesContainer.querySelector(
-      `.userclass[data-class-name="${CSS.escape(className)}"]`
-    );
-    if (!pill) {
-      pill = document.createElement('div');
-      pill.className = 'userclass';
-      pill.dataset.className = className;
-      pill.contentEditable = 'false';
-      pill.dataset.cssText = (css || '').trim();
-      pill.textContent = shortenClassCss(pill.dataset.cssText);
-      const newCls = classesContainer.querySelector(':scope > .newclass');
-      if (newCls) newCls.before(pill);
-      else classesContainer.appendChild(pill);
-    }
-    return pill;
-  }
 
   function parseHydratedElement(html) {
     if (!html) return null;
     const temp = document.createElement('div');
     temp.appendChild(parseHtmlForLiveDom(html));
+    migrateLegacyInputDivs(temp);
     const el = temp.firstElementChild;
     if (el) storage.hydrateImages(el);
     return el;
@@ -6566,6 +6422,258 @@
     return anchorEl ? { anchorEl, hasExplicitSelection: false, forceBefore } : null;
   }
 
+  function materializeSignatureElement(html) {
+    const newSig = parseHydratedElement(html);
+    if (!newSig) return null;
+    newSig.classList.remove(
+      'newsignature',
+      'pending-new-sig',
+      'currentsignature',
+      'book',
+      'newbook',
+      'currentbook'
+    );
+    newSig.classList.add('signature');
+    delete newSig.dataset.shareId;
+    migrateLegacyBookUrl(newSig);
+    migrateLegacySpreadImages(newSig);
+    migrateLegacySpreadsToPages(newSig);
+    migrateLegacyPageNumbers(newSig);
+    return newSig;
+  }
+
+  function insertSignatureBlocksIntoBook(
+    refBook,
+    blocks,
+    { anchorEl, anchorIsBook, anchorIsSig, anchorIsPendingSig, explicitPosition }
+  ) {
+    if (!refBook || !Array.isArray(blocks) || blocks.length === 0) return [];
+    const refSig = anchorIsBook
+      ? explicitPosition === 'before'
+        ? refBook.querySelector(':scope > .signature')
+        : refBook.querySelector(':scope > .signature.newsignature')
+      : anchorIsSig
+        ? anchorEl
+        : anchorEl.closest('.signature') || refBook.querySelector(':scope > .signature.newsignature');
+    const insertBeforeRef = Boolean(
+      refSig &&
+        (explicitPosition === 'before' ||
+          anchorIsBook ||
+          isPristineNewSignature(refSig) ||
+          refSig.classList.contains('pending-new-sig'))
+    );
+    let cursorSig = refSig;
+    const inserted = [];
+    for (const block of blocks) {
+      if (insertBeforeRef && refSig) {
+        refSig.before(block);
+      } else if (cursorSig) {
+        cursorSig.after(block);
+        cursorSig = block;
+      } else {
+        const tr = refBook.querySelector(':scope > .signature.newsignature');
+        if (tr) tr.before(block);
+        else refBook.appendChild(block);
+        cursorSig = block;
+      }
+      inserted.push(block);
+    }
+    if (anchorIsPendingSig && inserted.length > 0 && refSig) {
+      refSig.remove();
+    }
+    return inserted;
+  }
+
+  function insertPagesAtAnchor(anchorEl, pages, opts = {}) {
+    if (!anchorEl || !Array.isArray(pages) || pages.length === 0) return false;
+    const explicitPosition =
+      opts.position === 'before' || opts.position === 'after' ? opts.position : null;
+    const position = explicitPosition || 'after';
+    const preserveEmptySelection = Boolean(opts.preserveEmptySelection);
+    const selectImages = Boolean(opts.selectImages);
+    const splitGroupedSigInLayout = Boolean(opts.splitGroupedSigInLayout);
+    const preferBeforeOnCut = Boolean(opts.preferBeforeOnCut);
+    const onBeforeCommit = typeof opts.onBeforeCommit === 'function' ? opts.onBeforeCommit : null;
+
+    if (anchorEl === booksContainer) {
+      let createdBook = null;
+      recordChange(
+        () => {
+          createdBook = createBook(false);
+          if (isPublishedView()) createdBook.classList.add('published');
+          createSignatureInBookWithPages(createdBook, pages);
+          booksContainer.appendChild(createdBook);
+          if (onBeforeCommit) onBeforeCommit();
+        },
+        () => {
+          if (createdBook && booksContainer.contains(createdBook)) {
+            setCurrentBook(createdBook);
+            if (!preserveEmptySelection && isBookMode()) setSelected(createdBook);
+            if (isBookMode()) scrollBookCenteredHorizontalInstant(createdBook);
+          }
+        }
+      );
+      return true;
+    }
+
+    if (anchorEl.classList.contains('book')) {
+      recordChange(
+        () => {
+          insertPagesIntoBook(anchorEl, pages, position);
+          if (onBeforeCommit) onBeforeCommit();
+        },
+        () => {
+          if (booksContainer.contains(anchorEl)) setCurrentBook(anchorEl);
+        }
+      );
+      return true;
+    }
+
+    if (anchorEl.classList.contains('signature')) {
+      const isFresh =
+        isPristineNewSignature(anchorEl) || anchorEl.classList.contains('pending-new-sig');
+      if (isFresh) {
+        recordChange(
+          () => {
+            appendPagesToSignature(anchorEl, pages);
+            if (onBeforeCommit) onBeforeCommit();
+          },
+          () => {
+            if (booksContainer.contains(anchorEl)) {
+              setCurrentSignature(anchorEl);
+              if (!preserveEmptySelection) setSelected(anchorEl);
+            }
+          }
+        );
+        return true;
+      }
+
+      if (splitGroupedSigInLayout && isGroupMode() && !anchorEl.classList.contains('ungrouped')) {
+        recordChange(
+          () => {
+            const adjacent =
+              position === 'before' ? anchorEl.previousElementSibling : anchorEl.nextElementSibling;
+            if (
+              adjacent &&
+              adjacent.classList &&
+              adjacent.classList.contains('signature') &&
+              adjacent.classList.contains('ungrouped')
+            ) {
+              const adjPages = getRealPages(adjacent);
+              if (position === 'before') adjPages.push(...pages);
+              else adjPages.unshift(...pages);
+              layoutPages(adjacent, adjPages);
+            } else {
+              const ungroupedSig = document.createElement('div');
+              ungroupedSig.className = 'signature ungrouped';
+              layoutPages(ungroupedSig, pages);
+              if (position === 'before') anchorEl.before(ungroupedSig);
+              else anchorEl.after(ungroupedSig);
+            }
+            if (onBeforeCommit) onBeforeCommit();
+          },
+          () => {
+            if (pages.length > 0 && booksContainer.contains(pages[0])) {
+              setCurrentGroupItem(pages[0]);
+              if (!preserveEmptySelection) setSelectedMany(pages);
+              scrollElementCenteredVerticalInstant(pages[0]);
+            }
+          }
+        );
+        return true;
+      }
+
+      recordChange(
+        () => {
+          if (position === 'before') {
+            const realPages = getRealPages(anchorEl);
+            realPages.unshift(...pages);
+            layoutPages(anchorEl, realPages);
+          } else {
+            appendPagesToSignature(anchorEl, pages);
+          }
+          if (onBeforeCommit) onBeforeCommit();
+        },
+        selectImages
+          ? () => {
+              if (pages.length > 0 && booksContainer.contains(pages[0])) {
+                setCurrentPage(pages[0]);
+                const firstImg = pages[0].querySelector(':scope > img');
+                if (firstImg) setCurrentSubpage(firstImg);
+                if (!preserveEmptySelection) {
+                  setSelectedMany(pages.map((p) => p.querySelector(':scope > img')).filter(Boolean));
+                }
+                if (arePagesInView()) {
+                  scrollSpreadPagesIntoViewInstant(
+                    isPageMode() ? [pages[0]] : getSpreadPagesForPage(pages[0])
+                  );
+                }
+              }
+            }
+          : undefined
+      );
+      return true;
+    }
+
+    const refPage =
+      anchorEl.classList.contains('page') && !anchorEl.classList.contains('ghost')
+        ? anchorEl
+        : anchorEl.closest && anchorEl.closest('.page:not(.ghost)');
+    if (!refPage) return false;
+    const sigEl = refPage.closest('.signature');
+    if (!sigEl) return false;
+
+    recordChange(
+      () => {
+        if (isPristineNewSignature(sigEl) || sigEl.classList.contains('pending-new-sig')) {
+          appendPagesToSignature(sigEl, pages);
+        } else {
+          const realPages = getRealPages(sigEl);
+          const idx = realPages.indexOf(refPage);
+          const insertBefore =
+            explicitPosition === 'before' ||
+            (!explicitPosition && preferBeforeOnCut && !preserveEmptySelection);
+          const insertAt =
+            idx === -1 ? (insertBefore ? 0 : realPages.length) : insertBefore ? idx : idx + 1;
+          realPages.splice(insertAt, 0, ...pages);
+          layoutPages(sigEl, realPages);
+        }
+        if (!preserveEmptySelection && !selectImages) {
+          setSelectedMany(pages);
+        }
+        if (onBeforeCommit) onBeforeCommit();
+      },
+      () => {
+        if (pages.length === 0 || !booksContainer.contains(pages[0])) return;
+        if (isGroupMode() && sigEl.classList.contains('ungrouped')) {
+          setCurrentGroupItem(pages[0]);
+          if (selectImages && !preserveEmptySelection) setSelectedMany(pages);
+          scrollElementCenteredVerticalInstant(pages[0]);
+        } else if (selectImages) {
+          setCurrentPage(pages[0]);
+          const firstImg = pages[0].querySelector(':scope > img');
+          if (firstImg) setCurrentSubpage(firstImg);
+          if (!preserveEmptySelection) {
+            setSelectedMany(pages.map((p) => p.querySelector(':scope > img')).filter(Boolean));
+          }
+          if (arePagesInView()) {
+            scrollSpreadPagesIntoViewInstant(
+              isPageMode() ? [pages[0]] : getSpreadPagesForPage(pages[0])
+            );
+          }
+        } else if (preserveEmptySelection && isElementsMode()) {
+          setCurrentPage(pages[0]);
+          setCurrentSpread([]);
+          setCurrentSubpage(null);
+          scrollSpreadPagesIntoViewInstant(
+            isPageMode() ? [pages[0]] : getSpreadPagesForPage(pages[0])
+          );
+        }
+      }
+    );
+    return true;
+  }
+
   function pasteImagesAsPages(anchorEl, imgNodes, opts = {}) {
     if (!anchorEl || !Array.isArray(imgNodes) || imgNodes.length === 0) return false;
     const position = opts.position === 'before' ? 'before' : 'after';
@@ -6608,177 +6716,13 @@
       return page;
     });
 
-    if (anchorEl === booksContainer) {
-      let createdBook = null;
-      recordChange(
-        () => {
-          createdBook = createBook(false);
-          if (isPublishedView()) createdBook.classList.add('published');
-          createSignatureInBookWithPages(createdBook, createdPages);
-          booksContainer.appendChild(createdBook);
-          if (onBeforeCommit) onBeforeCommit();
-        },
-        () => {
-          if (createdBook && booksContainer.contains(createdBook)) {
-            setCurrentBook(createdBook);
-            if (!preserveEmptySelection && isBookMode()) setSelected(createdBook);
-            if (isBookMode()) scrollBookCenteredHorizontalInstant(createdBook);
-          }
-        }
-      );
-      return true;
-    }
-
-    if (anchorEl.classList.contains('book')) {
-      recordChange(
-        () => {
-          if (position === 'before') {
-            const newSig = createSignature(false);
-            layoutPages(newSig, createdPages);
-            const firstSig = anchorEl.querySelector(':scope > .signature');
-            if (firstSig) firstSig.before(newSig);
-            else anchorEl.appendChild(newSig);
-          } else {
-            createSignatureInBookWithPages(anchorEl, createdPages);
-          }
-          if (onBeforeCommit) onBeforeCommit();
-        },
-        () => {
-          if (booksContainer.contains(anchorEl)) {
-            setCurrentBook(anchorEl);
-          }
-        }
-      );
-      return true;
-    }
-
-    if (anchorEl.classList.contains('signature')) {
-      const isFresh =
-        isPristineNewSignature(anchorEl) || anchorEl.classList.contains('pending-new-sig');
-      if (isFresh) {
-        recordChange(
-          () => {
-            appendPagesToSignature(anchorEl, createdPages);
-            if (onBeforeCommit) onBeforeCommit();
-          },
-          () => {
-            if (booksContainer.contains(anchorEl)) {
-              setCurrentSignature(anchorEl);
-              if (!preserveEmptySelection) setSelected(anchorEl);
-            }
-          }
-        );
-        return true;
-      }
-
-      if (isGroupMode() && !anchorEl.classList.contains('ungrouped')) {
-        recordChange(
-          () => {
-            const adjacent =
-              position === 'before'
-                ? anchorEl.previousElementSibling
-                : anchorEl.nextElementSibling;
-            if (
-              adjacent &&
-              adjacent.classList &&
-              adjacent.classList.contains('signature') &&
-              adjacent.classList.contains('ungrouped')
-            ) {
-              const adjPages = getRealPages(adjacent);
-              if (position === 'before') adjPages.push(...createdPages);
-              else adjPages.unshift(...createdPages);
-              layoutPages(adjacent, adjPages);
-            } else {
-              const ungroupedSig = document.createElement('div');
-              ungroupedSig.className = 'signature ungrouped';
-              layoutPages(ungroupedSig, createdPages);
-              if (position === 'before') anchorEl.before(ungroupedSig);
-              else anchorEl.after(ungroupedSig);
-            }
-            if (onBeforeCommit) onBeforeCommit();
-          },
-          () => {
-            if (createdPages.length > 0 && booksContainer.contains(createdPages[0])) {
-              setCurrentGroupItem(createdPages[0]);
-              if (!preserveEmptySelection) setSelectedMany(createdPages);
-              scrollElementCenteredVerticalInstant(createdPages[0]);
-            }
-          }
-        );
-        return true;
-      }
-
-      recordChange(
-        () => {
-          if (position === 'before') {
-            const realPages = getRealPages(anchorEl);
-            realPages.unshift(...createdPages);
-            layoutPages(anchorEl, realPages);
-          } else {
-            appendPagesToSignature(anchorEl, createdPages);
-          }
-          if (onBeforeCommit) onBeforeCommit();
-        },
-        () => {
-          if (createdPages.length > 0 && booksContainer.contains(createdPages[0])) {
-            setCurrentPage(createdPages[0]);
-            const firstImg = createdPages[0].querySelector(':scope > img');
-            if (firstImg) setCurrentSubpage(firstImg);
-            if (!preserveEmptySelection) {
-              setSelectedMany(createdPages.map((p) => p.querySelector(':scope > img')).filter(Boolean));
-            }
-            if (arePagesInView()) {
-              scrollSpreadPagesIntoViewInstant(getSpreadPagesForPage(createdPages[0]));
-            }
-          }
-        }
-      );
-      return true;
-    }
-
-    const refPage =
-      anchorEl.classList.contains('page') && !anchorEl.classList.contains('ghost')
-        ? anchorEl
-        : anchorEl.closest && anchorEl.closest('.page:not(.ghost)');
-    if (!refPage) return false;
-    const sigEl = refPage.closest('.signature');
-    if (!sigEl) return false;
-
-    recordChange(
-      () => {
-        if (isPristineNewSignature(sigEl) || sigEl.classList.contains('pending-new-sig')) {
-          appendPagesToSignature(sigEl, createdPages);
-        } else {
-          const realPages = getRealPages(sigEl);
-          const idx = realPages.indexOf(refPage);
-          const insertAt =
-            idx === -1 ? realPages.length : position === 'before' ? idx : idx + 1;
-          realPages.splice(insertAt, 0, ...createdPages);
-          layoutPages(sigEl, realPages);
-        }
-        if (onBeforeCommit) onBeforeCommit();
-      },
-      () => {
-        if (createdPages.length > 0 && booksContainer.contains(createdPages[0])) {
-          if (isGroupMode() && sigEl.classList.contains('ungrouped')) {
-            setCurrentGroupItem(createdPages[0]);
-            if (!preserveEmptySelection) setSelectedMany(createdPages);
-            scrollElementCenteredVerticalInstant(createdPages[0]);
-          } else {
-            setCurrentPage(createdPages[0]);
-            const firstImg = createdPages[0].querySelector(':scope > img');
-            if (firstImg) setCurrentSubpage(firstImg);
-            if (!preserveEmptySelection) {
-              setSelectedMany(createdPages.map((p) => p.querySelector(':scope > img')).filter(Boolean));
-            }
-            if (arePagesInView()) {
-              scrollSpreadPagesIntoViewInstant(getSpreadPagesForPage(createdPages[0]));
-            }
-          }
-        }
-      }
-    );
-    return true;
+    return insertPagesAtAnchor(anchorEl, createdPages, {
+      position,
+      preserveEmptySelection,
+      selectImages: true,
+      splitGroupedSigInLayout: true,
+      onBeforeCommit,
+    });
   }
 
   function pasteInternalItem(anchorEl, clip, clipId, opts = {}) {
@@ -6831,6 +6775,7 @@
             if (isPublishedView()) newBook.classList.add('published');
             delete newBook.dataset.publishSlug;
             delete newBook.dataset.shareId;
+            let bookToInsert = newBook;
             if (!newBook.querySelector(':scope > .signature')) {
               const wrapped = createBook(false);
               if (isPublishedView()) wrapped.classList.add('published');
@@ -6840,37 +6785,23 @@
               const tr = wrapped.querySelector(':scope > .signature.newsignature');
               if (tr) tr.before(sig);
               else wrapped.appendChild(sig);
-              if (!refBook) {
-                booksContainer.appendChild(wrapped);
-              } else if (insertBefore) {
-                refBook.before(wrapped);
-              } else {
-                cursorBook.after(wrapped);
-                cursorBook = wrapped;
-              }
-              getSignatures(wrapped).forEach((s) => {
-                migrateLegacySpreadImages(s);
-                migrateLegacySpreadsToPages(s);
-                migrateLegacyPageNumbers(s);
-              });
-              createdBooks.push(wrapped);
-            } else {
-              if (!refBook) {
-                booksContainer.appendChild(newBook);
-              } else if (insertBefore) {
-                refBook.before(newBook);
-              } else {
-                cursorBook.after(newBook);
-                cursorBook = newBook;
-              }
-              getSignatures(newBook).forEach((s) => {
-                migrateLegacySpreadImages(s);
-                migrateLegacySpreadsToPages(s);
-                migrateLegacyPageNumbers(s);
-              });
-              ensureTrailingSignature(newBook);
-              createdBooks.push(newBook);
+              bookToInsert = wrapped;
             }
+            if (!refBook) {
+              booksContainer.appendChild(bookToInsert);
+            } else if (insertBefore) {
+              refBook.before(bookToInsert);
+            } else {
+              cursorBook.after(bookToInsert);
+              cursorBook = bookToInsert;
+            }
+            getSignatures(bookToInsert).forEach((s) => {
+              migrateLegacySpreadImages(s);
+              migrateLegacySpreadsToPages(s);
+              migrateLegacyPageNumbers(s);
+            });
+            ensureTrailingSignature(bookToInsert);
+            createdBooks.push(bookToInsert);
           }
           consumeCutClipboard(clipId, clip);
         },
@@ -6893,53 +6824,17 @@
       const refBook = anchorIsBook ? anchorEl : anchorEl.closest('.book');
       if (!refBook || !items.some((it) => it.html)) return false;
 
-      const refSig = anchorIsSig
-        ? anchorEl
-        : anchorEl.closest('.signature') || refBook.querySelector(':scope > .signature.newsignature');
-
-      const createdSigs = [];
+      let createdSigs = [];
       recordChange(
         () => {
-          const insertBeforeRef = Boolean(
-            refSig &&
-              (explicitPosition === 'before' ||
-                isPristineNewSignature(refSig) ||
-                refSig.classList.contains('pending-new-sig'))
-          );
-          let cursorSig = refSig;
-          for (const it of items) {
-            const newSig = parseHydratedElement(it.html);
-            if (!newSig) continue;
-            newSig.classList.remove(
-              'newsignature',
-              'pending-new-sig',
-              'currentsignature',
-              'book',
-              'newbook',
-              'currentbook'
-            );
-            newSig.classList.add('signature');
-            delete newSig.dataset.shareId;
-            if (insertBeforeRef && refSig) {
-              refSig.before(newSig);
-            } else if (cursorSig) {
-              cursorSig.after(newSig);
-              cursorSig = newSig;
-            } else {
-              const tr = refBook.querySelector(':scope > .signature.newsignature');
-              if (tr) tr.before(newSig);
-              else refBook.appendChild(newSig);
-              cursorSig = newSig;
-            }
-            migrateLegacyBookUrl(newSig);
-            migrateLegacySpreadImages(newSig);
-            migrateLegacySpreadsToPages(newSig);
-            migrateLegacyPageNumbers(newSig);
-            createdSigs.push(newSig);
-          }
-          if (anchorIsPendingSig && createdSigs.length > 0 && refSig) {
-            refSig.remove();
-          }
+          const blocks = items.map((it) => materializeSignatureElement(it.html)).filter(Boolean);
+          createdSigs = insertSignatureBlocksIntoBook(refBook, blocks, {
+            anchorEl,
+            anchorIsBook,
+            anchorIsSig,
+            anchorIsPendingSig,
+            explicitPosition,
+          });
           consumeCutClipboard(clipId, clip);
         },
         () => {
@@ -6964,135 +6859,83 @@
         if (parsed.length === 0) parsed.push(createPage(), createPage());
         newPages.push(...parsed);
       }
-      if (newPages.length === 0) return false;
-
-      if (anchorIsBook) {
-        recordChange(() => {
-          createSignatureInBookWithPages(anchorEl, newPages);
-          consumeCutClipboard(clipId, clip);
-        });
-        return true;
-      }
-
-      if (anchorIsSig) {
-        recordChange(
-          () => {
-            appendPagesToSignature(anchorEl, newPages);
-            consumeCutClipboard(clipId, clip);
-          },
-          anchorIsPendingSig
-            ? () => {
-                setCurrentSignature(anchorEl);
-                if (!preserveEmptySelection) setSelected(anchorEl);
-              }
-            : undefined
-        );
-        return true;
-      }
-
-      const refPage =
-        anchorEl.classList.contains('page') && !anchorEl.classList.contains('ghost')
-          ? anchorEl
-          : anchorEl.closest('.page:not(.ghost)');
-      if (!refPage) return false;
-      const sigEl = refPage.closest('.signature');
-      if (!sigEl) return false;
-
-      recordChange(() => {
-        const realPages = getRealPages(sigEl);
-        const idx = realPages.indexOf(refPage);
-        if (explicitPosition === 'before') {
-          realPages.splice(idx >= 0 ? idx : 0, 0, ...newPages);
-        } else {
-          realPages.splice(idx >= 0 ? idx + 1 : realPages.length, 0, ...newPages);
-        }
-        layoutPages(sigEl, realPages);
-        if (!preserveEmptySelection) setSelectedMany(newPages);
-        consumeCutClipboard(clipId, clip);
+      return insertPagesAtAnchor(anchorEl, newPages, {
+        position: explicitPosition,
+        preserveEmptySelection,
+        onBeforeCommit: () => consumeCutClipboard(clipId, clip),
       });
-      return true;
     }
 
     if (items.every((it) => it.type === 'page')) {
       if (!items.some((it) => it.html)) return false;
+      const newPages = items.map((it) => parseHydratedElement(it.html)).filter(Boolean);
+      return insertPagesAtAnchor(anchorEl, newPages, {
+        position: explicitPosition,
+        preserveEmptySelection,
+        preferBeforeOnCut: Boolean(clip.isCut),
+        onBeforeCommit: () => consumeCutClipboard(clipId, clip),
+      });
+    }
 
-      if (anchorIsBook) {
-        recordChange(() => {
-          const newPages = items.map((it) => parseHydratedElement(it.html)).filter(Boolean);
-          if (newPages.length === 0) return;
-          createSignatureInBookWithPages(anchorEl, newPages);
-          consumeCutClipboard(clipId, clip);
-        });
-        return true;
-      }
+    if (items.every((it) => it.type === 'signature' || it.type === 'page' || it.type === 'spread')) {
+      const refBook = anchorIsBook ? anchorEl : anchorEl.closest('.book');
+      if (!refBook) return false;
 
-      if (anchorIsSig) {
-        recordChange(
-          () => {
-            const newPages = items.map((it) => parseHydratedElement(it.html)).filter(Boolean);
-            if (newPages.length === 0) return;
-            appendPagesToSignature(anchorEl, newPages);
-            consumeCutClipboard(clipId, clip);
-          },
-          anchorIsPendingSig
-            ? () => {
-                setCurrentSignature(anchorEl);
-                if (!preserveEmptySelection) setSelected(anchorEl);
-              }
-            : undefined
-        );
-        return true;
-      }
-
-      const refPage =
-        anchorEl.classList.contains('page') && !anchorEl.classList.contains('ghost')
-          ? anchorEl
-          : anchorEl.closest('.page:not(.ghost)');
-      if (!refPage) return false;
-      const isPageAnchor = !preserveEmptySelection;
-      const sigEl = refPage.closest('.signature');
-      if (!sigEl) return false;
-
-      let createdPages = [];
+      let createdBlocks = [];
       recordChange(
         () => {
-          const newPages = items.map((it) => parseHydratedElement(it.html)).filter(Boolean);
-          if (newPages.length === 0) return;
-          createdPages = newPages;
-
-          if (isPristineNewSignature(sigEl) || sigEl.classList.contains('pending-new-sig')) {
-            appendPagesToSignature(sigEl, newPages);
-          } else {
-            const realPages = getRealPages(sigEl);
-            const idx = realPages.indexOf(refPage);
-            if (idx === -1) return;
-            if (explicitPosition === 'before' || (!explicitPosition && clip.isCut && isPageAnchor)) {
-              realPages.splice(idx, 0, ...newPages);
-            } else {
-              realPages.splice(idx + 1, 0, ...newPages);
+          const blocks = [];
+          let pendingPages = [];
+          const flushPages = () => {
+            if (pendingPages.length === 0) return;
+            const ungroupedSig = document.createElement('div');
+            ungroupedSig.className = 'signature ungrouped';
+            layoutPages(ungroupedSig, pendingPages);
+            blocks.push(ungroupedSig);
+            pendingPages = [];
+          };
+          for (const it of items) {
+            if (it.type === 'signature' && it.html) {
+              flushPages();
+              const newSig = materializeSignatureElement(it.html);
+              if (newSig) blocks.push(newSig);
+            } else if (it.type === 'page' && it.html) {
+              const p = parseHydratedElement(it.html);
+              if (p) pendingPages.push(p);
+            } else if (it.type === 'spread') {
+              const parsed = (it.pageHTMLs || []).map(parseHydratedElement).filter(Boolean);
+              pendingPages.push(...(parsed.length > 0 ? parsed : [createPage(), createPage()]));
             }
-            layoutPages(sigEl, realPages);
           }
-          if (!preserveEmptySelection) setSelectedMany(newPages);
+          flushPages();
+          createdBlocks = insertSignatureBlocksIntoBook(refBook, blocks, {
+            anchorEl,
+            anchorIsBook,
+            anchorIsSig,
+            anchorIsPendingSig,
+            explicitPosition,
+          });
           consumeCutClipboard(clipId, clip);
         },
         () => {
-          if (preserveEmptySelection && createdPages.length > 0 && booksContainer.contains(createdPages[0])) {
-            if (isGroupMode() && isUngroupedPage(createdPages[0])) {
-              setCurrentGroupItem(createdPages[0]);
-              scrollElementCenteredVerticalInstant(createdPages[0]);
-            } else if (isElementsMode()) {
-              setCurrentPage(createdPages[0]);
-              setCurrentSpread([]);
-              setCurrentSubpage(null);
-              scrollSpreadPagesIntoViewInstant(
-                isPageMode() ? [createdPages[0]] : getSpreadPagesForPage(createdPages[0])
-              );
+          if (booksContainer.contains(refBook)) {
+            if (anchorIsBook) setCurrentBook(refBook);
+            else if (createdBlocks.length > 0 && isGroupMode()) {
+              const firstItem = createdBlocks[0].classList.contains('ungrouped')
+                ? getRealPages(createdBlocks[0])[0] || createdBlocks[0]
+                : createdBlocks[0];
+              setCurrentGroupItem(firstItem);
+              if (!preserveEmptySelection) {
+                const selItems = createdBlocks.flatMap((b) =>
+                  b.classList.contains('ungrouped') ? getRealPages(b) : [b]
+                );
+                if (selItems.length > 0) setSelectedMany(selItems);
+              }
             }
           }
         }
       );
-      return true;
+      return createdBlocks.length > 0;
     }
 
     if (items.every((it) => it.type === 'img')) {
@@ -7274,31 +7117,22 @@
       const hasBookSelection =
         selectedEls.length > 0 &&
         selectedEls.every((el) => el.classList.contains('book') && books.includes(el));
-      if (!hasBookSelection) {
-        const curBook = getCurrentBook() || books[0];
-        const curIdx = Math.max(0, books.indexOf(curBook));
-        const nextBook = books[Math.max(0, Math.min(books.length - 1, curIdx + delta))];
-        if (nextBook) {
-          selectionAnchor = curBook;
-          selectRangeTo(nextBook, 'after', null, false);
-          setCurrentBook(nextBook);
-          scrollBookCenteredHorizontalInstant(nextBook);
-        }
-      } else {
-        const focus =
-          selectionFocus && books.includes(selectionFocus)
-            ? selectionFocus
-            : selectedEls[selectedEls.length - 1];
-        const curIdx = Math.max(0, books.indexOf(focus));
-        const nextBook = books[Math.max(0, Math.min(books.length - 1, curIdx + delta))];
-        if (nextBook) {
-          if (!selectionAnchor || !books.includes(selectionAnchor)) {
-            selectionAnchor = focus;
-          }
-          selectRangeTo(nextBook, 'after', null, false);
-          setCurrentBook(nextBook);
-          scrollBookCenteredHorizontalInstant(nextBook);
-        }
+      const curBook =
+        getCurrentBook() ||
+        (hasBookSelection && selectionFocus && books.includes(selectionFocus) ? selectionFocus : null) ||
+        books[0];
+      const curIdx = Math.max(0, books.indexOf(curBook));
+      const nextBook = books[Math.max(0, Math.min(books.length - 1, curIdx + delta))];
+      if (nextBook) {
+        const continuingFromFocus = hasBookSelection && selectionFocus === curBook;
+        const anchorEl =
+          continuingFromFocus && selectionAnchor && books.includes(selectionAnchor)
+            ? selectionAnchor
+            : curBook;
+        const prevFocusEl = continuingFromFocus ? selectionFocus : null;
+        extendSelectionRangeOnChain(books, anchorEl, prevFocusEl, nextBook, true);
+        setCurrentBook(nextBook);
+        scrollBookCenteredHorizontalInstant(nextBook);
       }
       return true;
     }
@@ -7306,20 +7140,18 @@
       if (delta > 0) {
         setBeforeFirst(false);
         setCurrentBook(books[0]);
-        setSelected(null);
         scrollBookCenteredHorizontalInstant(books[0]);
       }
       return true;
     }
     const target = selectedEl && isManagedElement(selectedEl) ? selectedEl : null;
     const refBook =
+      getCurrentBook() ||
       (selectionFocus && books.includes(selectionFocus) ? selectionFocus : null) ||
-      (target && books.includes(target) ? target : null) ||
-      getCurrentBook();
+      (target && books.includes(target) ? target : null);
     const curIdx = refBook ? books.indexOf(refBook) : 0;
     const safeIdx = curIdx >= 0 ? curIdx : 0;
     if (safeIdx === 0 && delta < 0) {
-      setSelected(null);
       setBeforeFirst(true);
       scrollBookCenteredHorizontalInstant(books[0]);
       return true;
@@ -7327,45 +7159,142 @@
     const nextBook = books[Math.max(0, Math.min(books.length - 1, safeIdx + delta))];
     if (nextBook) {
       setCurrentBook(nextBook);
-      setSelected(null);
+      clearBookSubunitPreselect(nextBook);
       scrollBookCenteredHorizontalInstant(nextBook);
     }
     return true;
   }
 
+  function navigateBookSubunitsByDelta(delta, extend = false) {
+    const curBook = getCurrentBook();
+    if (!curBook) return false;
+    const items = getGroupViewItems(curBook);
+    if (items.length === 0) return false;
+
+    const explicitSub = getExplicitBookSubunit(curBook);
+    if (!explicitSub && !extend) {
+      const entry = delta >= 0 ? items[0] : items[items.length - 1];
+      setCurrentGroupItem(entry);
+      scrollElementCenteredVerticalInstant(entry);
+      syncSelectionActionsUI();
+      return true;
+    }
+
+    const curItem =
+      (explicitSub && items.includes(explicitSub) ? explicitSub : null) ||
+      (selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
+      (selectedEl && items.includes(selectedEl) ? selectedEl : null) ||
+      items[0];
+    const curIdx = Math.max(0, items.indexOf(curItem));
+    const nextItem = items[Math.max(0, Math.min(items.length - 1, curIdx + delta))];
+    if (!nextItem) return true;
+
+    if (extend) {
+      setBeforeFirst(false);
+      const hasItemSel = selectedEls.length > 0 && selectedEls.every((el) => items.includes(el));
+      const continuingFromFocus = hasItemSel && selectionFocus === curItem;
+      const anchorEl =
+        continuingFromFocus && selectionAnchor && items.includes(selectionAnchor)
+          ? selectionAnchor
+          : curItem;
+      const prevFocusEl = continuingFromFocus ? selectionFocus : null;
+      extendSelectionRangeOnChain(items, anchorEl, prevFocusEl, nextItem, true);
+    }
+    setCurrentGroupItem(nextItem);
+    scrollElementCenteredVerticalInstant(nextItem);
+    syncSelectionActionsUI();
+    return true;
+  }
+
   function navigateGroupItemsByDelta(delta, extend = false) {
     const curBook = getCurrentBook();
-    const items = curBook ? getGroupViewItems(curBook) : [];
+    if (!curBook) return false;
+
+    if (isGroupModePageContext(curBook)) {
+      if (!extend && getPendingNewSignatures().length > 0) {
+        commitPendingNewSignatures(false);
+      }
+      const pages = getBookPages(curBook);
+      if (pages.length === 0) return false;
+      const curExplicitPage = getExplicitCurrentPage(curBook);
+      const curExplicitSpread = getCurrentSpread(curBook);
+      const curPage =
+        (curExplicitPage && pages.includes(curExplicitPage) ? curExplicitPage : null) ||
+        (curExplicitSpread.length > 0 && pages.includes(curExplicitSpread[0])
+          ? curExplicitSpread[0]
+          : null) ||
+        (selectionFocus && pages.includes(selectionFocus) ? selectionFocus : null) ||
+        (selectedEl && pages.includes(selectedEl) ? selectedEl : null) ||
+        pages[0];
+      const curIdx = Math.max(0, pages.indexOf(curPage));
+
+      if (extend) {
+        setBeforeFirst(false);
+        const nextPage = pages[Math.max(0, Math.min(pages.length - 1, curIdx + delta))];
+        if (nextPage) {
+          const hasPageSel = selectedEls.length > 0 && selectedEls.every((el) => pages.includes(el));
+          const continuingFromFocus = hasPageSel && selectionFocus === curPage;
+          const anchorEl =
+            continuingFromFocus && selectionAnchor && pages.includes(selectionAnchor)
+              ? selectionAnchor
+              : curPage;
+          const prevFocusEl = continuingFromFocus ? selectionFocus : null;
+          extendSelectionRangeOnChain(pages, anchorEl, prevFocusEl, nextPage, true);
+          setCurrentGroupItem(nextPage);
+          scrollElementCenteredVerticalInstant(nextPage);
+        }
+        syncSelectionActionsUI();
+        return true;
+      }
+
+      if (isBeforeFirst) {
+        if (delta > 0) {
+          setBeforeFirst(false);
+          setCurrentGroupItem(pages[0]);
+          scrollElementCenteredVerticalInstant(pages[0]);
+          syncSelectionActionsUI();
+        }
+        return true;
+      }
+
+      if (curIdx === 0 && delta < 0) {
+        setBeforeFirst(true);
+        scrollElementCenteredVerticalInstant(pages[0]);
+        syncSelectionActionsUI();
+        return true;
+      }
+
+      const nextPage = pages[Math.max(0, Math.min(pages.length - 1, curIdx + delta))];
+      if (nextPage) {
+        setCurrentGroupItem(nextPage);
+        scrollElementCenteredVerticalInstant(nextPage);
+        syncSelectionActionsUI();
+      }
+      return true;
+    }
+
+    const items = getGroupViewItems(curBook);
     if (items.length === 0) return false;
     if (extend) {
       setBeforeFirst(false);
       const hasItemSelection =
         selectedEls.length > 0 && selectedEls.every((el) => items.includes(el));
-      if (!hasItemSelection) {
-        const curItem = getCurrentGroupItem(curBook) || items[0];
-        const curIdx = Math.max(0, items.indexOf(curItem));
-        const nextItem = items[Math.max(0, Math.min(items.length - 1, curIdx + delta))];
-        if (nextItem) {
-          selectionAnchor = curItem;
-          selectRangeTo(nextItem, 'after', null, false);
-          setCurrentGroupItem(nextItem);
-          scrollElementCenteredVerticalInstant(nextItem);
-        }
-      } else {
-        const focus =
-          selectionFocus && items.includes(selectionFocus)
-            ? selectionFocus
-            : selectedEls[selectedEls.length - 1];
-        const curIdx = Math.max(0, items.indexOf(focus));
-        const nextItem = items[Math.max(0, Math.min(items.length - 1, curIdx + delta))];
-        if (nextItem) {
-          if (!selectionAnchor || !items.includes(selectionAnchor)) {
-            selectionAnchor = focus;
-          }
-          selectRangeTo(nextItem, 'after', null, false);
-          setCurrentGroupItem(nextItem);
-          scrollElementCenteredVerticalInstant(nextItem);
-        }
+      const curItem =
+        getCurrentGroupItem(curBook) ||
+        (hasItemSelection && selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
+        items[0];
+      const curIdx = Math.max(0, items.indexOf(curItem));
+      const nextItem = items[Math.max(0, Math.min(items.length - 1, curIdx + delta))];
+      if (nextItem) {
+        const continuingFromFocus = hasItemSelection && selectionFocus === curItem;
+        const anchorEl =
+          continuingFromFocus && selectionAnchor && items.includes(selectionAnchor)
+            ? selectionAnchor
+            : curItem;
+        const prevFocusEl = continuingFromFocus ? selectionFocus : null;
+        extendSelectionRangeOnChain(items, anchorEl, prevFocusEl, nextItem, true);
+        setCurrentGroupItem(nextItem);
+        scrollElementCenteredVerticalInstant(nextItem);
       }
       syncSelectionActionsUI();
       return true;
@@ -7379,35 +7308,30 @@
       if (delta > 0) {
         setBeforeFirst(false);
         setCurrentGroupItem(liveItems[0]);
-        setSelected(null);
         scrollElementCenteredVerticalInstant(liveItems[0]);
         syncSelectionActionsUI();
       }
       return true;
     }
-    const target = selectedEl && isManagedElement(selectedEl) ? selectedEl : null;
-    if (!selectionFocus && !target) {
-      const curSpread = getExplicitCurrentGroupSpread(curBook);
-      const curSinglePage = curBook.querySelector('.signature.ungrouped > .page.currentpage:not(.ghost)');
-      if (!curSinglePage && curSpread.length > 1) {
-        const entryItem = delta >= 0 ? curSpread[0] : curSpread[curSpread.length - 1];
-        if (entryItem && liveItems.includes(entryItem)) {
-          setCurrentGroupItem(entryItem);
-          setSelected(null);
-          scrollElementCenteredVerticalInstant(entryItem);
-          syncSelectionActionsUI();
-          return true;
-        }
+    const curSpread = getExplicitCurrentGroupSpread(curBook);
+    const curSinglePage = curBook.querySelector('.signature.ungrouped > .page.currentpage:not(.ghost)');
+    if (!curSinglePage && curSpread.length > 1) {
+      const entryItem = delta >= 0 ? curSpread[0] : curSpread[curSpread.length - 1];
+      if (entryItem && liveItems.includes(entryItem)) {
+        setCurrentGroupItem(entryItem);
+        scrollElementCenteredVerticalInstant(entryItem);
+        syncSelectionActionsUI();
+        return true;
       }
     }
+    const target = selectedEl && isManagedElement(selectedEl) ? selectedEl : null;
     const refItem =
+      getCurrentGroupItem(curBook) ||
       (selectionFocus && liveItems.includes(selectionFocus) ? selectionFocus : null) ||
-      (target && liveItems.includes(target) ? target : null) ||
-      getCurrentGroupItem(curBook);
+      (target && liveItems.includes(target) ? target : null);
     const curIdx = refItem ? liveItems.indexOf(refItem) : 0;
     const safeIdx = curIdx >= 0 ? curIdx : 0;
     if (safeIdx === 0 && delta < 0) {
-      setSelected(null);
       setBeforeFirst(true);
       scrollElementCenteredVerticalInstant(liveItems[0]);
       syncSelectionActionsUI();
@@ -7416,7 +7340,6 @@
     const nextItem = liveItems[Math.max(0, Math.min(liveItems.length - 1, safeIdx + delta))];
     if (nextItem) {
       setCurrentGroupItem(nextItem);
-      setSelected(null);
       scrollElementCenteredVerticalInstant(nextItem);
       syncSelectionActionsUI();
     }
@@ -7429,6 +7352,81 @@
     if (!extend && getPendingNewSignatures().length > 0) {
       commitPendingNewSignatures(false);
     }
+
+    if (isGroupModePageContext(curBook)) {
+      const pages = getBookPages(curBook);
+      const spreads = getVisualSpreads(curBook);
+      if (pages.length === 0 || spreads.length === 0) return false;
+      const curExplicitPage = getExplicitCurrentPage(curBook);
+      const curExplicitSpread = getCurrentSpread(curBook);
+      const curPage =
+        (curExplicitPage && pages.includes(curExplicitPage) ? curExplicitPage : null) ||
+        (curExplicitSpread.length > 0 && pages.includes(curExplicitSpread[0])
+          ? curExplicitSpread[0]
+          : null) ||
+        (selectionFocus && pages.includes(selectionFocus) ? selectionFocus : null) ||
+        (selectedEl && pages.includes(selectedEl) ? selectedEl : null) ||
+        pages[0];
+      const curSpreadIdx = spreads.findIndex((sp) => sp.includes(curPage));
+      const safeSpreadIdx = curSpreadIdx >= 0 ? curSpreadIdx : 0;
+
+      const pickPageInSpread = (spread, prefCol, dir) => {
+        if (!spread || spread.length === 0) return null;
+        if (spread.length === 1) return spread[0];
+        if (prefCol) {
+          const match = spread.find((p) => getPageGridCol(p) === prefCol);
+          if (match) return match;
+        }
+        return dir > 0 ? spread[spread.length - 1] : spread[0];
+      };
+
+      if (extend) {
+        setBeforeFirst(false);
+        const nextSpreadIdx = Math.max(0, Math.min(spreads.length - 1, safeSpreadIdx + delta));
+        const nextPage = pickPageInSpread(spreads[nextSpreadIdx], getPageGridCol(curPage), delta);
+        if (nextPage) {
+          const hasPageSel = selectedEls.length > 0 && selectedEls.every((el) => pages.includes(el));
+          const continuingFromFocus = hasPageSel && selectionFocus === curPage;
+          const anchorEl =
+            continuingFromFocus && selectionAnchor && pages.includes(selectionAnchor)
+              ? selectionAnchor
+              : curPage;
+          const prevFocusEl = continuingFromFocus ? selectionFocus : null;
+          extendSelectionRangeOnChain(pages, anchorEl, prevFocusEl, nextPage, true);
+          setCurrentGroupItem(nextPage);
+          scrollElementCenteredVerticalInstant(nextPage);
+        }
+        syncSelectionActionsUI();
+        return true;
+      }
+
+      if (isBeforeFirst) {
+        if (delta > 0) {
+          setBeforeFirst(false);
+          setCurrentGroupItem(pages[0]);
+          scrollElementCenteredVerticalInstant(pages[0]);
+          syncSelectionActionsUI();
+        }
+        return true;
+      }
+
+      if (safeSpreadIdx === 0 && delta < 0) {
+        setBeforeFirst(true);
+        scrollElementCenteredVerticalInstant(pages[0]);
+        syncSelectionActionsUI();
+        return true;
+      }
+
+      const nextSpread = spreads[Math.max(0, Math.min(spreads.length - 1, safeSpreadIdx + delta))];
+      const nextPage = pickPageInSpread(nextSpread, getPageGridCol(curPage), delta);
+      if (nextPage) {
+        setCurrentGroupItem(nextPage);
+        scrollElementCenteredVerticalInstant(nextPage);
+        syncSelectionActionsUI();
+      }
+      return true;
+    }
+
     const units = getGroupViewSpreadUnits(curBook);
     if (units.length === 0) return false;
 
@@ -7462,14 +7460,15 @@
       const curItem = (curSpread.length > 0 ? curSpread[0] : null) || getCurrentGroupItem(curBook);
       const allItems = getGroupViewItems(curBook);
       const hasSel = selectedEls.length > 0 && selectedEls.every((el) => allItems.includes(el));
-      const anchorEl = hasSel && selectionAnchor && allItems.includes(selectionAnchor)
-        ? selectionAnchor
-        : curItem || units[0].anchor;
-      const focusEl = hasSel && selectionFocus && allItems.includes(selectionFocus)
-        ? selectionFocus
-        : curItem || units[0].anchor;
+      const curUnitIdx = findUnitIdx(curItem || units[0].anchor);
+      const focusUnitIdx = hasSel && selectionFocus ? findUnitIdx(selectionFocus) : -1;
+      const continuingFromFocus = hasSel && focusUnitIdx !== -1 && focusUnitIdx === curUnitIdx;
+      const anchorEl =
+        continuingFromFocus && selectionAnchor && allItems.includes(selectionAnchor)
+          ? selectionAnchor
+          : curItem || units[0].anchor;
       const aIdx = Math.max(0, findUnitIdx(anchorEl));
-      const fIdx = Math.max(0, findUnitIdx(focusEl));
+      const fIdx = Math.max(0, curUnitIdx);
       const nextIdx = Math.max(0, Math.min(units.length - 1, fIdx + delta));
       const lo = Math.min(aIdx, nextIdx);
       const hi = Math.max(aIdx, nextIdx);
@@ -7484,7 +7483,24 @@
             : anchorUnit.items[0];
       const focusItem =
         nextIdx >= aIdx ? focusUnit.items[focusUnit.items.length - 1] : focusUnit.items[0];
-      setSelectedMany(rangeItems, nextAnchor, focusItem);
+
+      let nextEls = rangeItems;
+      if (hasSel) {
+        const rangeSet = new Set(rangeItems);
+        const prevRangeSet = continuingFromFocus
+          ? new Set(
+              units
+                .slice(Math.min(aIdx, fIdx), Math.max(aIdx, fIdx) + 1)
+                .flatMap((u) => u.items)
+            )
+          : new Set();
+        const existingSet = new Set(selectedEls);
+        nextEls = allItems.filter(
+          (el) => rangeSet.has(el) || (existingSet.has(el) && !prevRangeSet.has(el))
+        );
+      }
+
+      setSelectedMany(nextEls, nextAnchor, focusItem);
       activateUnit(focusUnit);
       scrollUnitCentered(focusUnit);
       syncSelectionActionsUI();
@@ -7495,7 +7511,6 @@
       if (delta > 0) {
         setBeforeFirst(false);
         activateUnit(units[0]);
-        setSelected(null);
         scrollUnitCentered(units[0]);
         syncSelectionActionsUI();
       }
@@ -7504,14 +7519,13 @@
 
     const curSpread = getExplicitCurrentGroupSpread(curBook);
     const refItem =
-      (selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
-      (selectedEl && curBook.contains(selectedEl) ? selectedEl : null) ||
       (curSpread.length > 0 ? curSpread[0] : null) ||
-      getCurrentGroupItem(curBook);
+      getCurrentGroupItem(curBook) ||
+      (selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
+      (selectedEl && curBook.contains(selectedEl) ? selectedEl : null);
     const curIdx = findUnitIdx(refItem);
     const safeIdx = curIdx >= 0 ? curIdx : 0;
     if (safeIdx === 0 && delta < 0) {
-      setSelected(null);
       setBeforeFirst(true);
       scrollUnitCentered(units[0]);
       syncSelectionActionsUI();
@@ -7520,7 +7534,6 @@
     const nextUnit = units[Math.max(0, Math.min(units.length - 1, safeIdx + delta))];
     if (nextUnit) {
       activateUnit(nextUnit);
-      setSelected(null);
       scrollUnitCentered(nextUnit);
       syncSelectionActionsUI();
     }
@@ -7549,16 +7562,22 @@
 
     if (extend) {
       setBeforeFirst(false);
-      const hasSel = selectedEls.length > 0 && selectedEls.every((el) => curBook.contains(el));
+      const allBookSubEls = spreads.flatMap(getSpreadElements);
+      const hasSel = selectedEls.length > 0 && selectedEls.every((el) => allBookSubEls.includes(el));
       const curSpreadRef = getCurrentSpread(curBook)[0] || null;
-      const curEl =
-        (hasSel && selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
-        curSpreadRef ||
+      const curCursorEl =
         getExplicitCurrentSubpage(curBook) ||
+        curSpreadRef ||
+        getExplicitCurrentPage(curBook) ||
         getCurrentPage(curBook);
+      const curCursorIdx = findSpreadIndexForEl(curCursorEl);
+      const focusIdx = hasSel && selectionFocus ? findSpreadIndexForEl(selectionFocus) : -1;
+      const continuingFromFocus = hasSel && focusIdx !== -1 && focusIdx === curCursorIdx;
+      const curEl = curCursorEl || (hasSel ? selectionFocus : null);
       const anchorEl =
-        (hasSel && selectionAnchor && curBook.contains(selectionAnchor) ? selectionAnchor : null) ||
-        curEl;
+        continuingFromFocus && selectionAnchor && curBook.contains(selectionAnchor)
+          ? selectionAnchor
+          : curEl;
       const aIdx = Math.max(0, findSpreadIndexForEl(anchorEl));
       const fIdx = Math.max(0, findSpreadIndexForEl(curEl));
       const nextIdx = Math.max(0, Math.min(spreads.length - 1, fIdx + delta));
@@ -7590,7 +7609,22 @@
             : nextIdx >= aIdx
               ? rangeEls[rangeEls.length - 1]
               : rangeEls[0];
-        setSelectedMany(rangeEls, nextAnchor, focusEl);
+        let nextEls = rangeEls;
+        if (hasSel) {
+          const rangeSet = new Set(rangeEls);
+          const prevRangeSet = continuingFromFocus
+            ? new Set(
+                spreads
+                  .slice(Math.min(aIdx, fIdx), Math.max(aIdx, fIdx) + 1)
+                  .flatMap(getSpreadElements)
+              )
+            : new Set();
+          const existingSet = new Set(selectedEls);
+          nextEls = allBookSubEls.filter(
+            (el) => rangeSet.has(el) || (existingSet.has(el) && !prevRangeSet.has(el))
+          );
+        }
+        setSelectedMany(nextEls, nextAnchor, focusEl);
       }
       scrollSpreadPagesIntoViewInstant(nextSpread);
       syncSelectionActionsUI();
@@ -7605,7 +7639,6 @@
         setCurrentSpread(firstSpread);
         const firstEl = makeSpreadCurrent ? null : getSpreadElements(firstSpread)[0] || null;
         setCurrentSubpage(firstEl);
-        setSelected(null);
         scrollSpreadPagesIntoViewInstant(firstSpread);
         syncSelectionActionsUI();
       }
@@ -7613,15 +7646,15 @@
     }
 
     const refEl =
-      (selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
-      (selectedEl && curBook.contains(selectedEl) ? selectedEl : null) ||
       getExplicitCurrentSubpage(curBook) ||
       getCurrentSpread(curBook)[0] ||
-      getCurrentPage(curBook);
+      getExplicitCurrentPage(curBook) ||
+      getCurrentPage(curBook) ||
+      (selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
+      (selectedEl && curBook.contains(selectedEl) ? selectedEl : null);
     const curIdx = findSpreadIndexForEl(refEl);
     const safeIdx = curIdx >= 0 ? curIdx : 0;
     if (safeIdx === 0 && delta < 0) {
-      setSelected(null);
       setBeforeFirst(true);
       scrollSpreadPagesIntoViewInstant(spreads[0]);
       syncSelectionActionsUI();
@@ -7633,7 +7666,6 @@
       setCurrentSpread(nextSpread);
       const nextEls = getSpreadElements(nextSpread);
       setCurrentSubpage(makeSpreadCurrent ? null : nextEls[0] || null);
-      setSelected(null);
       scrollSpreadPagesIntoViewInstant(nextSpread);
       syncSelectionActionsUI();
     }
@@ -7663,22 +7695,21 @@
       setBeforeFirst(false);
       const hasPageSel = selectedEls.length > 0 && selectedEls.every((el) => pages.includes(el));
       const curPage =
-        (hasPageSel && selectionFocus && pages.includes(selectionFocus) ? selectionFocus : null) ||
-        resolvePageForEl(getExplicitCurrentSubpage(curBook)) ||
         getExplicitCurrentPage(curBook) ||
+        resolvePageForEl(getExplicitCurrentSubpage(curBook)) ||
         getCurrentPage(curBook) ||
+        (hasPageSel && selectionFocus && pages.includes(selectionFocus) ? selectionFocus : null) ||
         pages[0];
-      const anchorPage =
-        (hasPageSel && selectionAnchor && pages.includes(selectionAnchor) ? selectionAnchor : null) ||
-        curPage;
-      const aIdx = Math.max(0, pages.indexOf(anchorPage));
       const fIdx = Math.max(0, pages.indexOf(curPage));
       const nextIdx = Math.max(0, Math.min(pages.length - 1, fIdx + delta));
-      const lo = Math.min(aIdx, nextIdx);
-      const hi = Math.max(aIdx, nextIdx);
-      const rangePages = pages.slice(lo, hi + 1);
       const nextPage = pages[nextIdx];
-      setSelectedMany(rangePages, pages[aIdx], nextPage);
+      const continuingFromFocus = hasPageSel && selectionFocus === curPage;
+      const anchorPage =
+        continuingFromFocus && selectionAnchor && pages.includes(selectionAnchor)
+          ? selectionAnchor
+          : curPage;
+      const prevFocusPage = continuingFromFocus ? selectionFocus : null;
+      extendSelectionRangeOnChain(pages, anchorPage, prevFocusPage, nextPage, true);
       setCurrentPage(nextPage);
       setCurrentSpread([]);
       setCurrentSubpage(null);
@@ -7693,7 +7724,6 @@
         setCurrentPage(pages[0]);
         setCurrentSpread([]);
         setCurrentSubpage(null);
-        setSelected(null);
         scrollPageSpreadCentered(pages[0]);
         syncSelectionActionsUI();
       }
@@ -7701,17 +7731,16 @@
     }
 
     const refEl =
-      (selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
-      (selectedEl && curBook.contains(selectedEl) ? selectedEl : null) ||
       getExplicitCurrentSubpage(curBook) ||
       getExplicitCurrentPage(curBook) ||
       getCurrentSpread(curBook)[0] ||
-      getCurrentPage(curBook);
+      getCurrentPage(curBook) ||
+      (selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
+      (selectedEl && curBook.contains(selectedEl) ? selectedEl : null);
     const refPage = resolvePageForEl(refEl);
     const curIdx = refPage ? pages.indexOf(refPage) : 0;
     const safeIdx = curIdx >= 0 ? curIdx : 0;
     if (safeIdx === 0 && delta < 0) {
-      setSelected(null);
       setBeforeFirst(true);
       scrollPageSpreadCentered(pages[0]);
       syncSelectionActionsUI();
@@ -7722,7 +7751,6 @@
       setCurrentPage(nextPage);
       setCurrentSpread([]);
       setCurrentSubpage(null);
-      setSelected(null);
       scrollPageSpreadCentered(nextPage);
       syncSelectionActionsUI();
     }
@@ -7749,21 +7777,26 @@
     if (extend) {
       setBeforeFirst(false);
       const focus =
-        selectionFocus && items.includes(selectionFocus)
-          ? selectionFocus
-          : selectedEl && items.includes(selectedEl)
-            ? selectedEl
-            : getCurrentSubpage(curBook) || items[0];
+        getExplicitCurrentSubpage(curBook) ||
+        (selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
+        (selectedEl && items.includes(selectedEl) ? selectedEl : null) ||
+        getCurrentSubpage(curBook) ||
+        items[0];
       const curIdx = Math.max(0, items.indexOf(focus));
       const nextItem = items[Math.max(0, Math.min(items.length - 1, curIdx + delta))];
       if (nextItem) {
         const focusDomain = getSelectionDomain(focus);
         const nextDomain = getSelectionDomain(nextItem);
         if (focusDomain && nextDomain && focusDomain.key === nextDomain.key) {
-          if (!selectionAnchor || !items.includes(selectionAnchor)) {
-            selectionAnchor = focus;
-          }
-          selectRangeTo(nextItem, 'after', null, false);
+          const hasSubSel =
+            selectedEls.length > 0 && selectedEls.every((el) => focusDomain.chain.includes(el));
+          const continuingFromFocus = hasSubSel && selectionFocus === focus;
+          const anchorEl =
+            continuingFromFocus && selectionAnchor && focusDomain.chain.includes(selectionAnchor)
+              ? selectionAnchor
+              : focus;
+          const prevFocusEl = continuingFromFocus ? selectionFocus : null;
+          extendSelectionRangeOnChain(focusDomain.chain, anchorEl, prevFocusEl, nextItem, true);
         } else {
           setSelected(nextItem, 'after', null);
         }
@@ -7777,7 +7810,6 @@
       if (delta > 0) {
         setBeforeFirst(false);
         setCurrentSubpage(items[0]);
-        setSelected(null);
         scrollSubpageContextCentered(items[0]);
         syncSelectionActionsUI();
       }
@@ -7785,7 +7817,7 @@
     }
 
     const explicitSub = getExplicitCurrentSubpage(curBook);
-    if (!explicitSub && !selectionFocus && !selectedEl) {
+    if (!explicitSub) {
       const curPage = getExplicitCurrentPage(curBook);
       if (curPage) {
         const pageItems = Array.from(curPage.children).filter(
@@ -7794,7 +7826,6 @@
         if (pageItems.length > 0) {
           const entryItem = delta >= 0 ? pageItems[0] : pageItems[pageItems.length - 1];
           setCurrentSubpage(entryItem);
-          setSelected(null);
           scrollSubpageContextCentered(entryItem);
           syncSelectionActionsUI();
           return true;
@@ -7812,7 +7843,6 @@
             }
           }
           if (!neighborItem) {
-            setSelected(null);
             setBeforeFirst(true);
             scrollSubpageContextCentered(items[0]);
             syncSelectionActionsUI();
@@ -7821,7 +7851,6 @@
         }
         if (neighborItem) {
           setCurrentSubpage(neighborItem);
-          setSelected(null);
           scrollSubpageContextCentered(neighborItem);
           syncSelectionActionsUI();
           return true;
@@ -7836,7 +7865,6 @@
       if (spreadItems.length > 0) {
         const entryItem = delta >= 0 ? spreadItems[0] : spreadItems[spreadItems.length - 1];
         setCurrentSubpage(entryItem);
-        setSelected(null);
         scrollSubpageContextCentered(entryItem);
         syncSelectionActionsUI();
         return true;
@@ -7844,14 +7872,13 @@
     }
 
     const refItem =
-      (selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
-      (selectedEl && items.includes(selectedEl) ? selectedEl : null) ||
       explicitSub ||
-      getCurrentSubpage(curBook);
+      getCurrentSubpage(curBook) ||
+      (selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
+      (selectedEl && items.includes(selectedEl) ? selectedEl : null);
     const curIdx = refItem ? items.indexOf(refItem) : 0;
     const safeIdx = curIdx >= 0 ? curIdx : 0;
     if (safeIdx === 0 && delta < 0) {
-      setSelected(null);
       setBeforeFirst(true);
       scrollSubpageContextCentered(items[0]);
       syncSelectionActionsUI();
@@ -7860,7 +7887,6 @@
     const nextItem = items[Math.max(0, Math.min(items.length - 1, safeIdx + delta))];
     if (nextItem) {
       setCurrentSubpage(nextItem);
-      setSelected(null);
       scrollSubpageContextCentered(nextItem);
       syncSelectionActionsUI();
     }
@@ -7868,16 +7894,7 @@
   }
 
   function getOverlayGridItems() {
-    if (document.body.classList.contains('trash-open')) {
-      return Array.from(trashContainer.querySelectorAll(':scope > img'));
-    }
-    if (document.body.classList.contains('storage-open')) {
-      if (document.body.classList.contains('storage-class-filter')) {
-        return Array.from(storageClassView.querySelectorAll(':scope > .class-result-item'));
-      }
-      return getStorageTopLevelItems();
-    }
-    return [];
+    return getTrayItems();
   }
 
   function findVerticalGridNeighbor(items, currentItem, dir) {
@@ -7919,24 +7936,18 @@
     if (items.length === 0) return false;
 
     const focus =
-      selectionFocus && items.includes(selectionFocus)
-        ? selectionFocus
-        : selectedEl && items.includes(selectedEl)
-          ? selectedEl
-          : null;
+      (overlayCursorEl && items.includes(overlayCursorEl) ? overlayCursorEl : null) ||
+      (selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
+      (selectedEl && items.includes(selectedEl) ? selectedEl : null);
 
     if (!focus) {
       const first = delta >= 0 ? items[0] : items[items.length - 1];
-      setSelected(first, 'after', null);
-      scrollElementCenteredVerticalInstant(first);
-      if (document.body.classList.contains('trash-open')) {
-        requestAnimationFrame(() => hydrateVisibleTrayImages(trashContainer));
-      } else if (
-        document.body.classList.contains('storage-open') &&
-        !document.body.classList.contains('storage-class-filter')
-      ) {
-        requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
+      setOverlayCursor(first);
+      if (extend) {
+        setSelected(first, 'after', null);
       }
+      scrollElementCenteredVerticalInstant(first);
+      hydrateActiveTray();
       return true;
     }
 
@@ -7953,48 +7964,53 @@
     if (!nextItem) return true;
 
     if (extend) {
-      if (!selectionAnchor || !items.includes(selectionAnchor)) {
-        selectionAnchor = focus;
-      }
-      selectRangeTo(nextItem, 'after', null, false);
-    } else {
-      setSelected(nextItem, 'after', null);
+      const hasSel = selectedEls.length > 0 && selectedEls.every((el) => items.includes(el));
+      const continuingFromFocus = hasSel && selectionFocus === focus;
+      const anchorEl =
+        continuingFromFocus && selectionAnchor && items.includes(selectionAnchor)
+          ? selectionAnchor
+          : focus;
+      const prevFocusEl = continuingFromFocus ? selectionFocus : null;
+      extendSelectionRangeOnChain(items, anchorEl, prevFocusEl, nextItem, true);
     }
+    setOverlayCursor(nextItem);
     scrollElementCenteredVerticalInstant(nextItem);
-    if (document.body.classList.contains('trash-open')) {
-      requestAnimationFrame(() => hydrateVisibleTrayImages(trashContainer));
-    } else if (
-      document.body.classList.contains('storage-open') &&
-      !document.body.classList.contains('storage-class-filter')
-    ) {
-      requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
-    }
+    hydrateActiveTray();
     return true;
   }
 
-  function stepNavigate(delta, extend = false) {
-    if (isTextInsertionMode()) return;
-    if (isOverlayOpen()) {
-      if (
-        document.body.classList.contains('backups-open') ||
-        document.body.classList.contains('shares-open')
-      ) {
-        return;
-      }
-      navigateOverlayGrid('y', delta, extend);
-      return;
+  function navigateActiveView(axis, delta, extend = false) {
+    if (isTextInsertionMode()) return false;
+    const trayKey = getActiveTrayKey();
+    if (trayKey) {
+      return navigateOverlayGrid(axis === 'high' ? 'y' : 'x', delta, extend);
     }
+    if (isOverlayOpen()) return false;
     if (isBookMode()) {
-      navigateBooksByDelta(delta, extend);
-      return;
+      return axis === 'high'
+        ? navigateBooksByDelta(delta, extend)
+        : navigateBookSubunitsByDelta(delta, extend);
     }
-    if (isGroupMode()) {
-      navigateGroupSpreadsByDelta(delta, extend);
-      return;
+    if (isLayoutMode()) {
+      return axis === 'high'
+        ? navigateGroupSpreadsByDelta(delta, extend)
+        : navigateGroupItemsByDelta(delta, extend);
     }
-    if (isElementsMode()) {
-      navigateElementsSpreadsByDelta(delta, extend);
+    if (isSpreadMode()) {
+      return axis === 'high'
+        ? navigateElementsSpreadsByDelta(delta, extend)
+        : navigateSubpagesByDelta(delta, extend);
     }
+    if (isPageMode()) {
+      return axis === 'high'
+        ? navigateElementsPagesByDelta(delta, extend)
+        : navigateSubpagesByDelta(delta, extend);
+    }
+    return false;
+  }
+
+  function stepNavigate(delta, extend = false) {
+    navigateActiveView('high', delta, extend);
   }
 
   function moveToAdjacentPageChild(currentEl, direction) {
@@ -8210,6 +8226,7 @@
         booksContainer.replaceChildren(bookEl);
         storage.hydrateImages(bookEl);
         migrateLegacyPageNumbers(bookEl);
+        syncBookPageLayout(bookEl);
       } catch (err) {
         console.error('Failed to load shared book:', err);
         msg.textContent = 'Unable to load shared book.';
@@ -8334,9 +8351,7 @@
       });
 
       sourceEl.dataset.shareId = shareId;
-      history[historyIndex] = makeSnapshot();
-      saveToDB().catch(() => {});
-      scheduleCloudSync(true);
+      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
 
       const shareUrl = `${window.location.origin}${window.location.pathname}?share=${shareId}`;
       shareBtn.title = shareUrl;
@@ -8359,18 +8374,6 @@
     }
   });
 
-  const PUBLISH_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
-  const RESERVED_PUBLISH_SLUGS = new Set([
-    'index',
-    '404',
-    'style',
-    'editor',
-    'db',
-    'pdf',
-    'firebase',
-    'firebase-applet-config',
-    'cname',
-  ]);
 
   let publishBusy = false;
   let publishTargetBook = null;
@@ -8448,9 +8451,7 @@
       bookEl.dataset.publishSlug = rawSlug;
       await storage.uploadLocalImagesInRoot(bookEl);
       syncStorageFromBooks();
-      history[historyIndex] = makeSnapshot();
-      saveToDB().catch(() => {});
-      scheduleCloudSync(true);
+      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
 
       const flatBook = buildFlattenedBookElement(bookEl, {
         includeSignatureMarkers: true,
@@ -8468,9 +8469,7 @@
 
       bookEl.classList.add('published');
       syncBookButtons();
-      history[historyIndex] = makeSnapshot();
-      saveToDB().catch(() => {});
-      scheduleCloudSync(true);
+      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
 
       const publishedUrl = (result && result.url) || `https://altcomics.org/${rawSlug}.html`;
       publishBtn.title = publishedUrl;
@@ -8569,12 +8568,51 @@
 
   function mergeClassesFromCss(classesCss) {
     if (typeof classesCss !== 'string' || !classesCss.trim()) return;
-    const ruleRe = /\.(ucls_[a-zA-Z0-9_-]+)\s*\{([^}]*)\}/g;
+    const byClass = new Map();
+    const ruleRe = /([^{}]+)\{([^}]*)\}/g;
     let match;
     while ((match = ruleRe.exec(classesCss))) {
-      const cls = match[1];
+      const selRaw = (match[1] || '').trim();
       const body = (match[2] || '').trim();
-      if (cls && body) ensureClassPillExists(cls, body);
+      if (!selRaw || !body) continue;
+      const clsMatch = selRaw.match(/\.(ucls_[a-zA-Z0-9_-]+)/);
+      if (!clsMatch) continue;
+      const cls = clsMatch[1];
+      const clsToken = '.' + cls;
+      const selectors = splitCssSelectors(selRaw);
+      const isPlainClass = selectors.length === 1 && selectors[0] === clsToken;
+      if (!byClass.has(cls)) byClass.set(cls, []);
+      if (isPlainClass) {
+        byClass.get(cls).push(body);
+      } else {
+        const subSels = [];
+        const seen = new Set();
+        for (const s of selectors) {
+          let sub = '';
+          if (s.startsWith(clsToken + ' ')) {
+            sub = s.slice(clsToken.length + 1).trim();
+          } else if (s.endsWith(clsToken)) {
+            sub = s.slice(0, s.length - clsToken.length).trim();
+          } else if (s.startsWith(clsToken)) {
+            sub = s.slice(clsToken.length).trim();
+          } else if (s.includes(clsToken)) {
+            sub = s.replace(new RegExp('\\.' + cls + '\\b', 'g'), '&').trim();
+          }
+          if (sub && !seen.has(sub)) {
+            seen.add(sub);
+            subSels.push(sub);
+          }
+        }
+        if (subSels.length > 0) {
+          byClass.get(cls).push(`${subSels.join(', ')} {\n${body}\n}`);
+        } else {
+          byClass.get(cls).push(body);
+        }
+      }
+    }
+    for (const [cls, chunks] of byClass.entries()) {
+      const mergedBody = chunks.join('\n').trim();
+      if (cls && mergedBody) ensureClassPillExists(cls, mergedBody);
     }
   }
 
@@ -8586,6 +8624,7 @@
     if (!rawBook) return null;
 
     stripTransientClasses(rawBook);
+    migrateLegacyInputDivs(rawBook);
     migrateLegacySpreadImages(rawBook);
     migrateLegacySpreadsToPages(rawBook);
     migrateLegacyPageNumbers(rawBook);
@@ -8722,9 +8761,7 @@
         syncStorageFromBooks();
         syncBookButtons();
         setCurrentSignature();
-        history[historyIndex] = makeSnapshot();
-        saveToDB().catch(() => {});
-        scheduleCloudSync(true);
+        replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
       }
       return importedCount;
     } finally {
@@ -8751,8 +8788,11 @@
       else window.scrollTo({ top: 0, behavior: 'instant' });
     } else if (curBook) {
       const curPage = getCurrentPage(curBook) || getBookPages(curBook)[0];
-      if (curPage) scrollSpreadPagesIntoViewInstant(getSpreadPagesForPage(curPage));
-      else window.scrollTo({ top: 0, behavior: 'instant' });
+      if (curPage) {
+        scrollSpreadPagesIntoViewInstant(isPageMode() ? [curPage] : getSpreadPagesForPage(curPage));
+      } else {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
     } else {
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
@@ -8767,7 +8807,7 @@
       if (targetLoc === 'storage' && document.body.classList.contains('storage-class-filter')) {
         closeStorageClassFilter();
         locationSwitcher.classList.remove('open');
-        requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
+        hydrateActiveTray('storage');
         return;
       }
       locationSwitcher.classList.toggle('open');
@@ -8777,15 +8817,12 @@
     locationSwitcher.classList.remove('open');
     closePublishPrompt();
     closeTopMenu();
+    closeNewDrawer();
+    closeClassesDrawer();
     closeStorageClassFilter();
     if (isSigMode()) commitPendingNewSignatures(false);
 
-    if (curLoc === 'storage' && targetLoc !== 'storage') {
-      unloadTrayImages(storageContainer);
-    }
-    if (curLoc === 'trash' && targetLoc !== 'trash') {
-      unloadTrayImages(trashContainer);
-    }
+    unloadAllTrays(targetLoc);
 
     document.body.classList.remove('published-open', 'trash-open', 'storage-open', 'backups-open', 'shares-open');
     if (targetLoc === 'storage') document.body.classList.add('storage-open');
@@ -8796,68 +8833,316 @@
     setWritable(null);
     setSelected(null);
 
-    if (targetLoc === 'storage') {
-      requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
-      const user = cloud ? cloud.getCurrentUser() : null;
-      if (user && user.emailVerified && r2ImportedUid !== user.uid) {
-        void importR2ImagesIntoStorage({ silent: true });
+    if (targetLoc === 'storage' || targetLoc === 'trash') {
+      hydrateActiveTray(targetLoc);
+      if (targetLoc === 'storage') {
+        const user = cloud ? cloud.getCurrentUser() : null;
+        if (user && user.emailVerified && r2ImportedUid !== user.uid) {
+          void importR2ImagesIntoStorage({ silent: true });
+        }
       }
-    } else if (targetLoc === 'trash') {
-      requestAnimationFrame(() => hydrateVisibleTrayImages(trashContainer));
-    } else if (targetLoc === 'published') {
-      focusCurrentBooksLocation();
-      syncClassSelectionUI();
+      return;
+    }
+
+    // Unified books / published shelf activation
+    focusCurrentBooksLocation();
+    syncClassSelectionUI();
+    if (targetLoc === 'published') {
       syncPublishedBooksFromGitHub().then((count) => {
-        if (count > 0 && document.body.classList.contains('published-open')) {
+        if (count > 0 && isPublishedView()) {
           focusCurrentBooksLocation();
           syncClassSelectionUI();
         }
       });
-    } else {
-      focusCurrentBooksLocation();
-      syncClassSelectionUI();
     }
   }
 
-  homeBtn.addEventListener('click', (e) => {
+  function canPasteAt(position = 'after') {
+    const hasClip =
+      Boolean(currentClipboardId && clipboardPool[currentClipboardId]) &&
+      !document.body.classList.contains('trash-open') &&
+      !document.body.classList.contains('backups-open') &&
+      !document.body.classList.contains('shares-open');
+    return hasClip && Boolean(resolvePasteAnchor(position)?.anchorEl);
+  }
+
+  const COMMANDS = {
+    undo: {
+      canRun: () => historyIndex > 0,
+      run() {
+        setWritable(null);
+        restoreHistory(historyIndex - 1);
+        return true;
+      },
+    },
+    redo: {
+      canRun: () => historyIndex < history.length - 1,
+      run() {
+        setWritable(null);
+        restoreHistory(historyIndex + 1);
+        return true;
+      },
+    },
+    copy: {
+      canRun: () => !isSharePreview && getEffectiveActionTargets().targets.length > 0,
+      run({ clipboardData = null } = {}) {
+        setWritable(null);
+        const clip = buildClipboardDataForSelection(false);
+        if (!clip) return false;
+        const clipId = setClipboard(clip);
+        if (clipboardData) lastSystemClipId = clipId;
+        if (history[historyIndex]) history[historyIndex].clipboardId = clipId;
+        scheduleSaveToDB();
+        if (clipboardData && clipId) writeClipToDataTransfer(clipboardData, clipId, clip);
+        return true;
+      },
+    },
+    cut: {
+      canRun: () => !isSharePreview && canDeleteSelectedElement(),
+      run({ clipboardData = null, markCut = true } = {}) {
+        setWritable(null);
+        if (!canDeleteSelectedElement()) return false;
+        const clip = buildClipboardDataForSelection(markCut);
+        if (clipboardData && !clip) return false;
+        let clipId = null;
+        let result = null;
+        recordChange(
+          () => {
+            if (clip) {
+              clipId = setClipboard(clip);
+              if (clipboardData) lastSystemClipId = clipId;
+            }
+            result = removeSelectedElementInPlace();
+          },
+          () => applyPostDeleteBookSelection(result)
+        );
+        if (clipboardData && clipId && clip) writeClipToDataTransfer(clipboardData, clipId, clip);
+        return true;
+      },
+    },
+    paste: {
+      canRun: ({ position = 'after' } = {}) => !isSharePreview && canPasteAt(position),
+      run({ position = 'after' } = {}) {
+        return pasteFromToolbar(position);
+      },
+    },
+    delete: {
+      canRun: () => !isSharePreview && canDeleteSelectedElement(),
+      run() {
+        setWritable(null);
+        deleteSelectedElement();
+        return true;
+      },
+    },
+    selectAll: {
+      canRun: () => canSelectAllInCurrentView(),
+      run() {
+        selectAllInCurrentView();
+        return true;
+      },
+    },
+    selectToggle: {
+      canRun: () => !isSharePreview && !isTextInsertionMode(),
+      run() {
+        return toggleSelectCurrentItem();
+      },
+    },
+    group: {
+      canRun: () => canGroupSelection(),
+      run() {
+        groupSelection();
+        return true;
+      },
+    },
+    ungroup: {
+      canRun: () => canUngroupSelection(),
+      run() {
+        ungroupSelection();
+        return true;
+      },
+    },
+    newItem: {
+      canRun: () => !isSharePreview,
+      run({ kind = 'auto', position = 'after' } = {}) {
+        closeNewDrawer();
+        if (kind === 'auto') {
+          addItemForCurrentMode(position);
+          return true;
+        }
+        if (document.body.classList.contains('storage-open') && kind !== 'spread') {
+          const storageImgs = getSelectedStorageImages();
+          if (storageImgs.length > 0) addStorageImagesAsNewLevel(storageImgs, position);
+          return true;
+        }
+        if (isOverlayOpen()) return false;
+        const forceFirst = isBeforeFirst;
+        const effectivePos = forceFirst ? 'before' : position;
+        if (kind === 'book') addNewBookInBookMode(effectivePos, forceFirst);
+        else if (kind === 'group') addPendingNewSignature(effectivePos, forceFirst);
+        else if (kind === 'spread') addPageRelativeToSelectionOrView(effectivePos, 2, forceFirst);
+        else if (kind === 'page') addPageRelativeToSelectionOrView(effectivePos, 1, forceFirst);
+        return true;
+      },
+    },
+    upload: {
+      canRun: () => !isSharePreview && canAddImageInCurrentView(),
+      run() {
+        closeNewDrawer();
+        if (!canAddImageInCurrentView()) return false;
+        pendingImageInsert = resolveAddInsertTarget();
+        imageFileInput.value = '';
+        imageFileInput.click();
+        return true;
+      },
+    },
+    cycleView: {
+      canRun: () => !isSharePreview,
+      run() {
+        cycleViewMode();
+        return true;
+      },
+    },
+    toggleSpread: {
+      canRun: () => !isSharePreview && !spreadBtn.disabled,
+      run() {
+        setWritable(null);
+        convertSelectedPagesToSpreads();
+        syncSpreadToggleUI();
+        return true;
+      },
+    },
+    togglePageNumbers: {
+      canRun: () => !isSharePreview && getSelectedPageNumberTargets().length > 0,
+      run() {
+        const targets = getSelectedPageNumberTargets();
+        if (targets.length === 0) {
+          syncPageNumbersToggleUI();
+          return false;
+        }
+        const anyShown = targets.some((p) => !p.classList.contains('no-page-number'));
+        const show = !anyShown;
+        recordChange(() => {
+          for (const page of targets) {
+            page.classList.toggle('no-page-number', !show);
+            delete page.dataset.noPageNumber;
+            delete page.dataset.pageNumber;
+          }
+        });
+        return true;
+      },
+    },
+    switchLocation: {
+      run({ location }) {
+        switchLocation(location);
+        return true;
+      },
+    },
+  };
+
+  function runCommand(id, ctx = {}) {
+    const cmd = COMMANDS[id];
+    if (!cmd) return false;
+    if (typeof cmd.canRun === 'function' && !cmd.canRun(ctx)) return false;
+    return Boolean(cmd.run(ctx));
+  }
+
+  bindActionButton(homeBtn, () => runCommand('switchLocation', { location: 'home' }));
+  bindActionButton(publishedBtn, () => runCommand('switchLocation', { location: 'published' }));
+  bindActionButton(undoBtn, () => runCommand('undo'));
+  bindActionButton(redoBtn, () => runCommand('redo'));
+  bindActionButton(newBookBtn, (e) =>
+    runCommand('newItem', { kind: 'book', position: isEffectiveShift(e) ? 'before' : 'after' })
+  );
+  bindActionButton(newGroupBtn, (e) =>
+    runCommand('newItem', { kind: 'group', position: isEffectiveShift(e) ? 'before' : 'after' })
+  );
+  bindActionButton(newSpreadBtn, (e) =>
+    runCommand('newItem', { kind: 'spread', position: isEffectiveShift(e) ? 'before' : 'after' })
+  );
+  bindActionButton(newPageBtn, (e) =>
+    runCommand('newItem', { kind: 'page', position: isEffectiveShift(e) ? 'before' : 'after' })
+  );
+  bindActionButton(newUploadBtn, () => runCommand('upload'));
+
+  let shiftHoldPointerId = null;
+
+  function preventModifierBlur(e) {
+    e.preventDefault();
     e.stopPropagation();
-    switchLocation('home');
+  }
+  ctrlBtn.addEventListener('mousedown', preventModifierBlur);
+  ctrlBtn.addEventListener('pointerdown', preventModifierBlur);
+  shiftBtn.addEventListener('mousedown', preventModifierBlur);
+
+  function releaseShiftHold(pointerId = null) {
+    if (pointerId !== null && shiftHoldPointerId !== null && pointerId !== shiftHoldPointerId) {
+      return;
+    }
+    if (!stickyShift && shiftHoldPointerId === null) return;
+    shiftHoldPointerId = null;
+    stickyShift = false;
+    syncModifierButtonsUI();
+  }
+
+  shiftBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (shiftBtn.disabled) return;
+    shiftHoldPointerId = e.pointerId;
+    try {
+      shiftBtn.setPointerCapture(e.pointerId);
+    } catch (_) {}
+    stickyShift = true;
+    if (!isTextInsertionMode()) {
+      const cur = getCurrentSelectionCandidate();
+      if (cur) {
+        if (selectedEls.length === 0) {
+          setSelected(cur);
+        } else if (!selectedEls.includes(cur)) {
+          toggleSelectElements([cur]);
+        } else {
+          selectionAnchor = cur;
+          selectionFocus = cur;
+        }
+      }
+    }
+    syncModifierButtonsUI();
   });
 
-  publishedBtn.addEventListener('click', (e) => {
+  shiftBtn.addEventListener('pointerup', (e) => {
+    e.preventDefault();
     e.stopPropagation();
-    switchLocation('published');
+    releaseShiftHold(e.pointerId);
   });
 
-  undoBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (undoBtn.disabled) return;
-    setWritable(null);
-    restoreHistory(historyIndex - 1);
+  shiftBtn.addEventListener('pointercancel', (e) => {
+    releaseShiftHold(e.pointerId);
   });
 
-  redoBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (redoBtn.disabled) return;
-    setWritable(null);
-    restoreHistory(historyIndex + 1);
+  shiftBtn.addEventListener('lostpointercapture', (e) => {
+    releaseShiftHold(e.pointerId);
   });
 
-  addItemBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    addItemForCurrentMode(isEffectiveShift(e) ? 'before' : 'after');
+  window.addEventListener('blur', () => {
+    releaseShiftHold();
   });
 
   ctrlBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    stickyCtrl = !stickyCtrl;
+    if (ctrlBtn.disabled) return;
+    if (isTextInsertionMode()) {
+      stickyCtrl = !stickyCtrl;
+      syncModifierButtonsUI();
+      return;
+    }
+    stickyCtrl = false;
+    toggleSelectCurrentItem();
     syncModifierButtonsUI();
   });
 
   shiftBtn.addEventListener('click', (e) => {
+    e.preventDefault();
     e.stopPropagation();
-    stickyShift = !stickyShift;
-    syncModifierButtonsUI();
   });
 
   function closeStorageClassFilter() {
@@ -8913,24 +9198,24 @@
       setSelected(srcEl);
       scrollBookCenteredHorizontalInstant(srcEl);
     } else if (srcEl.classList.contains('signature')) {
-      setViewMode('group', { targetBook: ownerBook, targetSig: srcEl });
+      setViewMode('layout', { targetBook: ownerBook, targetSig: srcEl });
       setCurrentGroupItem(srcEl);
       setSelected(srcEl);
       scrollElementCenteredVerticalInstant(srcEl);
     } else if (srcEl.classList.contains('page')) {
       if (isUngroupedPage(srcEl)) {
-        setViewMode('group', { targetBook: ownerBook, targetPage: srcEl });
+        setViewMode('layout', { targetBook: ownerBook, targetPage: srcEl });
         setCurrentGroupItem(srcEl);
         setSelected(srcEl);
         scrollElementCenteredVerticalInstant(srcEl);
       } else {
-        setViewMode('elements', { targetBook: ownerBook, targetPage: srcEl });
+        setViewMode('spread', { targetBook: ownerBook, targetPage: srcEl });
         setCurrentPage(srcEl);
         scrollSpreadPagesIntoViewInstant(getSpreadPagesForPage(srcEl));
       }
     } else {
       const ownerPage = srcEl.closest('.page:not(.ghost)');
-      setViewMode('elements', { targetBook: ownerBook, targetPage: ownerPage, targetSubpage: srcEl });
+      setViewMode('spread', { targetBook: ownerBook, targetPage: ownerPage, targetSubpage: srcEl });
       if (ownerPage) setCurrentPage(ownerPage);
       setCurrentSubpage(srcEl);
       setSelected(srcEl);
@@ -9058,7 +9343,7 @@
 
     closePublishPrompt();
     closeTopMenu();
-    closeAddDrawer();
+    closeNewDrawer();
     closeClassesDrawer();
     if (isGroupMode()) commitPendingNewSignatures(false);
 
@@ -9271,15 +9556,8 @@
     }
   }
 
-  groupBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    groupSelection();
-  });
-
-  ungroupBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    ungroupSelection();
-  });
+  bindActionButton(groupBtn, () => runCommand('group'));
+  bindActionButton(ungroupBtn, () => runCommand('ungroup'));
 
   storageClassView.addEventListener('dblclick', (e) => {
     const card = e.target && e.target.closest ? e.target.closest('.class-result-item') : null;
@@ -9295,6 +9573,11 @@
       document.body.classList.contains('backups-open') ||
       document.body.classList.contains('shares-open')
     ) {
+      return;
+    }
+    const isClassSel =
+      selectedEls.length > 0 && classesContainer.contains(selectedEls[0]);
+    if (!isClassSel && !isOverlayOpen() && (isBookMode() || isGroupMode())) {
       return;
     }
 
@@ -9363,19 +9646,10 @@
       }
     }
 
-    if (document.body.classList.contains('storage-open')) {
-      if (document.body.classList.contains('storage-class-filter')) {
-        const cards = Array.from(storageClassView.querySelectorAll('.class-result-item'));
-        if (cards.length > 0) setSelectedMany(cards);
-      } else {
-        const items = getStorageTopLevelItems();
-        if (items.length > 0) setSelectedMany(items);
-      }
-      return;
-    }
-    if (document.body.classList.contains('trash-open')) {
-      const imgs = Array.from(trashContainer.querySelectorAll(':scope > img'));
-      if (imgs.length > 0) setSelectedMany(imgs);
+    const trayKey = getActiveTrayKey();
+    if (trayKey) {
+      const items = getTrayItems(trayKey);
+      if (items.length > 0) setSelectedMany(items);
       return;
     }
     if (isBookMode()) {
@@ -9401,149 +9675,349 @@
     }
   }
 
-  selectBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    selectAllInCurrentView();
-  });
-
-  copyBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (copyBtn.disabled) return;
-    setWritable(null);
-    const clip = buildClipboardDataForSelection(false);
-    if (!clip) return;
-    const clipId = setClipboard(clip);
-    if (history[historyIndex]) history[historyIndex].clipboardId = clipId;
-    scheduleSaveToDB();
-  });
-
-  cutBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (cutBtn.disabled) return;
-    setWritable(null);
-    if (!canDeleteSelectedElement()) return;
-    const clip = buildClipboardDataForSelection(true);
-    let result = null;
-    recordChange(
-      () => {
-        if (clip) setClipboard(clip);
-        result = removeSelectedElementInPlace();
-      },
-      () => applyPostDeleteBookSelection(result)
+  const comboFlashTimers = new WeakMap();
+  function flashComboButton(el, durationMs = 240) {
+    if (!el) return;
+    el.classList.add('combo-flash');
+    const prevTimer = comboFlashTimers.get(el);
+    if (prevTimer) clearTimeout(prevTimer);
+    comboFlashTimers.set(
+      el,
+      setTimeout(() => {
+        comboFlashTimers.delete(el);
+        el.classList.remove('combo-flash');
+      }, durationMs)
     );
-  });
+  }
+
+  function triggerComboHighlight(btn, { ctrl = false, shift = false } = {}) {
+    flashComboButton(btn);
+    if (ctrl) flashComboButton(ctrlBtn);
+    if (shift) flashComboButton(shiftBtn);
+  }
+
+  function resolveClipboardForPaste(clipId, { forceCopy = false } = {}) {
+    if (!clipId) return null;
+    const rawClip = clipboardPool[clipId] || null;
+    if (!rawClip) return null;
+    if (rawClip.isCut && (forceCopy || currentClipboardId !== clipId)) {
+      return { ...rawClip, isCut: false };
+    }
+    return rawClip;
+  }
+
+  function pasteFromClipboardId(anchorEl, clipId, opts = {}) {
+    const clip = resolveClipboardForPaste(clipId, { forceCopy: Boolean(opts.forceCopy) });
+    if (!clip || !anchorEl) return false;
+    return Boolean(
+      pasteInternalItem(anchorEl, clip, clipId, {
+        preserveEmptySelection: Boolean(opts.preserveEmptySelection),
+        position: opts.position,
+      })
+    );
+  }
+
+  async function materializeExternalClipboardImages(extImgs) {
+    const imgNodes = [];
+    for (const item of extImgs) {
+      if (item.type === 'file') {
+        const saved = await storage.saveBlob(item.file);
+        imgNodes.push(
+          createImgElement({
+            imgId: saved.imgId,
+            url: saved.url,
+            r2Url: saved.r2Url || null,
+            r2Key: saved.r2Key || null,
+            filename: saved.filename || item.file.name || '',
+          })
+        );
+      } else {
+        imgNodes.push(createImgElement(item));
+      }
+    }
+    return imgNodes;
+  }
 
   function pasteFromToolbar(position) {
     setWritable(null);
     const clipId = currentClipboardId;
-    const rawClip = clipId ? clipboardPool[clipId] || null : null;
-    if (!rawClip) return;
+    if (!clipId || !clipboardPool[clipId]) return false;
     const resolved = resolvePasteAnchor(position);
-    if (!resolved || !resolved.anchorEl) return;
+    if (!resolved || !resolved.anchorEl) return false;
     const effectivePos = resolved.forceBefore ? 'before' : position;
-    const pasteClip = rawClip.isCut ? { ...rawClip, isCut: false } : rawClip;
-    if (
-      pasteInternalItem(resolved.anchorEl, pasteClip, clipId, {
-        preserveEmptySelection: !resolved.hasExplicitSelection,
-        position: effectivePos,
-      }) &&
-      resolved.forceBefore
-    ) {
+    const didPaste = pasteFromClipboardId(resolved.anchorEl, clipId, {
+      forceCopy: true,
+      preserveEmptySelection: !resolved.hasExplicitSelection,
+      position: effectivePos,
+    });
+    if (didPaste && resolved.forceBefore) {
       setBeforeFirst(false);
+    }
+    return didPaste;
+  }
+
+  bindActionButton(selectBtn, () => runCommand('selectAll'), { combo: { ctrl: true } });
+  bindActionButton(copyBtn, () => runCommand('copy'), { combo: { ctrl: true } });
+  bindActionButton(cutBtn, () => runCommand('cut'), { combo: { ctrl: true } });
+  bindActionButton(pasteBtn, () => runCommand('paste', { position: 'after' }), { combo: { ctrl: true } });
+  bindActionButton(pasteBeforeBtn, () => runCommand('paste', { position: 'before' }), {
+    combo: { ctrl: true, shift: true },
+  });
+
+
+  function finishEditingInput(activeInput) {
+    if (activeInput && booksContainer.contains(activeInput)) {
+      const empty = isContentEmpty(activeInput);
+      setWritable(null);
+      if (!empty) {
+        setSelected(activeInput);
+        activeInput.contentEditable = 'true';
+      }
+      activeInput.blur();
+    } else {
+      if (document.activeElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
+      setWritable(null);
+      setSelected(null);
     }
   }
 
-  let pasteHoldTimer = null;
-  let pasteHoldOpened = false;
-  let pastePointerId = null;
-  let suppressPasteClick = false;
-  const PASTE_HOLD_MS = 350;
+  function handleEnterKey(mod, shift, fromButton = false) {
+    if (isSharePreview) return false;
 
-  pasteBtn.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-  });
+    if (isTextInsertionMode()) {
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
+        if (!fromButton) return false;
+        if (activeEl.tagName === 'INPUT' && activeEl.form) {
+          if (typeof activeEl.form.requestSubmit === 'function') {
+            activeEl.form.requestSubmit();
+          } else {
+            activeEl.form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+          }
+          return true;
+        }
+        if (activeEl.tagName === 'TEXTAREA') {
+          const start = activeEl.selectionStart ?? activeEl.value.length;
+          const end = activeEl.selectionEnd ?? start;
+          activeEl.value = activeEl.value.slice(0, start) + '\n' + activeEl.value.slice(end);
+          activeEl.selectionStart = activeEl.selectionEnd = start + 1;
+          activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+          return true;
+        }
+        return false;
+      }
 
-  pasteBtn.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    if (pasteBtn.disabled) return;
-    if (e.button && e.button !== 0) return;
-    pasteHoldOpened = false;
-    suppressPasteClick = false;
-    pastePointerId = e.pointerId;
-    if (pasteHoldTimer) clearTimeout(pasteHoldTimer);
-    pasteHoldTimer = setTimeout(() => {
-      pasteHoldTimer = null;
-      if (pasteBtn.disabled) return;
-      pasteHoldOpened = true;
-      pasteControl.classList.add('before-open');
-    }, PASTE_HOLD_MS);
-  });
+      const activeClass = getActiveEditableClass();
+      if (activeClass) {
+        if (mod) {
+          finishEditingClass(activeClass);
+          if (fromButton && stickyCtrl) {
+            stickyCtrl = false;
+            syncModifierButtonsUI();
+          }
+          return true;
+        }
+        if (fromButton) {
+          return insertLineBreakAtCaret(activeClass);
+        }
+        return false;
+      }
 
-  window.addEventListener('pointerup', (e) => {
-    if (pastePointerId === null || e.pointerId !== pastePointerId) return;
-    pastePointerId = null;
-    if (pasteHoldTimer) {
-      clearTimeout(pasteHoldTimer);
-      pasteHoldTimer = null;
+      const activeInput = getActiveEditableInput();
+      if (mod) {
+        finishEditingInput(activeInput);
+        if (fromButton && stickyCtrl) {
+          stickyCtrl = false;
+          syncModifierButtonsUI();
+        }
+        return true;
+      }
+
+      if (!mod && !shift && activeInput && booksContainer.contains(activeInput)) {
+        let newInput = null;
+        recordChange(() => {
+          newInput = createInputDiv();
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0) {
+            const curRange = sel.getRangeAt(0);
+            if (activeInput.contains(curRange.startContainer)) {
+              curRange.deleteContents();
+              const afterRange = document.createRange();
+              afterRange.setStart(curRange.endContainer, curRange.endOffset);
+              afterRange.setEnd(activeInput, activeInput.childNodes.length);
+              newInput.appendChild(afterRange.extractContents());
+            }
+          }
+          activeInput.after(newInput);
+        });
+        if (newInput) setWritable(newInput, 'start');
+        return true;
+      }
+
+      if (fromButton && !mod && shift && activeInput && booksContainer.contains(activeInput)) {
+        return insertLineBreakAtCaret(activeInput);
+      }
+
+      return false;
     }
-    if (pasteHoldOpened) {
-      pasteHoldOpened = false;
-      suppressPasteClick = true;
-      setTimeout(() => {
-        suppressPasteClick = false;
-      }, 250);
-      const hitEl = document.elementFromPoint(e.clientX, e.clientY);
-      if (hitEl && (hitEl === pasteBeforeBtn || pasteBeforeBtn.contains(hitEl))) {
-        closePasteBeforeMenu();
-        if (!pasteBeforeBtn.disabled) pasteFromToolbar('before');
+
+    const target = selectedEl && isManagedElement(selectedEl) ? selectedEl : null;
+
+    if (!mod && !isOverlayOpen()) {
+      if (isBookMode() && !shift) {
+        let targetBook = null;
+        let targetSig = null;
+        let targetPage = null;
+        if (target && booksContainer.contains(target)) {
+          if (target.classList.contains('book')) {
+            targetBook = target;
+          } else if (target.closest('.book')) {
+            targetBook = target.closest('.book');
+            if (isGroupedSignature(target)) targetSig = target;
+            else if (target.classList.contains('page') && !target.classList.contains('ghost')) {
+              targetPage = target;
+              targetSig = target.closest('.signature:not(.newsignature)');
+            }
+          }
+        }
+        targetBook = targetBook || getCurrentBook();
+        if (targetBook && !targetSig && !targetPage && isBookModeSubunitContext(targetBook)) {
+          const sub = getExplicitBookSubunit(targetBook);
+          if (sub) {
+            if (isGroupedSignature(sub)) targetSig = sub;
+            else if (sub.classList.contains('page')) {
+              targetPage = sub;
+              targetSig = sub.closest('.signature:not(.newsignature)');
+            }
+          }
+        }
+        if (targetBook) {
+          setViewMode('layout', { targetBook, targetSig, targetPage });
+          return true;
+        }
+      }
+
+      if (isGroupMode() && !shift) {
+        const curBook = getCurrentBook();
+        if (curBook) {
+          const selectedGroupItem =
+            target &&
+            (isGroupedSignature(target) ||
+              (target.classList.contains('page') && !target.classList.contains('ghost'))) &&
+            curBook.contains(target)
+              ? target
+              : null;
+          const curSpread = getExplicitCurrentGroupSpread(curBook);
+          const curExplicitPage = curBook.querySelector('.page.currentpage:not(.ghost)');
+          const focusItem =
+            selectedGroupItem ||
+            (curSpread.length > 0 ? curSpread[0] : null) ||
+            curExplicitPage ||
+            getCurrentGroupItem(curBook);
+          const targetPage =
+            focusItem &&
+            focusItem.classList.contains('page') &&
+            !focusItem.classList.contains('ghost')
+              ? focusItem
+              : focusItem && isGroupedSignature(focusItem)
+                ? getRealPages(focusItem)[0] || null
+                : null;
+          const targetSig =
+            focusItem && isGroupedSignature(focusItem)
+              ? focusItem
+              : targetPage
+                ? targetPage.closest('.signature:not(.newsignature)')
+                : getCurrentSignature(curBook);
+          if (targetSig && targetSig.classList.contains('pending-new-sig')) {
+            commitPendingNewSignatures(false);
+          }
+          setViewMode('spread', { targetBook: curBook, targetSig, targetPage });
+          return true;
+        }
+      }
+
+      if (isElementsMode()) {
+        if (
+          !shift &&
+          selectedEls.length === 1 &&
+          target &&
+          (target.matches(INPUT_SELECTOR) || target.matches(CLASS_ITEM_SELECTOR))
+        ) {
+          setSelected(null);
+          setWritable(target, 'end');
+          return true;
+        }
+
+        if (!shift && !target) {
+          const curSub = getExplicitCurrentSubpage();
+          if (curSub && curSub.matches && curSub.matches(INPUT_SELECTOR)) {
+            setWritable(curSub, 'end');
+            return true;
+          }
+        }
+
+        if (isSpreadMode() && !shift) {
+          const curBook = getCurrentBook();
+          if (curBook) {
+            const selPage =
+              target && target.closest ? target.closest('.page:not(.ghost)') : null;
+            const curSub = getExplicitCurrentSubpage(curBook);
+            const subPage = curSub && curSub.closest ? curSub.closest('.page:not(.ghost)') : null;
+            const refPage =
+              selPage ||
+              subPage ||
+              getCurrentPage(curBook) ||
+              getCurrentSpread(curBook)[0] ||
+              getBookPages(curBook)[0] ||
+              null;
+            setViewMode('page', {
+              targetBook: curBook,
+              targetPage: refPage,
+              targetSubpage: curSub || (target && (target.tagName === 'IMG' || target.matches(INPUT_SELECTOR)) ? target : null),
+            });
+            return true;
+          }
+        }
       }
     }
-  });
 
-  window.addEventListener('pointercancel', (e) => {
-    if (pastePointerId === null || e.pointerId !== pastePointerId) return;
-    pastePointerId = null;
-    if (pasteHoldTimer) {
-      clearTimeout(pasteHoldTimer);
-      pasteHoldTimer = null;
+    if (
+      target &&
+      isPageMode() &&
+      selectedEls.length === 1 &&
+      target.tagName === 'IMG'
+    ) {
+      const page = target.closest('.page:not(.ghost)');
+      const sigEl = page && page.closest('.signature');
+      if (page && sigEl) {
+        recordChange(() => {
+          const children = Array.from(page.children);
+          const startIdx = children.indexOf(target);
+          if (startIdx === -1) return;
+
+          const newPage = createPage();
+          newPage.append(...children.slice(startIdx));
+
+          const realPages = getRealPages(sigEl);
+          const pageIdx = realPages.indexOf(page);
+          if (pageIdx === -1) return;
+
+          realPages.splice(pageIdx + 1, 0, newPage);
+          layoutPages(sigEl, realPages);
+          setSelected(target, 'after', null);
+        });
+        return true;
+      }
     }
-    pasteHoldOpened = false;
-  });
 
-  pasteBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (suppressPasteClick) {
-      suppressPasteClick = false;
-      return;
-    }
-    closePasteBeforeMenu();
-    if (pasteBtn.disabled) return;
-    pasteFromToolbar('after');
-  });
+    return false;
+  }
 
-  pasteBeforeBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closePasteBeforeMenu();
-    if (pasteBeforeBtn.disabled) return;
-    pasteFromToolbar('before');
-  });
-
-  deleteBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (deleteBtn.disabled) return;
-    setWritable(null);
-    deleteSelectedElement();
-  });
-
-  trashBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    switchLocation('trash');
-  });
-
-  storageBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    switchLocation('storage');
-  });
+  bindActionButton(deleteBtn, () => runCommand('delete'));
+  bindActionButton(trashBtn, () => runCommand('switchLocation', { location: 'trash' }));
+  bindActionButton(storageBtn, () => runCommand('switchLocation', { location: 'storage' }));
 
   let backupsBusy = false;
 
@@ -9807,6 +10281,7 @@
     if (!rawBook) return null;
 
     stripTransientClasses(rawBook);
+    migrateLegacyInputDivs(rawBook);
     migrateLegacySpreadImages(rawBook);
     migrateLegacySpreadsToPages(rawBook);
     migrateLegacyPageNumbers(rawBook);
@@ -9889,9 +10364,13 @@
           if (derivedKey) img.dataset.r2Key = derivedKey;
           // Imported R2 share images use the unified local R2 blob cache instead of stale local imgIds
           delete img.dataset.imgId;
-          const cached = storage.getCachedR2Url(normalizedR2, Boolean(storage.preferThumbnails));
-          if (cached) img.setAttribute('src', cached);
-          else img.removeAttribute('src');
+          const cached = storage.getCachedR2UrlForTier(normalizedR2, storage.imageTier);
+          if (cached) {
+            img.dataset.imgTier = storage.imageTier;
+            img.setAttribute('src', cached);
+          } else {
+            img.removeAttribute('src');
+          }
         } else if (rawSrc && !rawSrc.startsWith('blob:') && img.dataset.imgId) {
           delete img.dataset.imgId;
         }
@@ -9974,7 +10453,7 @@
           setViewMode('book', { targetBook: importedBooks[0] });
         } else if (importedSigs.length > 0 && booksContainer.contains(importedSigs[0])) {
           const ownerBook = importedSigs[0].closest('.book');
-          setViewMode('group', { targetBook: ownerBook || targetBook, targetSig: importedSigs[0] });
+          setViewMode('layout', { targetBook: ownerBook || targetBook, targetSig: importedSigs[0] });
         }
         for (const sig of importedSigs) {
           if (booksContainer.contains(sig)) storage.hydrateImages(sig);
@@ -10177,30 +10656,47 @@
     }
   });
 
-  addDrawer.addEventListener('mouseenter', () => {
-    openAddDrawer(false);
+  let newHoverOpen = false;
+
+  newDrawer.addEventListener('mouseenter', () => {
+    newHoverOpen = true;
+    openNewDrawer(false);
   });
 
-  addDrawer.addEventListener('mouseleave', () => {
-    closeAddDrawer();
+  newDrawer.addEventListener('mouseleave', () => {
+    newHoverOpen = false;
+    closeNewDrawer();
   });
 
-  addToggle.addEventListener('click', (e) => {
+  newToggle.addEventListener('click', (e) => {
     e.stopPropagation();
-    openAddDrawer(true);
-  });
-
-  addDrawer.addEventListener('focusout', (e) => {
-    if (e.relatedTarget && !addDrawer.contains(e.relatedTarget)) {
-      addDrawer.classList.remove('open');
+    if (newHoverOpen) {
+      newHoverOpen = false;
+      if (!newDrawer.classList.contains('open')) openNewDrawer(true);
+      return;
+    }
+    if (newDrawer.classList.contains('open')) {
+      closeNewDrawer();
+    } else {
+      openNewDrawer(true);
     }
   });
 
+  newDrawer.addEventListener('focusout', (e) => {
+    if (e.relatedTarget && !newDrawer.contains(e.relatedTarget)) {
+      closeNewDrawer();
+    }
+  });
+
+  let classesHoverOpen = false;
+
   classesDrawer.addEventListener('mouseenter', () => {
+    classesHoverOpen = true;
     openClassesDrawer(false);
   });
 
   classesDrawer.addEventListener('mouseleave', () => {
+    classesHoverOpen = false;
     if (!getActiveEditableClass()) {
       closeClassesDrawer();
     }
@@ -10208,12 +10704,21 @@
 
   classesToggle.addEventListener('click', (e) => {
     e.stopPropagation();
-    openClassesDrawer(true);
+    if (classesHoverOpen) {
+      classesHoverOpen = false;
+      if (!classesDrawer.classList.contains('open')) openClassesDrawer(true);
+      return;
+    }
+    if (classesDrawer.classList.contains('open')) {
+      closeClassesDrawer();
+    } else {
+      openClassesDrawer(true);
+    }
   });
 
   classesDrawer.addEventListener('focusout', (e) => {
     if (e.relatedTarget && !classesDrawer.contains(e.relatedTarget)) {
-      classesDrawer.classList.remove('open');
+      closeClassesDrawer();
     }
   });
 
@@ -10309,9 +10814,9 @@
                 if (isContentEmpty(nextPage)) {
                   const nextIdx = realPages.indexOf(nextPage);
                   if (nextIdx !== -1) realPages.splice(nextIdx, 1);
-                  if (idx === 0 && sigEl.classList.contains('start-spread')) {
-                    sigEl.classList.remove('start-spread');
-                  }
+                }
+                if (idx === 0 && sigEl.classList.contains('start-spread')) {
+                  sigEl.classList.remove('start-spread');
                 }
               }
               resultPages.push(page);
@@ -10328,9 +10833,9 @@
                 if (isContentEmpty(page)) {
                   const curIdx = realPages.indexOf(page);
                   if (curIdx !== -1) realPages.splice(curIdx, 1);
-                  if (idx === 1 && sigEl.classList.contains('start-spread')) {
-                    sigEl.classList.remove('start-spread');
-                  }
+                }
+                if (idx === 1 && sigEl.classList.contains('start-spread')) {
+                  sigEl.classList.remove('start-spread');
                 }
                 resultPages.push(prevPage);
               } else {
@@ -10404,7 +10909,7 @@
           const targetImg =
             selectedImgsByPage.get(page) || page.querySelector(':scope > img') || null;
           const rightPage = createPage();
-          const isOnRightCol = page.dataset.bookCol === '2';
+          const isOnRightCol = getPageGridCol(page) === 2;
 
           if (isOnRightCol && idx === 0) {
             sigEl.classList.add('start-spread');
@@ -10444,7 +10949,10 @@
     let pos = 'after';
     let beforeNode = null;
 
-    if (document.body.classList.contains('storage-open')) {
+    if (
+      document.body.classList.contains('storage-open') ||
+      document.body.classList.contains('trash-open')
+    ) {
       return { insertTarget: storageContainer, pos: 'after', beforeNode: null };
     }
 
@@ -10457,7 +10965,11 @@
 
     if (isGroupMode()) {
       const selItem =
-        ordered.find((el) => isGroupedSignature(el) || isUngroupedPage(el)) || getCurrentGroupItem();
+        ordered.find(
+          (el) =>
+            isGroupedSignature(el) ||
+            (el.classList.contains('page') && !el.classList.contains('ghost'))
+        ) || getCurrentGroupItem();
       return { insertTarget: selItem || null, pos: 'after', beforeNode: null };
     }
 
@@ -10489,57 +11001,14 @@
     return { insertTarget, pos, beforeNode };
   }
 
-  addTextBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (addTextBtn.classList.contains('disabled') || !arePagesInView()) return;
-    closeAddDrawer();
-
-    const { insertTarget, pos, beforeNode } = resolveAddInsertTarget();
-    if (!insertTarget) return;
-
-    const targetPage =
-      insertTarget.classList.contains('page') && !insertTarget.classList.contains('ghost')
-        ? insertTarget
-        : insertTarget.closest && insertTarget.closest('.page:not(.ghost)');
-
-    let createdInput = null;
-    recordChange(() => {
-      const input = createInputDiv();
-      placeContentAtTarget(insertTarget, input, pos, beforeNode);
-      setSelected(null);
-      createdInput = input;
-    });
-    if (!isElementsMode() && targetPage) {
-      setViewMode('elements', {
-        targetBook: getCurrentBook(),
-        targetPage,
-        targetSubpage: createdInput,
-      });
-    }
-    if (createdInput) {
-      setCurrentSubpage(createdInput);
-      setWritable(createdInput, 'end');
-    }
-  });
-
   let pendingImageInsert = null;
 
   function canAddImageInCurrentView() {
     return (
-      !document.body.classList.contains('trash-open') &&
       !document.body.classList.contains('backups-open') &&
       !document.body.classList.contains('shares-open')
     );
   }
-
-  addImageBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeAddDrawer();
-    if (!canAddImageInCurrentView()) return;
-    pendingImageInsert = resolveAddInsertTarget();
-    imageFileInput.value = '';
-    imageFileInput.click();
-  });
 
   imageFileInput.addEventListener('change', async () => {
     const files = Array.from(imageFileInput.files || []).filter((f) => isImageFile(f));
@@ -10548,6 +11017,7 @@
     pendingImageInsert = null;
     if (files.length === 0 || !canAddImageInCurrentView()) return;
 
+    const uploadedFromTrash = document.body.classList.contains('trash-open');
     let { insertTarget, pos, beforeNode } = captured || resolveAddInsertTarget();
     const validTarget =
       insertTarget &&
@@ -10574,39 +11044,15 @@
       (insertTarget === storageContainer || booksContainer.contains(insertTarget))
     ) {
       insertDroppedEntriesAtTarget(insertTarget, entries, pos, beforeNode);
-    }
-  });
-
-  spreadBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (spreadBtn.classList.contains('disabled')) {
-      syncSpreadToggleUI();
-      return;
-    }
-    setWritable(null);
-    convertSelectedPagesToSpreads();
-    syncSpreadToggleUI();
-  });
-
-  pageNumbersBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const targets = getSelectedPageNumberTargets();
-    if (targets.length === 0) {
-      syncPageNumbersToggleUI();
-      return;
-    }
-    const anyShown = targets.some((p) => !p.classList.contains('no-page-number'));
-    const show = !anyShown;
-    recordChange(() => {
-      for (const page of targets) {
-        page.classList.toggle('no-page-number', !show);
-        delete page.dataset.noPageNumber;
-        delete page.dataset.pageNumber;
+      if (uploadedFromTrash && insertTarget === storageContainer) {
+        switchLocation('storage');
       }
-    });
+    }
   });
 
-  let emptyTrashBusy = false;
+  bindActionButton(spreadBtn, () => runCommand('toggleSpread'));
+  bindActionButton(pageNumbersBtn, () => runCommand('togglePageNumbers'));
+
   emptyTrashBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
     if (emptyTrashBusy) return;
@@ -10644,8 +11090,8 @@
       refreshR2Usage();
     } finally {
       emptyTrashBtn.textContent = 'empty trash';
-      emptyTrashBtn.disabled = false;
       emptyTrashBusy = false;
+      syncSelectionActionsUI();
     }
   });
 
@@ -10716,9 +11162,7 @@
       if (toAdd.length > 0) {
         if (silent) {
           appendNewImages();
-          history[historyIndex] = makeSnapshot();
-          saveToDB().catch(() => {});
-          scheduleCloudSync(true);
+          replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
         } else {
           recordChange(appendNewImages);
         }
@@ -10731,6 +11175,26 @@
       importR2Busy = false;
     }
   }
+
+  let lastTouchEventAt = 0;
+
+  function markTouchEvent() {
+    lastTouchEventAt = Date.now();
+  }
+
+  function isTouchEmulatedMouseEvent(e) {
+    if (Date.now() - lastTouchEventAt < 800) return true;
+    return Boolean(e && e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents);
+  }
+
+  window.addEventListener('touchstart', markTouchEvent, { capture: true, passive: true });
+  window.addEventListener('touchend', markTouchEvent, { capture: true, passive: true });
+  window.addEventListener('touchcancel', markTouchEvent, { capture: true, passive: true });
+
+  // Ensure iOS Safari always bubbles click events from interactive content areas to document
+  booksContainer.addEventListener('click', () => {});
+  storageContainer.addEventListener('click', () => {});
+  trashContainer.addEventListener('click', () => {});
 
   document.addEventListener('mousedown', (e) => {
     if (
@@ -10748,18 +11212,11 @@
       locationSwitcher.classList.remove('open');
     }
     if (
-      pasteControl.classList.contains('before-open') &&
+      newDrawer.classList.contains('open') &&
       e.target &&
-      !pasteControl.contains(e.target)
+      !newDrawer.contains(e.target)
     ) {
-      closePasteBeforeMenu();
-    }
-    if (
-      addDrawer.classList.contains('open') &&
-      e.target &&
-      !addDrawer.contains(e.target)
-    ) {
-      closeAddDrawer();
+      closeNewDrawer();
     }
     if (
       classesDrawer.classList.contains('open') &&
@@ -10768,6 +11225,7 @@
     ) {
       closeClassesDrawer();
     }
+    if (isTouchEmulatedMouseEvent(e)) return;
     if (e.button !== 0 || isTextInsertionMode()) return;
 
     const el = getTargetAtPoint(e.clientX, e.clientY, {
@@ -10857,14 +11315,6 @@
     if (!draggedEl) clearDragState();
   });
 
-  document.addEventListener('mousemove', (e) => {
-    const el = getTargetAtPoint(e.clientX, e.clientY, {
-      hasModifier: isEffectiveShift(e) || isEffectiveMod(e),
-      allowCycle: true,
-    });
-    setPreselected(el);
-  });
-
   document.addEventListener('click', (e) => {
     const targetNode = e.target;
     if (
@@ -10886,6 +11336,9 @@
       if (writableEl === clickedClassItem) return;
 
       if (clickedClassItem.classList.contains('newclass')) {
+        if (!classesDrawer.classList.contains('open') || Date.now() - classesOpenedAt < 180) {
+          return;
+        }
         if (getSelectedClassTargets().length === 0) {
           setSelected(null);
         }
@@ -10947,13 +11400,24 @@
 
     if (
       targetNode &&
-      (locationSwitcher.contains(targetNode) ||
+      (topLeftBar.contains(targetNode) ||
+        locationSwitcher.contains(targetNode) ||
         topLevel.contains(targetNode) ||
         toolsContainer.contains(targetNode) ||
+        bottomDock.contains(targetNode) ||
         backupsContainer.contains(targetNode) ||
         sharesContainer.contains(targetNode))
     ) {
       return;
+    }
+
+    if (
+      document.activeElement &&
+      document.activeElement !== document.body &&
+      document.activeElement !== writableEl &&
+      typeof document.activeElement.blur === 'function'
+    ) {
+      document.activeElement.blur();
     }
 
     const hasClickModifier = isEffectiveShift(e) || isEffectiveMod(e);
@@ -10985,12 +11449,36 @@
       setWritable(null);
       if (!hasClickModifier) {
         setCurrentBook(target);
+        clearBookSubunitPreselect(target);
       }
       handleItemClickSelection(target, e, 'after', null);
       return;
     }
 
-    if (isGroupMode() && (isGroupedSignature(target) || isUngroupedPage(target))) {
+    if (
+      isBookMode() &&
+      (isGroupedSignature(target) ||
+        (target.classList.contains('page') &&
+          !target.classList.contains('ghost') &&
+          booksContainer.contains(target)))
+    ) {
+      setWritable(null);
+      const ownerBook = target.closest('.book');
+      if (ownerBook) setCurrentBook(ownerBook);
+      if (!hasClickModifier) {
+        setCurrentGroupItem(target);
+      }
+      handleItemClickSelection(target, e, 'after', null);
+      return;
+    }
+
+    if (
+      isGroupMode() &&
+      (isGroupedSignature(target) ||
+        (target.classList.contains('page') &&
+          !target.classList.contains('ghost') &&
+          booksContainer.contains(target)))
+    ) {
       if (!target.classList.contains('pending-new-sig') && getPendingNewSignatures().length > 0) {
         commitPendingNewSignatures(false);
       }
@@ -11040,10 +11528,21 @@
       const hitTarget = getTargetAtPoint(e.clientX, e.clientY, { hasModifier: false, allowCycle: false });
       const bookEl =
         (hitTarget && hitTarget.classList.contains('book') ? hitTarget : null) ||
+        (hitTarget && hitTarget.closest && hitTarget.closest('.book')) ||
         (e.target && e.target.closest && e.target.closest('.book'));
       if (bookEl && bookEl.classList.contains('book') && booksContainer.contains(bookEl)) {
         e.preventDefault();
-        setViewMode('group', { targetBook: bookEl });
+        const targetSig =
+          hitTarget && isGroupedSignature(hitTarget)
+            ? hitTarget
+            : hitTarget && hitTarget.classList.contains('page')
+              ? hitTarget.closest('.signature:not(.newsignature)')
+              : null;
+        const targetPage =
+          hitTarget && hitTarget.classList.contains('page') && !hitTarget.classList.contains('ghost')
+            ? hitTarget
+            : null;
+        setViewMode('layout', { targetBook: bookEl, targetSig, targetPage });
       }
       return;
     }
@@ -11056,7 +11555,12 @@
       let targetSig = null;
       let targetPage = null;
 
-      if (hitTarget && isUngroupedPage(hitTarget) && curBook.contains(hitTarget)) {
+      if (
+        hitTarget &&
+        hitTarget.classList.contains('page') &&
+        !hitTarget.classList.contains('ghost') &&
+        curBook.contains(hitTarget)
+      ) {
         targetPage = hitTarget;
         targetSig = hitTarget.closest('.signature:not(.newsignature)');
       } else if (hitTarget && isGroupedSignature(hitTarget) && curBook.contains(hitTarget)) {
@@ -11084,7 +11588,7 @@
         if (targetSig.classList.contains('pending-new-sig')) {
           commitPendingNewSignatures(false);
         }
-        setViewMode('elements', { targetBook: curBook, targetSig, targetPage });
+        setViewMode('spread', { targetBook: curBook, targetSig, targetPage });
       }
       return;
     }
@@ -11097,6 +11601,15 @@
       setCurrentSubpage(clickedInput);
       setWritable(clickedInput, 'end');
       return;
+    }
+
+    if (isSpreadMode()) {
+      const curBook = getCurrentBook();
+      const hitPage = curBook ? getPageAtPoint(curBook, e.clientX, e.clientY) : null;
+      if (curBook && hitPage) {
+        e.preventDefault();
+        setViewMode('page', { targetBook: curBook, targetPage: hitPage });
+      }
     }
   });
 
@@ -11194,34 +11707,16 @@
 
   document.addEventListener('copy', (e) => {
     if (isTextInsertionMode()) return;
-    const clip = buildClipboardDataForSelection(false);
-    if (!clip) return;
-
-    e.preventDefault();
-    const clipId = setClipboard(clip);
-    lastSystemClipId = clipId;
-    if (history[historyIndex]) history[historyIndex].clipboardId = clipId;
-    scheduleSaveToDB();
-    if (clipId) writeClipToDataTransfer(e.clipboardData, clipId, clip);
+    if (runCommand('copy', { clipboardData: e.clipboardData })) {
+      e.preventDefault();
+    }
   });
 
   document.addEventListener('cut', (e) => {
-    if (isTextInsertionMode() || !canDeleteSelectedElement()) return;
-    const clip = buildClipboardDataForSelection(true);
-    if (!clip) return;
-
-    e.preventDefault();
-    let clipId = null;
-    let result = null;
-    recordChange(
-      () => {
-        clipId = setClipboard(clip);
-        lastSystemClipId = clipId;
-        result = removeSelectedElementInPlace();
-      },
-      () => applyPostDeleteBookSelection(result)
-    );
-    if (clipId) writeClipToDataTransfer(e.clipboardData, clipId, clip);
+    if (isTextInsertionMode()) return;
+    if (runCommand('cut', { clipboardData: e.clipboardData, markCut: true })) {
+      e.preventDefault();
+    }
   });
 
   document.addEventListener('paste', (e) => {
@@ -11259,9 +11754,9 @@
       );
       if (internalIsImages) {
         e.preventDefault();
-        const pasteClip = internalClip.isCut ? { ...internalClip, isCut: false } : internalClip;
         setWritable(null);
-        pasteInternalItem(activeInput, pasteClip, internalClipId, {
+        pasteFromClipboardId(activeInput, internalClipId, {
+          forceCopy: true,
           preserveEmptySelection: true,
           position: 'after',
         });
@@ -11272,29 +11767,12 @@
       if (extImgs.length > 0) {
         e.preventDefault();
         setWritable(null);
-        (async () => {
-          const imgNodes = [];
-          for (const item of extImgs) {
-            if (item.type === 'file') {
-              const saved = await storage.saveBlob(item.file);
-              imgNodes.push(
-                createImgElement({
-                  imgId: saved.imgId,
-                  url: saved.url,
-                  r2Url: saved.r2Url || null,
-                  r2Key: saved.r2Key || null,
-                  filename: saved.filename || item.file.name || '',
-                })
-              );
-            } else {
-              imgNodes.push(createImgElement(item));
-            }
-          }
+        materializeExternalClipboardImages(extImgs).then((imgNodes) => {
           pasteImagesAsPages(activeInput, imgNodes, {
             position: 'after',
             preserveEmptySelection: true,
           });
-        })();
+        });
         return;
       }
 
@@ -11318,14 +11796,8 @@
 
     const internalClipId = dt ? dt.getData(CLIPBOARD_MIME) : '';
     if (internalClipId) {
-      const rawClip = clipboardPool[internalClipId] || null;
-      const internalClip =
-        rawClip && rawClip.isCut && currentClipboardId !== internalClipId
-          ? { ...rawClip, isCut: false }
-          : rawClip;
       if (
-        internalClip &&
-        pasteInternalItem(target, internalClip, internalClipId, {
+        pasteFromClipboardId(target, internalClipId, {
           preserveEmptySelection: !hasExplicitSelection,
           position: effectivePosition,
         })
@@ -11346,24 +11818,7 @@
     const extImgs = extractExternalImagesFromClipboard(dt);
     if (extImgs.length > 0) {
       e.preventDefault();
-      (async () => {
-        const imgNodes = [];
-        for (const item of extImgs) {
-          if (item.type === 'file') {
-            const saved = await storage.saveBlob(item.file);
-            imgNodes.push(
-              createImgElement({
-                imgId: saved.imgId,
-                url: saved.url,
-                r2Url: saved.r2Url || null,
-                r2Key: saved.r2Key || null,
-                filename: saved.filename || item.file.name || '',
-              })
-            );
-          } else {
-            imgNodes.push(createImgElement(item));
-          }
-        }
+      materializeExternalClipboardImages(extImgs).then((imgNodes) => {
         if (
           pasteImagesAsPages(target, imgNodes, {
             position: effectivePosition,
@@ -11373,16 +11828,15 @@
         ) {
           setBeforeFirst(false);
         }
-      })();
+      });
       return;
     }
 
     const plainText = dt ? dt.getData('text/plain') : '';
     if (!plainText && currentClipboardId && clipboardPool[currentClipboardId]) {
-      const rawClip = clipboardPool[currentClipboardId];
-      const pasteClip = rawClip.isCut ? { ...rawClip, isCut: false } : rawClip;
       if (
-        pasteInternalItem(target, pasteClip, currentClipboardId, {
+        pasteFromClipboardId(target, currentClipboardId, {
+          forceCopy: true,
           preserveEmptySelection: !hasExplicitSelection,
           position: effectivePosition,
         })
@@ -11627,7 +12081,37 @@
   });
 
   // Keyboard shortcuts
+  let ctrlTapCandidate = false;
+  const cancelCtrlTap = () => {
+    ctrlTapCandidate = false;
+  };
+  document.addEventListener('pointerdown', cancelCtrlTap, true);
+  document.addEventListener('mousedown', cancelCtrlTap, true);
+  window.addEventListener('wheel', cancelCtrlTap, { passive: true });
+  window.addEventListener('blur', cancelCtrlTap);
+
+  document.addEventListener('keyup', (e) => {
+    if (e.key === 'Control' && ctrlTapCandidate) {
+      ctrlTapCandidate = false;
+      if (!isTextInsertionMode() && !isSharePreview) {
+        if (toggleSelectCurrentItem()) {
+          e.preventDefault();
+        }
+      }
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Control') {
+      if (!e.repeat && !e.shiftKey && !e.altKey && !e.metaKey && !isTextInsertionMode()) {
+        ctrlTapCandidate = true;
+      } else if (e.shiftKey || e.altKey || e.metaKey) {
+        ctrlTapCandidate = false;
+      }
+      return;
+    }
+    ctrlTapCandidate = false;
+
     const mod = e.ctrlKey || e.metaKey;
 
     if (isTextInsertionMode()) {
@@ -11640,50 +12124,7 @@
       if (activeClass) {
         if (e.key === 'Escape' || (mod && e.key === 'Enter')) {
           e.preventDefault();
-          const isNew = activeClass.classList.contains('newclass');
-          const empty = isContentEmpty(activeClass);
-          setWritable(null);
-          if (isNew) {
-            const classTargets = getSelectedClassTargets();
-            if (!empty) {
-              const fullCss = (activeClass.textContent || '').trim();
-              recordChange(() => {
-                const className = generateUserClassName();
-                activeClass.classList.remove('newclass');
-                activeClass.classList.add('userclass');
-                activeClass.dataset.className = className;
-                activeClass.dataset.cssText = fullCss;
-                collapseUserClassEl(activeClass);
-                for (const ct of classTargets) ct.classList.add(className);
-                ensureNewClass();
-                syncUserClassStyles();
-                if (classTargets.length === 0) {
-                  setSelected(activeClass);
-                }
-              });
-              activeClass.contentEditable = classTargets.length === 0 ? 'true' : 'false';
-            } else {
-              activeClass.textContent = '';
-              activeClass.contentEditable = 'false';
-              if (classTargets.length === 0) {
-                setSelected(null);
-              }
-            }
-          } else if (!empty) {
-            if (getSelectedClassTargets().length > 0) {
-              activeClass.contentEditable = 'false';
-            } else {
-              setSelected(activeClass);
-              activeClass.contentEditable = 'true';
-            }
-          } else {
-            if (getSelectedClassTargets().length === 0) {
-              setSelected(null);
-            }
-          }
-          activeClass.blur();
-          const sel = window.getSelection();
-          if (sel) sel.removeAllRanges();
+          finishEditingClass(activeClass);
         }
         return;
       }
@@ -11693,21 +12134,7 @@
 
       if (e.key === 'Escape' || (mod && e.key === 'Enter')) {
         e.preventDefault();
-        if (activeInput && booksContainer.contains(activeInput)) {
-          const empty = isContentEmpty(activeInput);
-          setWritable(null);
-          if (!empty) {
-            setSelected(activeInput);
-            activeInput.contentEditable = 'true';
-          }
-          activeInput.blur();
-        } else {
-          if (document.activeElement && document.activeElement !== document.body) {
-            document.activeElement.blur();
-          }
-          setWritable(null);
-          setSelected(null);
-        }
+        finishEditingInput(activeInput);
         return;
       }
 
@@ -11719,25 +12146,10 @@
         return;
       }
 
-      if (e.key === 'Enter' && !mod && !e.shiftKey && activeInput && booksContainer.contains(activeInput)) {
-        e.preventDefault();
-        let newInput = null;
-        recordChange(() => {
-          newInput = createInputDiv();
-          const sel = window.getSelection();
-          if (sel && sel.rangeCount > 0) {
-            const curRange = sel.getRangeAt(0);
-            if (activeInput.contains(curRange.startContainer)) {
-              curRange.deleteContents();
-              const afterRange = document.createRange();
-              afterRange.setStart(curRange.endContainer, curRange.endOffset);
-              afterRange.setEnd(activeInput, activeInput.childNodes.length);
-              newInput.appendChild(afterRange.extractContents());
-            }
-          }
-          activeInput.after(newInput);
-        });
-        if (newInput) setWritable(newInput, 'start');
+      if (e.key === 'Enter') {
+        if (handleEnterKey(mod, e.shiftKey, false)) {
+          e.preventDefault();
+        }
         return;
       }
 
@@ -11774,12 +12186,8 @@
         locationSwitcher.classList.remove('open');
         return;
       }
-      if (pasteControl.classList.contains('before-open')) {
-        closePasteBeforeMenu();
-        return;
-      }
-      if (addDrawer.classList.contains('open')) {
-        closeAddDrawer();
+      if (newDrawer.classList.contains('open')) {
+        closeNewDrawer();
         return;
       }
       if (classesDrawer.classList.contains('open')) {
@@ -11801,13 +12209,66 @@
         }
         setWritable(null);
         setSelected(null);
+        setOverlayCursor(null);
         return;
       }
+      if (!isOverlayOpen()) {
+        const curBook = getCurrentBook();
+        if (isBookMode() && curBook && isBookModeSubunitContext(curBook)) {
+          clearBookSubunitPreselect(curBook);
+          syncSelectionActionsUI();
+          return;
+        }
+        if (isGroupMode() && curBook) {
+          const groupedCurPage = curBook.querySelector(
+            '.signature:not(.newsignature):not(.ungrouped) > .page.currentpage:not(.ghost)'
+          );
+          if (groupedCurPage) {
+            const ownerSig = groupedCurPage.closest('.signature:not(.newsignature)');
+            setCurrentPage(null);
+            setCurrentSpread([]);
+            if (ownerSig) setCurrentSignature(ownerSig);
+            syncSelectionActionsUI();
+            return;
+          }
+        }
+        if (isSpreadMode() && curBook) {
+          const curSub = getExplicitCurrentSubpage(curBook);
+          const curPage =
+            (curSub && curSub.closest && curSub.closest('.page:not(.ghost)')) ||
+            getExplicitCurrentPage(curBook);
+          const hasSpreadPreselect = getCurrentSpread(curBook).length > 0;
+          if (curSub || (curPage && !hasSpreadPreselect)) {
+            const sp = curPage ? getSpreadPagesForPage(curPage) : [];
+            setCurrentSubpage(null);
+            if (sp.length > 0) {
+              setCurrentPage(sp[0]);
+              setCurrentSpread(sp, true);
+            }
+            syncSelectionActionsUI();
+            return;
+          }
+        }
+        if (isPageMode() && curBook) {
+          const curSub = getExplicitCurrentSubpage(curBook);
+          if (curSub) {
+            const ownerPage =
+              (curSub.closest && curSub.closest('.page:not(.ghost)')) || getCurrentPage(curBook);
+            setCurrentSubpage(null);
+            if (ownerPage) {
+              setCurrentPage(ownerPage);
+              setCurrentSpread([]);
+            }
+            syncSelectionActionsUI();
+            return;
+          }
+        }
+      }
       if (isOverlayOpen()) {
+        setOverlayCursor(null);
         closeStorageClassFilter();
         document.body.classList.remove('trash-open', 'storage-open', 'backups-open', 'shares-open');
-        unloadTrayImages(storageContainer);
-        unloadTrayImages(trashContainer);
+        unloadAllTrays();
         syncViewModeButtons();
         setCurrentSignature();
         return;
@@ -11824,350 +12285,106 @@
       return;
     }
 
-    if (mod && e.key.toLowerCase() === 'z') {
+    const keyLower = e.key.toLowerCase();
+
+    if (mod && keyLower === 'z') {
       e.preventDefault();
-      restoreHistory(e.shiftKey ? historyIndex + 1 : historyIndex - 1);
+      runCommand(e.shiftKey ? 'redo' : 'undo');
       return;
     }
 
-    if (mod && e.key.toLowerCase() === 'y') {
+    if (mod && keyLower === 'y') {
       e.preventDefault();
-      restoreHistory(historyIndex + 1);
+      runCommand('redo');
       return;
+    }
+
+    if (mod && !e.shiftKey && keyLower === 'a' && !isSharePreview) {
+      if (runCommand('selectAll')) {
+        e.preventDefault();
+        return;
+      }
     }
 
     const target = selectedEl && isManagedElement(selectedEl) ? selectedEl : null;
-    const keyLower = e.key.toLowerCase();
+
+    if (!e.metaKey && !e.altKey) {
+      if (!e.shiftKey && keyLower === 's' && !isSharePreview) {
+        if (runCommand('selectToggle')) {
+          e.preventDefault();
+          return;
+        }
+      }
+
+      const isHighKey =
+        keyLower === 'u' ||
+        keyLower === 'i' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown';
+      const isLowKey =
+        keyLower === 'j' ||
+        keyLower === 'k' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight';
+
+      if (isHighKey || isLowKey) {
+        const delta =
+          keyLower === 'u' ||
+          keyLower === 'j' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowLeft'
+            ? -1
+            : 1;
+        if (navigateActiveView(isHighKey ? 'high' : 'low', delta, isEffectiveShift(e))) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
 
     if (!mod && !e.altKey) {
       if (!e.shiftKey && keyLower === 'v' && !isSharePreview) {
         e.preventDefault();
-        cycleViewMode();
+        runCommand('cycleView');
         return;
       }
 
       if (!e.shiftKey && keyLower === 'y' && !isSharePreview) {
-        const clip = buildClipboardDataForSelection(false);
-        if (clip) {
+        if (runCommand('copy')) {
           e.preventDefault();
-          const clipId = setClipboard(clip);
-          if (history[historyIndex]) history[historyIndex].clipboardId = clipId;
-          scheduleSaveToDB();
           return;
         }
       }
 
       if (!e.shiftKey && keyLower === 'd' && !isSharePreview) {
-        if (canDeleteSelectedElement()) {
-          const clip = buildClipboardDataForSelection(false);
+        if (runCommand('cut', { markCut: false })) {
           e.preventDefault();
-          let result = null;
-          recordChange(
-            () => {
-              if (clip) setClipboard(clip);
-              result = removeSelectedElementInPlace();
-            },
-            () => applyPostDeleteBookSelection(result)
-          );
           return;
         }
       }
 
       if (keyLower === 'p' && !isSharePreview) {
-        const clipId = currentClipboardId;
-        const rawClip = clipId ? clipboardPool[clipId] || null : null;
-        if (rawClip) {
-          const requestedPos = e.shiftKey ? 'before' : 'after';
-          const resolved = resolvePasteAnchor(requestedPos);
-          if (resolved && resolved.anchorEl) {
-            const effectivePos = resolved.forceBefore ? 'before' : requestedPos;
-            const pasteClip = rawClip.isCut ? { ...rawClip, isCut: false } : rawClip;
-            if (
-              pasteInternalItem(resolved.anchorEl, pasteClip, clipId, {
-                preserveEmptySelection: !resolved.hasExplicitSelection,
-                position: effectivePos,
-              })
-            ) {
-              if (resolved.forceBefore) setBeforeFirst(false);
-              e.preventDefault();
-              return;
-            }
-          }
-        }
-      }
-
-      if (keyLower === 'n' && !isSharePreview && document.body.classList.contains('storage-open')) {
-        if (getSelectedStorageImages().length > 0) {
+        if (runCommand('paste', { position: e.shiftKey ? 'before' : 'after' })) {
           e.preventDefault();
-          addItemForCurrentMode(isEffectiveShift(e) ? 'before' : 'after');
           return;
         }
       }
 
       if (
-        (document.body.classList.contains('storage-open') ||
-          document.body.classList.contains('trash-open')) &&
-        !document.body.classList.contains('backups-open') &&
-        !document.body.classList.contains('shares-open')
+        keyLower === 'n' &&
+        !isSharePreview &&
+        (!isOverlayOpen() ||
+          (document.body.classList.contains('storage-open') && getSelectedStorageImages().length > 0))
       ) {
-        if (
-          keyLower === 'j' ||
-          keyLower === 'k' ||
-          e.key === 'ArrowLeft' ||
-          e.key === 'ArrowRight'
-        ) {
-          const delta = keyLower === 'j' || e.key === 'ArrowLeft' ? -1 : 1;
-          if (navigateOverlayGrid('x', delta, isEffectiveShift(e))) {
-            e.preventDefault();
-          }
-          return;
-        }
-        if (
-          keyLower === 'u' ||
-          keyLower === 'i' ||
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown'
-        ) {
-          const delta = keyLower === 'u' || e.key === 'ArrowUp' ? -1 : 1;
-          if (navigateOverlayGrid('y', delta, isEffectiveShift(e))) {
-            e.preventDefault();
-          }
-          return;
-        }
+        e.preventDefault();
+        runCommand('newItem', { kind: 'auto', position: isEffectiveShift(e) ? 'before' : 'after' });
+        return;
       }
 
-      if (!isOverlayOpen()) {
-        if (keyLower === 'n' && !isSharePreview) {
+      if (!isOverlayOpen() && !e.shiftKey && e.key === 'Enter') {
+        if (handleEnterKey(false, false, false)) {
           e.preventDefault();
-          addItemForCurrentMode(isEffectiveShift(e) ? 'before' : 'after');
           return;
-        }
-
-        if (isBookMode()) {
-          if (
-            keyLower === 'j' ||
-            keyLower === 'k' ||
-            e.key === 'ArrowLeft' ||
-            e.key === 'ArrowRight' ||
-            e.key === 'ArrowUp' ||
-            e.key === 'ArrowDown'
-          ) {
-            const delta =
-              keyLower === 'j' || e.key === 'ArrowLeft' || e.key === 'ArrowUp'
-                ? -1
-                : 1;
-            if (navigateBooksByDelta(delta, e.shiftKey)) {
-              e.preventDefault();
-            }
-            return;
-          }
-
-          if (!e.shiftKey && keyLower === 's' && !isSharePreview) {
-            const curBook = getCurrentBook();
-            if (curBook) {
-              e.preventDefault();
-              const isCurBookSelected =
-                selectedEls.length === 1 && selectedEls[0] === curBook;
-              setSelected(isCurBookSelected ? null : curBook);
-              return;
-            }
-          }
-
-          if (!e.shiftKey && e.key === 'Enter') {
-            const selectedBook =
-              target && target.classList.contains('book') && booksContainer.contains(target)
-                ? target
-                : null;
-            const targetBook = selectedBook || getCurrentBook();
-            if (targetBook) {
-              e.preventDefault();
-              setViewMode('group', { targetBook });
-              return;
-            }
-          }
-        }
-
-        if (isGroupMode()) {
-          if (keyLower === 'j' || keyLower === 'k') {
-            const delta = keyLower === 'j' ? -1 : 1;
-            if (navigateGroupItemsByDelta(delta, isEffectiveShift(e))) {
-              e.preventDefault();
-            }
-            return;
-          }
-
-          if (
-            keyLower === 'u' ||
-            keyLower === 'i' ||
-            e.key === 'ArrowUp' ||
-            e.key === 'ArrowDown'
-          ) {
-            const delta = keyLower === 'u' || e.key === 'ArrowUp' ? -1 : 1;
-            if (navigateGroupSpreadsByDelta(delta, isEffectiveShift(e))) {
-              e.preventDefault();
-            }
-            return;
-          }
-
-          if (!e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-            const delta = e.key === 'ArrowLeft' ? -1 : 1;
-            const books = getVisibleBooks();
-            if (books.length > 0) {
-              e.preventDefault();
-              if (getPendingNewSignatures().length > 0) {
-                commitPendingNewSignatures(false);
-              }
-              const curBook = getCurrentBook();
-              const curIdx = curBook ? books.indexOf(curBook) : 0;
-              const safeIdx = curIdx >= 0 ? curIdx : 0;
-              const nextBook = books[Math.max(0, Math.min(books.length - 1, safeIdx + delta))];
-              if (nextBook) {
-                setCurrentBook(nextBook);
-                const nextItem = getCurrentGroupItem(nextBook);
-                setSelected(null);
-                if (nextItem) scrollElementCenteredVerticalInstant(nextItem);
-                else window.scrollTo({ top: 0, behavior: 'instant' });
-              }
-            }
-            return;
-          }
-
-          if (!e.shiftKey && keyLower === 's' && !isSharePreview) {
-            const curBook = getCurrentBook();
-            const curSpread = curBook ? getExplicitCurrentGroupSpread(curBook) : [];
-            if (curSpread.length > 0) {
-              e.preventDefault();
-              const isCurSpreadSelected = sameElementList(selectedEls, curSpread);
-              if (isCurSpreadSelected) setSelected(null);
-              else setSelectedMany(curSpread);
-              return;
-            }
-            const curItem = getCurrentGroupItem(curBook);
-            if (curItem) {
-              e.preventDefault();
-              const isCurItemSelected =
-                selectedEls.length === 1 && selectedEls[0] === curItem;
-              setSelected(isCurItemSelected ? null : curItem);
-              return;
-            }
-          }
-
-          if (!e.shiftKey && e.key === 'Enter') {
-            const curBook = getCurrentBook();
-            if (curBook) {
-              const selectedGroupItem =
-                target &&
-                (isGroupedSignature(target) || isUngroupedPage(target)) &&
-                curBook.contains(target)
-                  ? target
-                  : null;
-              const curSpread = getExplicitCurrentGroupSpread(curBook);
-              const focusItem =
-                selectedGroupItem ||
-                (curSpread.length > 0 ? curSpread[0] : null) ||
-                getCurrentGroupItem(curBook);
-              const targetPage =
-                focusItem && isUngroupedPage(focusItem)
-                  ? focusItem
-                  : focusItem && isGroupedSignature(focusItem)
-                    ? getRealPages(focusItem)[0] || null
-                    : null;
-              const targetSig =
-                focusItem && isGroupedSignature(focusItem)
-                  ? focusItem
-                  : targetPage
-                    ? targetPage.closest('.signature:not(.newsignature)')
-                    : getCurrentSignature(curBook);
-              e.preventDefault();
-              if (targetSig && targetSig.classList.contains('pending-new-sig')) {
-                commitPendingNewSignatures(false);
-              }
-              setViewMode('elements', { targetBook: curBook, targetSig, targetPage });
-              return;
-            }
-          }
-        }
-
-        if (isElementsMode()) {
-          if (
-            keyLower === 'j' ||
-            keyLower === 'k' ||
-            (!target && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))
-          ) {
-            const delta = keyLower === 'j' || e.key === 'ArrowLeft' ? -1 : 1;
-            if (navigateSubpagesByDelta(delta, isEffectiveShift(e))) {
-              e.preventDefault();
-            }
-            return;
-          }
-
-          if (keyLower === 'u' || keyLower === 'i') {
-            const delta = keyLower === 'u' ? -1 : 1;
-            if (navigateElementsPagesByDelta(delta, isEffectiveShift(e))) {
-              e.preventDefault();
-            }
-            return;
-          }
-
-          if (
-            (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
-            (isEffectiveShift(e) || !target || booksContainer.contains(target))
-          ) {
-            const delta = e.key === 'ArrowUp' ? -1 : 1;
-            if (navigateElementsSpreadsByDelta(delta, isEffectiveShift(e))) {
-              e.preventDefault();
-            }
-            return;
-          }
-
-          if (!e.shiftKey && keyLower === 's' && !isSharePreview) {
-            const curSub = getExplicitCurrentSubpage();
-            if (curSub) {
-              e.preventDefault();
-              const isCurSubSelected =
-                selectedEls.length === 1 && selectedEls[0] === curSub;
-              setSelected(isCurSubSelected ? null : curSub);
-              return;
-            }
-            const curPage = getExplicitCurrentPage();
-            if (curPage) {
-              e.preventDefault();
-              const isCurPageSelected =
-                selectedEls.length === 1 && selectedEls[0] === curPage;
-              setSelected(isCurPageSelected ? null : curPage);
-              return;
-            }
-            const curSpread = getCurrentSpread();
-            if (curSpread.length > 0) {
-              e.preventDefault();
-              const isCurSpreadSelected = sameElementList(selectedEls, curSpread);
-              if (isCurSpreadSelected) setSelected(null);
-              else setSelectedMany(curSpread);
-              return;
-            }
-          }
-
-          if (
-            !e.shiftKey &&
-            e.key === 'Enter' &&
-            selectedEls.length === 1 &&
-            target &&
-            (target.matches(INPUT_SELECTOR) || target.matches(CLASS_ITEM_SELECTOR))
-          ) {
-            e.preventDefault();
-            setSelected(null);
-            setWritable(target, 'end');
-            return;
-          }
-
-          if (!e.shiftKey && e.key === 'Enter' && !target) {
-            const curSub = getCurrentSubpage();
-            if (curSub && curSub.matches && curSub.matches(INPUT_SELECTOR)) {
-              e.preventDefault();
-              setWritable(curSub, 'end');
-              return;
-            }
-          }
         }
       }
     }
@@ -12175,7 +12392,7 @@
     if (e.key === 'Backspace' || e.key === 'Delete') {
       if (target || !isOverlayOpen()) {
         e.preventDefault();
-        deleteSelectedElement();
+        runCommand('delete');
       }
       return;
     }
@@ -12203,32 +12420,9 @@
       return;
     }
 
-    if (
-      isPageOrSpreadMode() &&
-      selectedEls.length === 1 &&
-      e.key === 'Enter' &&
-      target.tagName === 'IMG'
-    ) {
-      const page = target.closest('.page:not(.ghost)');
-      const sigEl = page && page.closest('.signature');
-      if (page && sigEl) {
+    if (e.key === 'Enter') {
+      if (handleEnterKey(mod, e.shiftKey, false)) {
         e.preventDefault();
-        recordChange(() => {
-          const children = Array.from(page.children);
-          const startIdx = children.indexOf(target);
-          if (startIdx === -1) return;
-
-          const newPage = createPage();
-          newPage.append(...children.slice(startIdx));
-
-          const realPages = getRealPages(sigEl);
-          const pageIdx = realPages.indexOf(page);
-          if (pageIdx === -1) return;
-
-          realPages.splice(pageIdx + 1, 0, newPage);
-          layoutPages(sigEl, realPages);
-          setSelected(target, 'after', null);
-        });
         return;
       }
     }
@@ -12354,8 +12548,7 @@
             (await storage.uploadLocalImagesInRoot(trashContainer));
           if (uploaded > 0) {
             syncStorageFromBooks();
-            history[historyIndex] = makeSnapshot();
-            saveToDB().catch(() => {});
+            replaceCurrentSnapshot({ immediateSave: true });
           }
           scheduleCloudSync(true);
         } else {
@@ -12390,9 +12583,7 @@
             (await storage.uploadLocalImagesInRoot(trashContainer));
           if (migrated > 0 || didMigrate) {
             syncStorageFromBooks();
-            history[historyIndex] = makeSnapshot();
-            saveToDB().catch(() => {});
-            scheduleCloudSync(true);
+            replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
           }
         }
       } else {
@@ -12404,8 +12595,7 @@
             (await storage.uploadLocalImagesInRoot(trashContainer));
           if (uploaded > 0) {
             syncStorageFromBooks();
-            history[historyIndex] = makeSnapshot();
-            saveToDB().catch(() => {});
+            replaceCurrentSnapshot({ immediateSave: true });
           }
           scheduleCloudSync(true);
         }
@@ -12444,8 +12634,7 @@
 
       const didMigrate = applySnapshot(history[historyIndex], true);
       if (didMigrate) {
-        history[historyIndex] = makeSnapshot();
-        saveToDB().catch(() => {});
+        replaceCurrentSnapshot({ immediateSave: true });
       }
       storage.gcOrphanedImages(document.body, history, clipboardPool, saveToDB);
     } else {
@@ -12464,18 +12653,15 @@
       saveToDB().catch(() => {});
     }
 
-    syncViewModeButtons();
+    if (!isSharePreview) {
+      setViewMode(determineInitialViewMode());
+      requestAnimationFrame(() => syncZoomLowResMode());
+    } else {
+      syncViewModeButtons();
+      syncZoomLowResMode();
+    }
     syncHistoryButtonsUI();
     syncSelectionActionsUI();
-    syncZoomLowResMode();
-    if (arePagesInView()) {
-      const curBook = getCurrentBook();
-      const firstPage = curBook ? getBookPages(curBook)[0] : null;
-      if (firstPage) scrollSpreadPagesIntoViewInstant([firstPage]);
-    } else if (isGroupMode()) {
-      const curItem = getCurrentGroupItem();
-      if (curItem) scrollElementCenteredVerticalInstant(curItem);
-    }
 
     localBootDone = true;
     void storage.optimizeStoredImages([booksContainer, storageContainer, trashContainer]);
@@ -12538,413 +12724,21 @@
   booksContainer.addEventListener('scroll', scheduleSyncCurrentFromViewport, { passive: true });
   window.addEventListener('resize', positionR2Tooltip, { passive: true });
 
-  if (!isSharePreview) {
-    let pinchActive = false;
-    let pinchStartDist = 0;
-    let pinchStartMidX = 0;
-    let pinchStartMidY = 0;
-    let pinchMidX = 0;
-    let pinchMidY = 0;
-    let pinchEnteredElements = false;
-    let lastModeZoomStepAt = 0;
-    let pageZoomInPauseUntil = 0;
-    let pageZoomOutPauseUntil = 0;
-    let wheelZoomAccum = 0;
-    let wheelZoomResetTimer = null;
-    let wheelGestureActive = false;
-    let liveZoomActive = false;
-    let zoomOriginX = 0;
-    let zoomOriginY = 0;
-    let zoomSettleTimer = null;
-
-    const MODE_ZOOM_COOLDOWN_MS = 220;
-    const PAGE_ZOOM_PAUSE_MS = 550;
-    const NATIVE_ZOOM_EPSILON = 1.01;
-    const PINCH_IN_THRESHOLD = 1.24;
-    const PINCH_OUT_THRESHOLD = 0.78;
-    const WHEEL_IN_THRESHOLD = 1.22;
-    const WHEEL_OUT_THRESHOLD = 0.8;
-
-    function isViewportNativelyZoomed() {
-      return getViewportZoomScale() > NATIVE_ZOOM_EPSILON;
-    }
-
-    let wasNativeZoomed = isViewportNativelyZoomed();
-
-    function updateNativeZoomTracking(now = Date.now()) {
-      const nativeZoomed = isViewportNativelyZoomed();
-      document.body.classList.toggle('native-zoomed', nativeZoomed && isPageMode());
-      if (wasNativeZoomed && !nativeZoomed && isPageMode()) {
-        pageZoomOutPauseUntil = Math.max(pageZoomOutPauseUntil, now + PAGE_ZOOM_PAUSE_MS);
-        wheelZoomAccum = 0;
-      }
-      wasNativeZoomed = nativeZoomed;
-      return nativeZoomed;
-    }
-
-    function setZoomOriginFromViewport(clientX, clientY) {
-      const rect = booksContainer.getBoundingClientRect();
-      zoomOriginX = Math.max(0, clientX - rect.left);
-      zoomOriginY = Math.max(0, clientY - rect.top);
-    }
-
-    function applyLiveZoomTransform(scale, tx = 0, ty = 0) {
-      if (zoomSettleTimer) {
-        clearTimeout(zoomSettleTimer);
-        zoomSettleTimer = null;
-      }
-      liveZoomActive = true;
-      booksContainer.classList.remove('zoom-settling');
-      booksContainer.classList.add('zooming');
-      booksContainer.style.transformOrigin = `${zoomOriginX.toFixed(1)}px ${zoomOriginY.toFixed(1)}px`;
-      booksContainer.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
-    }
-
-    function resetLiveZoomTransform(animate = false) {
-      if (zoomSettleTimer) {
-        clearTimeout(zoomSettleTimer);
-        zoomSettleTimer = null;
-      }
-      if (!animate || !liveZoomActive) {
-        liveZoomActive = false;
-        booksContainer.classList.remove('zoom-settling', 'zooming');
-        booksContainer.style.transform = '';
-        booksContainer.style.transformOrigin = '';
-        return;
-      }
-      liveZoomActive = false;
-      booksContainer.classList.add('zoom-settling');
-      booksContainer.style.transform = 'translate3d(0px, 0px, 0) scale(1)';
-      zoomSettleTimer = setTimeout(() => {
-        zoomSettleTimer = null;
-        booksContainer.classList.remove('zoom-settling', 'zooming');
-        booksContainer.style.transform = '';
-        booksContainer.style.transformOrigin = '';
-      }, 170);
-    }
-
-    function computeDampedPreviewScale(rawScale, canStepIn, canStepOut) {
-      if (rawScale > 1 && !canStepIn) {
-        return Math.min(1.12, 1 + (rawScale - 1) * 0.26);
-      }
-      if (rawScale < 1 && !canStepOut) {
-        return Math.max(0.86, 1 - (1 - rawScale) * 0.28);
-      }
-      return Math.max(0.65, Math.min(1.45, rawScale));
-    }
-
-    function getTouchDistanceAndMid(touches) {
-      const a = touches[0];
-      const b = touches[1];
-      const dx = a.clientX - b.clientX;
-      const dy = a.clientY - b.clientY;
-      return {
-        dist: Math.hypot(dx, dy),
-        midX: (a.clientX + b.clientX) / 2,
-        midY: (a.clientY + b.clientY) / 2,
-      };
-    }
-
-    window.addEventListener(
-      'wheel',
-      (e) => {
-        const now = Date.now();
-        const nativeZoomed = updateNativeZoomTracking(now);
-        if (e.ctrlKey && !isOverlayOpen() && !isTextInsertionMode()) {
-          const zoomingIn = e.deltaY < 0;
-          if (isPageMode()) {
-            if (nativeZoomed) {
-              wheelZoomAccum = 0;
-              wheelGestureActive = false;
-              resetLiveZoomTransform(false);
-              scheduleZoomCheck(80);
-              return;
-            }
-            if (e.deltaY === 0) {
-              if (now < pageZoomInPauseUntil || now < pageZoomOutPauseUntil) {
-                e.preventDefault();
-              }
-              return;
-            }
-            if (zoomingIn) {
-              if (now < pageZoomInPauseUntil) {
-                e.preventDefault();
-                wheelZoomAccum = 0;
-                return;
-              }
-              resetLiveZoomTransform(false);
-              scheduleZoomCheck(80);
-              return;
-            }
-            if (now < pageZoomOutPauseUntil) {
-              e.preventDefault();
-              wheelZoomAccum = 0;
-              return;
-            }
-          }
-
-          e.preventDefault();
-          if (!wheelGestureActive) {
-            wheelGestureActive = true;
-            setZoomOriginFromViewport(e.clientX, e.clientY);
-          }
-
-          wheelZoomAccum += e.deltaY;
-          if (wheelZoomResetTimer) clearTimeout(wheelZoomResetTimer);
-          wheelZoomResetTimer = setTimeout(() => {
-            wheelZoomAccum = 0;
-            wheelGestureActive = false;
-            wheelZoomResetTimer = null;
-            resetLiveZoomTransform(true);
-          }, 180);
-
-          const rawScale = Math.exp(-wheelZoomAccum / 140);
-          const canStepIn = !isPageMode();
-          const canStepOut = viewMode !== 'book';
-
-          if (
-            now - lastModeZoomStepAt >= MODE_ZOOM_COOLDOWN_MS &&
-            ((rawScale >= WHEEL_IN_THRESHOLD && canStepIn) ||
-              (rawScale <= WHEEL_OUT_THRESHOLD && canStepOut))
-          ) {
-            const dir = rawScale >= WHEEL_IN_THRESHOLD ? 1 : -1;
-            const wasPage = isPageMode();
-            resetLiveZoomTransform(false);
-            wheelZoomAccum = 0;
-            if (stepViewMode(dir, e.clientX, e.clientY, { anchorViewportY: e.clientY })) {
-              lastModeZoomStepAt = now;
-              setZoomOriginFromViewport(e.clientX, e.clientY);
-              if (dir > 0 && !wasPage && isPageMode()) {
-                pageZoomInPauseUntil = now + PAGE_ZOOM_PAUSE_MS;
-                pageZoomOutPauseUntil = 0;
-              }
-            }
-            return;
-          }
-
-          const displayScale = computeDampedPreviewScale(rawScale, canStepIn, canStepOut);
-          applyLiveZoomTransform(displayScale, 0, 0);
-          return;
-        }
-        if (
-          e.ctrlKey ||
-          e.metaKey ||
-          !storage.preferThumbnails ||
-          nativeZoomed ||
-          getViewportZoomScale() > ZOOM_HIGH_RES_THRESHOLD
-        ) {
-          scheduleZoomCheck(80);
-        }
-      },
-      { passive: false }
-    );
-
-    window.addEventListener(
-      'touchstart',
-      (e) => {
-        updateNativeZoomTracking();
-        if (e.touches && e.touches.length === 2) {
-          pinchActive = true;
-          pinchEnteredElements = false;
-          const { dist, midX, midY } = getTouchDistanceAndMid(e.touches);
-          pinchStartDist = dist;
-          pinchStartMidX = midX;
-          pinchStartMidY = midY;
-          pinchMidX = midX;
-          pinchMidY = midY;
-          resetLiveZoomTransform(false);
-          setZoomOriginFromViewport(midX, midY);
-          scheduleZoomCheck(80);
-        }
-      },
-      { passive: true }
-    );
-
-    window.addEventListener(
-      'touchmove',
-      (e) => {
-        if (!e.touches || e.touches.length !== 2) return;
-        const now = Date.now();
-        const nativeZoomed = updateNativeZoomTracking(now);
-        const { dist, midX, midY } = getTouchDistanceAndMid(e.touches);
-        if (!pinchActive || pinchStartDist <= 0) {
-          pinchActive = true;
-          pinchEnteredElements = false;
-          pinchStartDist = dist;
-          pinchStartMidX = midX;
-          pinchStartMidY = midY;
-          pinchMidX = midX;
-          pinchMidY = midY;
-          resetLiveZoomTransform(false);
-          setZoomOriginFromViewport(midX, midY);
-          return;
-        }
-        pinchMidX = midX;
-        pinchMidY = midY;
-        const ratio = dist / pinchStartDist;
-        const panX = (midX - pinchStartMidX) * 0.55;
-        const panY = (midY - pinchStartMidY) * 0.55;
-
-        if (isOverlayOpen() || isTextInsertionMode()) {
-          resetLiveZoomTransform(false);
-          scheduleZoomCheck(80);
-          return;
-        }
-
-        if (isPageMode()) {
-          if (nativeZoomed) {
-            pinchStartDist = dist;
-            pinchStartMidX = midX;
-            pinchStartMidY = midY;
-            resetLiveZoomTransform(false);
-            scheduleZoomCheck(80);
-            return;
-          }
-          if (ratio >= 1) {
-            if (pinchEnteredElements || now < pageZoomInPauseUntil) {
-              e.preventDefault();
-              pinchStartDist = dist;
-              pinchStartMidX = midX;
-              pinchStartMidY = midY;
-              return;
-            }
-            resetLiveZoomTransform(false);
-            scheduleZoomCheck(80);
-            return;
-          }
-          if (now < pageZoomOutPauseUntil) {
-            e.preventDefault();
-            pinchStartDist = dist;
-            pinchStartMidX = midX;
-            pinchStartMidY = midY;
-            return;
-          }
-        }
-
-        e.preventDefault();
-        const canStepIn = !isPageMode();
-        const canStepOut = viewMode !== 'book';
-
-        if (now - lastModeZoomStepAt >= MODE_ZOOM_COOLDOWN_MS) {
-          if (ratio >= PINCH_IN_THRESHOLD && canStepIn) {
-            const wasPage = isPageMode();
-            const hitX = midX - panX;
-            const hitY = midY - panY;
-            resetLiveZoomTransform(false);
-            if (stepViewMode(1, hitX, hitY, { anchorViewportY: midY })) {
-              lastModeZoomStepAt = now;
-              pinchStartDist = dist;
-              pinchStartMidX = midX;
-              pinchStartMidY = midY;
-              setZoomOriginFromViewport(midX, midY);
-              if (!wasPage && isPageMode()) {
-                pageZoomInPauseUntil = now + PAGE_ZOOM_PAUSE_MS;
-                pageZoomOutPauseUntil = 0;
-                pinchEnteredElements = true;
-              }
-              return;
-            }
-          } else if (ratio <= PINCH_OUT_THRESHOLD && canStepOut) {
-            const hitX = midX - panX;
-            const hitY = midY - panY;
-            resetLiveZoomTransform(false);
-            if (stepViewMode(-1, hitX, hitY, { anchorViewportY: midY })) {
-              lastModeZoomStepAt = now;
-              pinchStartDist = dist;
-              pinchStartMidX = midX;
-              pinchStartMidY = midY;
-              pinchEnteredElements = false;
-              setZoomOriginFromViewport(midX, midY);
-              return;
-            }
-          }
-        }
-
-        const displayScale = computeDampedPreviewScale(ratio, canStepIn, canStepOut);
-        applyLiveZoomTransform(displayScale, panX, panY);
-      },
-      { passive: false }
-    );
-
-    const handleSafariGesture = (e) => {
-      const now = Date.now();
-      const nativeZoomed = updateNativeZoomTracking(now);
-      if (isOverlayOpen() || isTextInsertionMode()) return;
-      if (!isPageMode()) {
-        e.preventDefault();
-        return;
-      }
-      if (nativeZoomed) return;
-      const scale = typeof e.scale === 'number' ? e.scale : 1;
-      if (
-        pinchEnteredElements ||
-        (scale >= 1 && now < pageZoomInPauseUntil) ||
-        (scale < 1 && now < pageZoomOutPauseUntil)
-      ) {
-        e.preventDefault();
-      }
-    };
-    window.addEventListener('gesturestart', handleSafariGesture, { passive: false });
-    window.addEventListener('gesturechange', handleSafariGesture, { passive: false });
-
-    const handleTouchEnd = (e) => {
-      updateNativeZoomTracking();
-      if (pinchActive || liveZoomActive || !storage.preferThumbnails) {
-        if (!e.touches || e.touches.length < 2) {
-          pinchActive = false;
-          pinchStartDist = 0;
-          pinchEnteredElements = false;
-          resetLiveZoomTransform(true);
-        }
-        scheduleZoomCheck(120);
-      }
-    };
-    window.addEventListener('touchend', handleTouchEnd, { passive: true });
-    window.addEventListener('touchcancel', handleTouchEnd, { passive: true });
-
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener(
-        'resize',
-        () => {
-          updateNativeZoomTracking();
-          syncZoomLowResMode();
-        },
-        { passive: true }
-      );
-    }
-    window.addEventListener(
-      'resize',
-      () => {
-        updateNativeZoomTracking();
-        scheduleZoomCheck(80);
-      },
-      { passive: true }
-    );
-
-    window.addEventListener('keydown', (e) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
-      if (e.key === '0' || e.code === 'Digit0') {
-        if (!isPageMode()) setLowResMode(true);
-        setTimeout(() => {
-          if (typeof window.devicePixelRatio === 'number' && window.devicePixelRatio > 0) {
-            baseDevicePixelRatio = window.devicePixelRatio;
-          }
-          updateNativeZoomTracking();
-          syncZoomLowResMode();
-        }, 150);
-      } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
-        scheduleZoomCheck(120);
-      }
+  if (!isSharePreview && typeof attachEditorZoom === 'function') {
+    attachEditorZoom({
+      ui,
+      storage,
+      getViewMode: () => viewMode,
+      isPageMode,
+      isOverlayOpen,
+      isTextInsertionMode,
+      stepViewMode,
+      getViewportZoomScale,
+      setBaseDevicePixelRatio,
+      setLowResMode,
+      syncZoomLowResMode,
+      scheduleZoomCheck,
     });
-  }
-
-  function formatStorageGb(bytes) {
-    if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return '-';
-    if (bytes <= 0) return '0';
-    const gb = bytes / 1_000_000_000;
-    if (gb < 0.01) return gb.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
-    return gb.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
   }
 
   function renderR2Usage(data) {
@@ -12954,7 +12748,7 @@
           '-/10 GB',
           '-/1000000 writes',
           '-/10000000 reads',
-          '-/5000 transforms',
+          '-/5000 unique transforms',
         ].join('\n')
       );
       return;
@@ -12968,7 +12762,7 @@
       `${formatStorageGb(data.storageBytes)}/${limitGb} GB`,
       `${typeof data.writes === 'number' ? data.writes : '-'}/${writesLimit} writes`,
       `${typeof data.reads === 'number' ? data.reads : '-'}/${readsLimit} reads`,
-      `${typeof data.transformations === 'number' ? data.transformations : '-'}/${transformsLimit} transforms`,
+      `${typeof data.transformations === 'number' ? data.transformations : '-'}/${transformsLimit} unique transforms`,
     ];
 
     let detailText = '';
@@ -13027,8 +12821,7 @@
           (await storage.uploadLocalImagesInRoot(trashContainer));
         if (uploaded > 0) {
           syncStorageFromBooks();
-          history[historyIndex] = makeSnapshot();
-          saveToDB().catch(() => {});
+          replaceCurrentSnapshot({ immediateSave: true });
           pendingCloudSync = true;
         }
         if (pendingCloudSync) {

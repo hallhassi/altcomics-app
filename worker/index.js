@@ -219,6 +219,18 @@ function getBillingWindowStart(env, nowDate) {
   return new Date(nowDate.getTime() - 30 * 24 * 60 * 60 * 1000);
 }
 
+function getTransformationsWindowStart(env, nowDate) {
+  const cycleDay = Number(env.BILLING_CYCLE_DAY);
+  const year = nowDate.getUTCFullYear();
+  const month = nowDate.getUTCMonth();
+  if (Number.isInteger(cycleDay) && cycleDay >= 1 && cycleDay <= 28) {
+    return nowDate.getUTCDate() >= cycleDay
+      ? new Date(Date.UTC(year, month, cycleDay, 0, 0, 0))
+      : new Date(Date.UTC(year, month - 1, cycleDay, 0, 0, 0));
+  }
+  return new Date(Date.UTC(year, month, 1, 0, 0, 0));
+}
+
 async function getR2UsageReport(env) {
   const now = Date.now();
   if (graphqlUsageCache.data && now < graphqlUsageCache.expiresAt) {
@@ -240,6 +252,7 @@ async function getR2UsageReport(env) {
       readsLimit: FREE_READS_LIMIT,
       transformations: null,
       transformationsLimit: FREE_TRANSFORMATIONS_LIMIT,
+      transformationsSource: null,
       analyticsConfigured: false,
     };
   }
@@ -347,7 +360,14 @@ async function getR2UsageReport(env) {
     storageBytes = bucketUsageCache.bytes;
   }
 
-  const transformations = await getImageTransformationsCount(accountId, apiToken, opsStart, end);
+  const transformsStart = getTransformationsWindowStart(env, nowDate).toISOString();
+  const transformResult = await getImageTransformationsCount(
+    env,
+    accountId,
+    apiToken,
+    transformsStart,
+    end
+  );
 
   const report = {
     storageBytes,
@@ -356,8 +376,9 @@ async function getR2UsageReport(env) {
     writesLimit: FREE_WRITES_LIMIT,
     reads,
     readsLimit: FREE_READS_LIMIT,
-    transformations,
+    transformations: transformResult.count,
     transformationsLimit: FREE_TRANSFORMATIONS_LIMIT,
+    transformationsSource: transformResult.source,
     actions,
     analyticsConfigured: true,
   };
@@ -382,23 +403,30 @@ function isNumericGraphQLType(typeObj) {
   return /^(Int|Float|int\d*|uint\d*|float\d*|BigInt|Number)$/i.test(name);
 }
 
-function pickBestMetricField(fieldsList, requireKeyword = false) {
+function pickBestUniqueMetricField(fieldsList, allowGenericOnUniqueDataset = false) {
   const numeric = (fieldsList || []).filter((f) => isNumericGraphQLType(f.type));
   if (numeric.length === 0) return null;
-  const preferred = [
+  const uniquePreferred = [
     /unique.*transform/i,
-    /transform/i,
     /^uniques?$/i,
     /^uniqueImages$/i,
-    /^(requests|images|count|total|value)$/i,
+    /unique/i,
   ];
-  for (const re of preferred) {
+  for (const re of uniquePreferred) {
     const match = numeric.find((f) => re.test(f.name));
     if (match) return match;
   }
-  if (requireKeyword) return null;
+  if (!allowGenericOnUniqueDataset) return null;
+  const datasetPreferred = [
+    /transform/i,
+    /^(count|images|total|value)$/i,
+  ];
+  for (const re of datasetPreferred) {
+    const match = numeric.find((f) => re.test(f.name));
+    if (match) return match;
+  }
   const nonSize = numeric.find(
-    (f) => !/(byte|size|width|height|status|code|duration|latency|time|date|sample)/i.test(f.name)
+    (f) => !/(request|byte|size|width|height|status|code|duration|latency|time|date|sample)/i.test(f.name)
   );
   return nonSize || null;
 }
@@ -418,10 +446,58 @@ async function runCloudflareGraphQL(apiToken, query, variables = {}) {
   return body.data || null;
 }
 
-async function buildTransformationsSpec(apiToken, field) {
+let cachedZoneId = undefined;
+
+async function resolveCloudflareZoneId(env, apiToken) {
+  const explicit = (env.CF_ZONE_ID || '').trim().replace(/^["']|["']$/g, '');
+  if (explicit) return explicit;
+  if (cachedZoneId !== undefined) return cachedZoneId;
+
+  const candidateHosts = [];
+  for (const rawUrl of [env.PUBLIC_BASE_URL, env.SITE_BASE_URL]) {
+    if (!rawUrl) continue;
+    try {
+      const host = new URL(String(rawUrl).trim()).hostname.toLowerCase();
+      if (!host) continue;
+      const parts = host.split('.');
+      if (parts.length >= 2) {
+        const root = parts.slice(-2).join('.');
+        if (!candidateHosts.includes(root)) candidateHosts.push(root);
+      }
+      if (!candidateHosts.includes(host)) candidateHosts.push(host);
+    } catch {}
+  }
+
+  for (const zoneName of candidateHosts) {
+    try {
+      const res = await fetch(
+        `https://api.cloudflare.com/client/v4/zones?name=${encodeURIComponent(zoneName)}&per_page=1`,
+        {
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+      if (!res.ok) continue;
+      const body = await res.json();
+      const id = body?.result?.[0]?.id;
+      if (id) {
+        cachedZoneId = id;
+        return id;
+      }
+    } catch {}
+  }
+
+  cachedZoneId = null;
+  return null;
+}
+
+async function buildTransformationsSpec(apiToken, field, scope) {
   const itemTypeName = unwrapGraphQLType(field.type).name;
   if (!itemTypeName) return null;
 
+  const isUniqueDataset = /unique/i.test(field.name);
   const filterArg = (field.args || []).find((a) => a.name === 'filter');
   const filterTypeName = filterArg ? unwrapGraphQLType(filterArg.type).name : null;
   const hasLimit = (field.args || []).some((a) => a.name === 'limit');
@@ -461,18 +537,38 @@ async function buildTransformationsSpec(apiToken, field) {
       break;
     }
   }
+  if (!filterSpec) {
+    if (filterFieldMap.has('date_geq')) {
+      filterSpec = {
+        startField: 'date_geq',
+        endField: null,
+        kind: 'date',
+        startType: filterFieldMap.get('date_geq'),
+        endType: null,
+      };
+    } else if (filterFieldMap.has('datetime_geq')) {
+      filterSpec = {
+        startField: 'datetime_geq',
+        endField: null,
+        kind: 'datetime',
+        startType: filterFieldMap.get('datetime_geq'),
+        endType: null,
+      };
+    }
+  }
 
   let selection = null;
   let valuePath = null;
 
   const strongDirect = itemFields.find(
-    (f) => isNumericGraphQLType(f.type) && /(unique.*transform|transform|^uniques?$)/i.test(f.name)
+    (f) => isNumericGraphQLType(f.type) && /(unique.*transform|unique.*image|^uniques?$)/i.test(f.name)
   );
   if (strongDirect) {
     selection = strongDirect.name;
     valuePath = [strongDirect.name];
   } else {
-    const containerNames = ['sum', 'uniq', 'max'];
+    // Always check `uniq` before `max`/`sum` so deduplicated unique counts are preferred over request sums.
+    const containerNames = isUniqueDataset ? ['uniq', 'max', 'sum'] : ['uniq', 'max', 'sum'];
     const containers = containerNames
       .map((name) => {
         const cf = itemFields.find((f) => f.name === name);
@@ -488,18 +584,20 @@ async function buildTransformationsSpec(apiToken, field) {
       const subData = await runCloudflareGraphQL(apiToken, `query { ${subQuery} }`);
       if (subData) {
         for (let idx = 0; idx < containers.length; idx++) {
-          const metric = pickBestMetricField(subData[`c${idx}`]?.fields || [], false);
+          const containerName = containers[idx].name;
+          const allowGeneric = isUniqueDataset || containerName === 'uniq';
+          const metric = pickBestUniqueMetricField(subData[`c${idx}`]?.fields || [], allowGeneric);
           if (metric) {
-            selection = `${containers[idx].name} { ${metric.name} }`;
-            valuePath = [containers[idx].name, metric.name];
+            selection = `${containerName} { ${metric.name} }`;
+            valuePath = [containerName, metric.name];
             break;
           }
         }
       }
     }
 
-    if (!selection) {
-      const fallbackDirect = pickBestMetricField(itemFields, false);
+    if (!selection && isUniqueDataset) {
+      const fallbackDirect = pickBestUniqueMetricField(itemFields, true);
       if (fallbackDirect) {
         selection = fallbackDirect.name;
         valuePath = [fallbackDirect.name];
@@ -509,28 +607,37 @@ async function buildTransformationsSpec(apiToken, field) {
 
   if (!selection || !valuePath) return null;
 
+  const aggregateMode =
+    /accumulated/i.test(field.name) || valuePath[0] === 'max' || valuePath[0] === 'uniq'
+      ? 'max'
+      : 'sum';
+
   return {
+    scope,
     fieldName: field.name,
     hasLimit,
     filterSpec,
     selection,
     valuePath,
-    aggregateMode: /accumulated/i.test(field.name) ? 'max' : 'sum',
+    aggregateMode,
+    sourceLabel: `${scope}.${field.name}:${valuePath.join('.')}`,
   };
 }
 
-async function discoverTransformationsSpecs(apiToken) {
-  const accountIntrospection = await runCloudflareGraphQL(
+async function discoverTransformationsSpecsForScope(apiToken, scope) {
+  const lowerName = scope === 'zone' ? 'zone' : 'account';
+  const upperName = scope === 'zone' ? 'Zone' : 'Account';
+  const introspection = await runCloudflareGraphQL(
     apiToken,
     `query {
-      lower: __type(name: "account") {
+      lower: __type(name: "${lowerName}") {
         fields {
           name
           args { name type { ${GQL_TYPE_SELECTION} } }
           type { ${GQL_TYPE_SELECTION} }
         }
       }
-      upper: __type(name: "Account") {
+      upper: __type(name: "${upperName}") {
         fields {
           name
           args { name type { ${GQL_TYPE_SELECTION} } }
@@ -540,7 +647,7 @@ async function discoverTransformationsSpecs(apiToken) {
     }`
   );
 
-  const fields = accountIntrospection?.lower?.fields || accountIntrospection?.upper?.fields || [];
+  const fields = introspection?.lower?.fields || introspection?.upper?.fields || [];
   if (fields.length === 0) return [];
 
   const preferredNames = [
@@ -548,6 +655,8 @@ async function discoverTransformationsSpecs(apiToken) {
     'imagesUniqueTransformationsAccumulatedSinceStartOfMonth',
     'imagesUniqueTransformationsAdaptiveGroups',
     'imagesUniqueTransformations1dGroups',
+    'imagesUniqueTransformations1mGroups',
+    'imagesUniqueGroups',
     'imagesTransformationsAdaptiveGroups',
     'imagesResizingRequests1dGroups',
     'imageResizingRequests1dGroups',
@@ -564,47 +673,55 @@ async function discoverTransformationsSpecs(apiToken) {
     }
   }
   for (const f of fields) {
-    if (!seen.has(f.name) && /image.*(transform|resiz)|unique.*transform/i.test(f.name)) {
+    if (!seen.has(f.name) && /unique.*transform|images?Unique|image.*(transform|resiz)/i.test(f.name)) {
       candidates.push(f);
       seen.add(f.name);
     }
   }
 
   const specs = [];
-  for (const candidate of candidates.slice(0, 6)) {
-    const spec = await buildTransformationsSpec(apiToken, candidate);
+  for (const candidate of candidates.slice(0, 8)) {
+    const spec = await buildTransformationsSpec(apiToken, candidate, scope);
     if (spec) specs.push(spec);
   }
   return specs;
 }
 
-async function queryTransformationsWithSpec(spec, accountId, apiToken, opsStart, end) {
+async function queryTransformationsWithSpec(spec, scopeTag, apiToken, windowStart, end) {
+  const isZone = spec.scope === 'zone';
+  const tagVarName = isZone ? 'zoneTag' : 'accountTag';
+  const rootField = isZone ? 'zones' : 'accounts';
   const argParts = [];
-  const varDefs = ['$accountTag: String!'];
-  const variables = { accountTag: accountId };
+  const varDefs = [`$${tagVarName}: String!`];
+  const variables = { [tagVarName]: scopeTag };
 
   if (spec.hasLimit) argParts.push('limit: 1000');
   if (spec.filterSpec) {
     const { startField, endField, startType, endType, kind } = spec.filterSpec;
-    varDefs.push(`$start: ${startType}!`, `$end: ${endType}!`);
-    argParts.push(`filter: { ${startField}: $start, ${endField}: $end }`);
+    varDefs.push(`$start: ${startType}!`);
+    const filterParts = [`${startField}: $start`];
+    if (endField && endType) {
+      varDefs.push(`$end: ${endType}!`);
+      filterParts.push(`${endField}: $end`);
+    }
+    argParts.push(`filter: { ${filterParts.join(', ')} }`);
 
     if (kind === 'date') {
-      variables.start = opsStart.slice(0, 10);
-      variables.end = end.slice(0, 10);
+      variables.start = windowStart.slice(0, 10);
+      if (endField) variables.end = end.slice(0, 10);
     } else if (kind === 'dateLt') {
       const nextDay = new Date(Date.parse(end) + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      variables.start = opsStart.slice(0, 10);
-      variables.end = nextDay;
+      variables.start = windowStart.slice(0, 10);
+      if (endField) variables.end = nextDay;
     } else if (kind === 'datetimeHour') {
-      variables.start = `${opsStart.slice(0, 13)}:00:00Z`;
-      variables.end = `${end.slice(0, 13)}:00:00Z`;
+      variables.start = `${windowStart.slice(0, 13)}:00:00Z`;
+      if (endField) variables.end = `${end.slice(0, 13)}:00:00Z`;
     } else if (kind === 'datetimeMinute') {
-      variables.start = `${opsStart.slice(0, 16)}:00Z`;
-      variables.end = `${end.slice(0, 16)}:00Z`;
+      variables.start = `${windowStart.slice(0, 16)}:00Z`;
+      if (endField) variables.end = `${end.slice(0, 16)}:00Z`;
     } else {
-      variables.start = opsStart;
-      variables.end = end;
+      variables.start = windowStart;
+      if (endField) variables.end = end;
     }
   }
 
@@ -612,7 +729,7 @@ async function queryTransformationsWithSpec(spec, accountId, apiToken, opsStart,
   const query = `
     query ImageTransformationsUsage(${varDefs.join(', ')}) {
       viewer {
-        accounts(filter: { accountTag: $accountTag }) {
+        ${rootField}(filter: { ${tagVarName}: $${tagVarName} }) {
           rows: ${spec.fieldName}${argsClause} {
             ${spec.selection}
           }
@@ -623,7 +740,7 @@ async function queryTransformationsWithSpec(spec, accountId, apiToken, opsStart,
 
   const data = await runCloudflareGraphQL(apiToken, query, variables);
   if (!data) return null;
-  const rawRows = data?.viewer?.accounts?.[0]?.rows;
+  const rawRows = data?.viewer?.[rootField]?.[0]?.rows;
   if (rawRows === null || rawRows === undefined) return null;
   const rows = Array.isArray(rawRows) ? rawRows : [rawRows];
 
@@ -640,38 +757,62 @@ async function queryTransformationsWithSpec(spec, accountId, apiToken, opsStart,
   return total;
 }
 
-async function getImageTransformationsCount(accountId, apiToken, opsStart, end) {
+async function getImageTransformationsCount(env, accountId, apiToken, windowStart, end) {
   try {
     if (transformationsSchemaCache) {
-      const cachedCount = await queryTransformationsWithSpec(
-        transformationsSchemaCache,
-        accountId,
-        apiToken,
-        opsStart,
-        end
-      );
-      if (typeof cachedCount === 'number') return cachedCount;
+      const scopeTag =
+        transformationsSchemaCache.scope === 'zone'
+          ? await resolveCloudflareZoneId(env, apiToken)
+          : accountId;
+      if (scopeTag) {
+        const cachedCount = await queryTransformationsWithSpec(
+          transformationsSchemaCache,
+          scopeTag,
+          apiToken,
+          windowStart,
+          end
+        );
+        if (typeof cachedCount === 'number') {
+          return { count: cachedCount, source: transformationsSchemaCache.sourceLabel };
+        }
+      }
       transformationsSchemaCache = null;
     }
 
-    const specs = await discoverTransformationsSpecs(apiToken);
     let fallbackZeroSpec = null;
-    for (const spec of specs) {
-      const count = await queryTransformationsWithSpec(spec, accountId, apiToken, opsStart, end);
+
+    const accountSpecs = await discoverTransformationsSpecsForScope(apiToken, 'account');
+    for (const spec of accountSpecs) {
+      const count = await queryTransformationsWithSpec(spec, accountId, apiToken, windowStart, end);
       if (typeof count !== 'number') continue;
       if (count > 0) {
         transformationsSchemaCache = spec;
-        return count;
+        return { count, source: spec.sourceLabel };
       }
       if (!fallbackZeroSpec) fallbackZeroSpec = spec;
     }
+
+    const zoneId = await resolveCloudflareZoneId(env, apiToken);
+    if (zoneId) {
+      const zoneSpecs = await discoverTransformationsSpecsForScope(apiToken, 'zone');
+      for (const spec of zoneSpecs) {
+        const count = await queryTransformationsWithSpec(spec, zoneId, apiToken, windowStart, end);
+        if (typeof count !== 'number') continue;
+        if (count > 0) {
+          transformationsSchemaCache = spec;
+          return { count, source: spec.sourceLabel };
+        }
+        if (!fallbackZeroSpec) fallbackZeroSpec = spec;
+      }
+    }
+
     if (fallbackZeroSpec) {
       transformationsSchemaCache = fallbackZeroSpec;
-      return 0;
+      return { count: 0, source: fallbackZeroSpec.sourceLabel };
     }
-    return null;
+    return { count: null, source: null };
   } catch {
-    return null;
+    return { count: null, source: null };
   }
 }
 
