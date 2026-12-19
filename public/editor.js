@@ -362,8 +362,13 @@
     const inMainBooks = !isStorage && !isTrash && !isBackups && !isShares;
     const hasStorageImgs = isStorage && getSelectedStorageImages().length > 0;
 
-    const showBook = (inMainBooks || hasStorageImgs) && viewMode === 'book';
-    const showGroup = (inMainBooks || hasStorageImgs) && viewMode === 'layout';
+    const availableModes = getAvailableViewModes();
+    const showBook =
+      (inMainBooks || hasStorageImgs) &&
+      (viewMode === 'book' || !availableModes.includes('book'));
+    const showGroup =
+      (inMainBooks || hasStorageImgs) &&
+      (viewMode === 'layout' || !availableModes.includes('layout'));
     const showSpread = inMainBooks && (viewMode === 'layout' || viewMode === 'spread' || viewMode === 'page');
     const showPage =
       (inMainBooks && (viewMode === 'layout' || viewMode === 'spread' || viewMode === 'page')) ||
@@ -1758,19 +1763,46 @@
     return 'book';
   }
 
-  function determineInitialViewMode() {
+  function getAvailableViewModes(bookEl = null) {
     const visibleBooks = getVisibleBooks();
-    if (visibleBooks.length > 1) return 'book';
-    const curBook = getCurrentBook() || visibleBooks[0] || null;
-    if (!curBook) return 'page';
-    const realSigs = getRealSignatures(curBook).filter(
-      (s) => !s.classList.contains('pending-new-sig')
-    );
-    const hasGroups = realSigs.some((s) => !s.classList.contains('ungrouped'));
-    if (hasGroups) return 'layout';
-    const pages = getBookPages(curBook);
-    if (pages.length <= 1) return 'page';
-    return 'spread';
+    const curBook = bookEl || getCurrentBook() || visibleBooks[0] || null;
+    const modes = [];
+    if (visibleBooks.length > 1) modes.push('book');
+    if (curBook) {
+      const realSigs = getRealSignatures(curBook);
+      const hasGroups = realSigs.some((s) => !s.classList.contains('ungrouped'));
+      if (hasGroups) modes.push('layout');
+      const pages = getBookPages(curBook);
+      if (pages.length > 1) modes.push('spread');
+    }
+    modes.push('page');
+    return modes;
+  }
+
+  function resolveAvailableViewMode(rawMode, bookEl = null) {
+    const normalized = normalizeViewModeName(rawMode);
+    if (isSharePreview) return normalized;
+    const available = getAvailableViewModes(bookEl);
+    if (available.includes(normalized)) return normalized;
+    const reqIdx = VIEW_MODES.indexOf(normalized);
+    const lower = available.find((m) => VIEW_MODES.indexOf(m) > reqIdx);
+    return lower || available[available.length - 1] || 'page';
+  }
+
+  function determineInitialViewMode(bookEl = null) {
+    return getAvailableViewModes(bookEl)[0] || 'page';
+  }
+
+  function ensureValidViewMode(opts = {}) {
+    if (isSharePreview || isOverlayOpen()) return false;
+    const available = getAvailableViewModes();
+    if (available.includes(viewMode)) {
+      syncViewModeButtons();
+      return false;
+    }
+    const fallback = resolveAvailableViewMode(viewMode);
+    setViewMode(fallback, opts);
+    return true;
   }
 
   function syncLocationLevelsCol(showLevels) {
@@ -1778,7 +1810,8 @@
     if (!showLevels) return;
     const curIdx = VIEW_MODES.indexOf(viewMode);
     if (curIdx <= 0) return;
-    const aboveLevels = VIEW_MODES.slice(0, curIdx).reverse();
+    const available = getAvailableViewModes();
+    const aboveLevels = available.filter((lvl) => VIEW_MODES.indexOf(lvl) < curIdx).reverse();
     for (const lvl of aboveLevels) {
       const btn = createDivButton('location-level-option', getViewModeDisplayName(lvl), {
         'aria-label': `Go up to ${getViewModeDisplayName(lvl)}`,
@@ -2205,9 +2238,13 @@
     });
 
     if (createdSig && booksContainer.contains(createdSig)) {
-      setCurrentSignature(createdSig);
-      setSelected(null);
-      scrollElementCenteredVerticalInstant(createdSig);
+      if (!isLayoutMode()) {
+        setViewMode('layout', { targetBook: bookEl, targetSig: createdSig });
+      } else {
+        setCurrentSignature(createdSig);
+        setSelected(null);
+        scrollElementCenteredVerticalInstant(createdSig);
+      }
     }
   }
 
@@ -2240,9 +2277,14 @@
       },
       () => {
         if (createdBook && booksContainer.contains(createdBook)) {
-          setCurrentBook(createdBook);
-          setSelected(null);
-          scrollBookCenteredHorizontalInstant(createdBook);
+          if (!isBookMode() && getVisibleBooks().length > 1) {
+            setViewMode('book', { targetBook: createdBook });
+          } else {
+            setCurrentBook(createdBook);
+            clearBookSubunitPreselect(createdBook);
+            setSelected(null);
+            scrollBookCenteredHorizontalInstant(createdBook);
+          }
         }
       }
     );
@@ -2539,7 +2581,9 @@
   }
 
   function setViewMode(rawNextMode, opts = {}) {
-    const nextMode = normalizeViewModeName(rawNextMode);
+    const targetBookForCheck =
+      opts.targetBook && booksContainer.contains(opts.targetBook) ? opts.targetBook : null;
+    const nextMode = resolveAvailableViewMode(rawNextMode, targetBookForCheck);
     if (!VIEW_MODES.includes(nextMode)) return;
     markProgrammaticScroll(240);
     locationSwitcher.classList.remove('open');
@@ -2739,7 +2783,12 @@
             : (targetItem && targetItem.closest && targetItem.closest('.signature:not(.newsignature)')) || null;
         setCurrentBook(targetBook, targetSig);
         if (targetItem) {
-          setCurrentGroupItem(targetItem);
+          if (targetItem.classList.contains('page') && isUngroupedPage(targetItem)) {
+            setCurrentPage(null);
+            setCurrentSpread(getSpreadPagesForPage(targetItem), true);
+          } else {
+            setCurrentGroupItem(targetItem);
+          }
         } else {
           setCurrentPage(null);
         }
@@ -2785,8 +2834,7 @@
       setCurrentSubpage(null);
       if (targetBook) {
         setCurrentBook(targetBook);
-        // Clear book-level subunit markers on fresh entry to book view
-        targetBook.querySelectorAll('.signature.currentsignature').forEach((s) => s.classList.remove('currentsignature'));
+        clearBookSubunitPreselect(targetBook);
         applyPostModeSelection();
         if (opts.useMemory && modeMemory.book.bookEl === targetBook) {
           booksContainer.scrollTo({ left: modeMemory.book.scrollLeft || 0, behavior: 'instant' });
@@ -2803,8 +2851,10 @@
   }
 
   function cycleViewMode() {
-    const idx = VIEW_MODES.indexOf(viewMode);
-    const nextMode = VIEW_MODES[(idx + 1) % VIEW_MODES.length];
+    const available = getAvailableViewModes();
+    if (available.length <= 1) return;
+    const idx = available.indexOf(viewMode);
+    const nextMode = available[(idx + 1) % available.length];
     setViewMode(nextMode, { useMemory: true });
   }
 
@@ -2863,8 +2913,12 @@
             }
           }
         }
-        setViewMode('layout', {
-          targetBook: targetBook || curBook,
+        const resolvedBook = targetBook || curBook;
+        const available = getAvailableViewModes(resolvedBook);
+        const nextMode = available.find((m) => VIEW_MODES.indexOf(m) > VIEW_MODES.indexOf('book'));
+        if (!nextMode) return false;
+        setViewMode(nextMode, {
+          targetBook: resolvedBook,
           targetSig,
           targetPage,
           anchorViewportY,
@@ -2873,6 +2927,9 @@
       }
 
       if (viewMode === 'layout') {
+        const available = getAvailableViewModes(curBook);
+        const nextMode = available.find((m) => VIEW_MODES.indexOf(m) > VIEW_MODES.indexOf('layout'));
+        if (!nextMode) return false;
         let targetSig = null;
         let targetPage = null;
         if (hasPoint && curBook) {
@@ -2907,7 +2964,7 @@
         if (targetSig && targetSig.classList.contains('pending-new-sig')) {
           commitPendingNewSignatures(false);
         }
-        setViewMode('spread', { targetBook: curBook, targetSig, targetPage, anchorViewportY });
+        setViewMode(nextMode, { targetBook: curBook, targetSig, targetPage, anchorViewportY });
         return true;
       }
 
@@ -2934,28 +2991,18 @@
       return false;
     }
 
-    // Zooming out (direction < 0)
-    if (viewMode === 'page') {
-      const hitPage = hasPoint && curBook ? getPageAtPoint(curBook, clientX, clientY) : null;
-      const selPage =
-        selectedEl && selectedEl.closest ? selectedEl.closest('.page:not(.ghost)') : null;
-      const refPage =
-        hitPage || selPage || getCurrentPage(curBook) || getCurrentEditableSpreadPagesInView()[0] || null;
-      const targetSubpage =
-        selectedEl && curBook && curBook.contains(selectedEl) &&
-        (selectedEl.tagName === 'IMG' || (selectedEl.matches && selectedEl.matches(INPUT_SELECTOR)))
-          ? selectedEl
-          : getExplicitCurrentSubpage(curBook);
-      setViewMode('spread', {
-        targetBook: curBook,
-        targetPage: refPage,
-        targetSubpage,
-        anchorViewportY,
-      });
+    // Zooming out (direction < 0): step to the nearest higher available view mode
+    const available = getAvailableViewModes(curBook);
+    const curModeIdx = VIEW_MODES.indexOf(viewMode);
+    const prevMode = [...available].reverse().find((m) => VIEW_MODES.indexOf(m) < curModeIdx);
+    if (!prevMode) return false;
+
+    if (prevMode === 'book') {
+      setViewMode('book', { targetBook: curBook });
       return true;
     }
 
-    if (viewMode === 'spread') {
+    if (prevMode === 'layout') {
       const hitPage = hasPoint && curBook ? getPageAtPoint(curBook, clientX, clientY) : null;
       const selPage =
         selectedEl && selectedEl.closest ? selectedEl.closest('.page:not(.ghost)') : null;
@@ -2973,8 +3020,23 @@
       return true;
     }
 
-    if (viewMode === 'layout') {
-      setViewMode('book', { targetBook: curBook });
+    if (prevMode === 'spread') {
+      const hitPage = hasPoint && curBook ? getPageAtPoint(curBook, clientX, clientY) : null;
+      const selPage =
+        selectedEl && selectedEl.closest ? selectedEl.closest('.page:not(.ghost)') : null;
+      const refPage =
+        hitPage || selPage || getCurrentPage(curBook) || getCurrentEditableSpreadPagesInView()[0] || null;
+      const targetSubpage =
+        selectedEl && curBook && curBook.contains(selectedEl) &&
+        (selectedEl.tagName === 'IMG' || (selectedEl.matches && selectedEl.matches(INPUT_SELECTOR)))
+          ? selectedEl
+          : getExplicitCurrentSubpage(curBook);
+      setViewMode('spread', {
+        targetBook: curBook,
+        targetPage: refPage,
+        targetSubpage,
+        anchorViewportY,
+      });
       return true;
     }
 
@@ -3495,6 +3557,7 @@
       if (bestBook) {
         if (bestBook !== getCurrentBook()) {
           setCurrentBook(bestBook);
+          clearBookSubunitPreselect(bestBook);
           syncSelectionActionsUI();
         }
         if (stickyShift && bestBook !== selectionFocus) {
@@ -3521,18 +3584,47 @@
         }
         return;
       }
-      const items = getGroupViewItems(curBook);
-      if (items.length === 0) return;
-      const bestItem = findClosestItemToViewportCenter(items, centerY);
-      if (bestItem) {
-        const curSpread = getExplicitCurrentGroupSpread(curBook);
-        const alreadyInSpread = curSpread.length > 0 && curSpread.includes(bestItem);
-        if (!alreadyInSpread && bestItem !== getCurrentGroupItem(curBook)) {
-          setCurrentGroupItem(bestItem);
-          syncSelectionActionsUI();
+      const units = getGroupViewSpreadUnits(curBook);
+      if (units.length === 0) return;
+      let bestUnit = null;
+      let bestDist = Infinity;
+      for (const u of units) {
+        const r =
+          u.kind === 'spread'
+            ? getVisualSpreadRect(u.pages)
+            : u.anchor && u.anchor.getBoundingClientRect
+              ? u.anchor.getBoundingClientRect()
+              : null;
+        if (!r || r.height <= 0) continue;
+        const dist = Math.abs((r.top + r.bottom) / 2 - centerY);
+        if (dist < bestDist - 4) {
+          bestDist = dist;
+          bestUnit = u;
         }
-        if (stickyShift && bestItem !== selectionFocus) {
-          selectRangeTo(bestItem, 'after', null, stickyCtrl);
+      }
+      if (bestUnit) {
+        if (bestUnit.kind === 'spread') {
+          const curSpread = getExplicitCurrentGroupSpread(curBook);
+          const sameSpread =
+            curSpread.length === bestUnit.pages.length &&
+            bestUnit.pages.every((p, i) => curSpread[i] === p);
+          if (!sameSpread || getExplicitCurrentPage(curBook)) {
+            setCurrentPage(null);
+            setCurrentSpread(bestUnit.pages, true);
+            syncSelectionActionsUI();
+          }
+          const endPage = bestUnit.pages[bestUnit.pages.length - 1];
+          if (stickyShift && endPage && endPage !== selectionFocus) {
+            selectRangeTo(endPage, 'after', null, stickyCtrl);
+          }
+        } else {
+          if (bestUnit.el !== getCurrentGroupItem(curBook) || getExplicitCurrentGroupSpread(curBook).length > 0) {
+            setCurrentGroupItem(bestUnit.el);
+            syncSelectionActionsUI();
+          }
+          if (stickyShift && bestUnit.el !== selectionFocus) {
+            selectRangeTo(bestUnit.el, 'after', null, stickyCtrl);
+          }
         }
       }
       return;
@@ -3611,8 +3703,9 @@
           setCurrentSubpage(null);
           syncSelectionActionsUI();
         }
-        if (stickyShift && bestPage && bestPage !== selectionFocus) {
-          selectRangeTo(bestGroup[bestGroup.length - 1], 'after', null, true);
+        const targetEnd = bestGroup[bestGroup.length - 1];
+        if (stickyShift && targetEnd && targetEnd !== selectionFocus) {
+          selectRangeTo(targetEnd, 'after', null, true);
         }
       }
     }
@@ -3976,6 +4069,7 @@
     syncBookButtons();
     syncStorageFromBooks();
     if (afterSync) afterSync();
+    ensureValidViewMode();
     syncClassSelectionUI();
     syncSpreadToggleUI();
     syncPageNumbersToggleUI();
@@ -4163,6 +4257,7 @@
     if (index < 0 || index >= history.length) return;
     historyIndex = index;
     applySnapshot(history[historyIndex]);
+    ensureValidViewMode();
     syncHistoryButtonsUI();
     scheduleSaveToDB();
   }
@@ -4569,11 +4664,7 @@
     ) {
       return true;
     }
-    if (
-      curBook.querySelector(
-        '.signature:not(.newsignature):not(.ungrouped) > .page.currentpage:not(.ghost)'
-      )
-    ) {
+    if (curBook.querySelector('.signature:not(.newsignature) > .page.currentpage:not(.ghost)')) {
       return true;
     }
     if (
@@ -4705,12 +4796,12 @@
     if (isGroupMode()) {
       const curBook = getCurrentBook();
       if (!curBook) return false;
-      const explicitGroupedPage = curBook.querySelector(
-        '.signature:not(.newsignature):not(.ungrouped) > .page.currentpage:not(.ghost)'
+      const explicitPage = curBook.querySelector(
+        '.signature:not(.newsignature) > .page.currentpage:not(.ghost)'
       );
-      if (explicitGroupedPage) {
-        return toggleSelectElements([explicitGroupedPage], () =>
-          setCurrentGroupItem(explicitGroupedPage)
+      if (explicitPage) {
+        return toggleSelectElements([explicitPage], () =>
+          setCurrentGroupItem(explicitPage)
         );
       }
       const curSpread = getExplicitCurrentGroupSpread(curBook);
@@ -7132,6 +7223,7 @@
         const prevFocusEl = continuingFromFocus ? selectionFocus : null;
         extendSelectionRangeOnChain(books, anchorEl, prevFocusEl, nextBook, true);
         setCurrentBook(nextBook);
+        clearBookSubunitPreselect(nextBook);
         scrollBookCenteredHorizontalInstant(nextBook);
       }
       return true;
@@ -7140,6 +7232,7 @@
       if (delta > 0) {
         setBeforeFirst(false);
         setCurrentBook(books[0]);
+        clearBookSubunitPreselect(books[0]);
         scrollBookCenteredHorizontalInstant(books[0]);
       }
       return true;
@@ -7209,44 +7302,14 @@
   function navigateGroupItemsByDelta(delta, extend = false) {
     const curBook = getCurrentBook();
     if (!curBook) return false;
+    if (!extend && getPendingNewSignatures().length > 0) {
+      commitPendingNewSignatures(false);
+    }
+    const pages = getBookPages(curBook);
+    if (pages.length === 0) return false;
 
-    if (isGroupModePageContext(curBook)) {
-      if (!extend && getPendingNewSignatures().length > 0) {
-        commitPendingNewSignatures(false);
-      }
-      const pages = getBookPages(curBook);
-      if (pages.length === 0) return false;
-      const curExplicitPage = getExplicitCurrentPage(curBook);
-      const curExplicitSpread = getCurrentSpread(curBook);
-      const curPage =
-        (curExplicitPage && pages.includes(curExplicitPage) ? curExplicitPage : null) ||
-        (curExplicitSpread.length > 0 && pages.includes(curExplicitSpread[0])
-          ? curExplicitSpread[0]
-          : null) ||
-        (selectionFocus && pages.includes(selectionFocus) ? selectionFocus : null) ||
-        (selectedEl && pages.includes(selectedEl) ? selectedEl : null) ||
-        pages[0];
-      const curIdx = Math.max(0, pages.indexOf(curPage));
-
-      if (extend) {
-        setBeforeFirst(false);
-        const nextPage = pages[Math.max(0, Math.min(pages.length - 1, curIdx + delta))];
-        if (nextPage) {
-          const hasPageSel = selectedEls.length > 0 && selectedEls.every((el) => pages.includes(el));
-          const continuingFromFocus = hasPageSel && selectionFocus === curPage;
-          const anchorEl =
-            continuingFromFocus && selectionAnchor && pages.includes(selectionAnchor)
-              ? selectionAnchor
-              : curPage;
-          const prevFocusEl = continuingFromFocus ? selectionFocus : null;
-          extendSelectionRangeOnChain(pages, anchorEl, prevFocusEl, nextPage, true);
-          setCurrentGroupItem(nextPage);
-          scrollElementCenteredVerticalInstant(nextPage);
-        }
-        syncSelectionActionsUI();
-        return true;
-      }
-
+    const explicitPage = getExplicitCurrentPage(curBook);
+    if (!explicitPage && !extend) {
       if (isBeforeFirst) {
         if (delta > 0) {
           setBeforeFirst(false);
@@ -7256,91 +7319,86 @@
         }
         return true;
       }
-
-      if (curIdx === 0 && delta < 0) {
-        setBeforeFirst(true);
-        scrollElementCenteredVerticalInstant(pages[0]);
-        syncSelectionActionsUI();
-        return true;
+      const curSpread = getExplicitCurrentGroupSpread(curBook);
+      if (curSpread.length > 0) {
+        const entryPage = delta >= 0 ? curSpread[0] : curSpread[curSpread.length - 1];
+        if (entryPage && pages.includes(entryPage)) {
+          setCurrentGroupItem(entryPage);
+          scrollElementCenteredVerticalInstant(entryPage);
+          syncSelectionActionsUI();
+          return true;
+        }
       }
-
-      const nextPage = pages[Math.max(0, Math.min(pages.length - 1, curIdx + delta))];
-      if (nextPage) {
-        setCurrentGroupItem(nextPage);
-        scrollElementCenteredVerticalInstant(nextPage);
-        syncSelectionActionsUI();
+      const curItem = getCurrentGroupItem(curBook);
+      if (curItem && isGroupedSignature(curItem)) {
+        const sigPages = getRealPages(curItem);
+        if (sigPages.length > 0) {
+          const entryPage = delta >= 0 ? sigPages[0] : sigPages[sigPages.length - 1];
+          setCurrentGroupItem(entryPage);
+          scrollElementCenteredVerticalInstant(entryPage);
+          syncSelectionActionsUI();
+          return true;
+        }
       }
-      return true;
     }
 
-    const items = getGroupViewItems(curBook);
-    if (items.length === 0) return false;
+    const curSpread = getExplicitCurrentGroupSpread(curBook);
+    const curItem = getCurrentGroupItem(curBook);
+    const curItemFallbackPage =
+      curItem && curItem.classList.contains('page') && pages.includes(curItem)
+        ? curItem
+        : curItem && isGroupedSignature(curItem)
+          ? getRealPages(curItem)[0] || null
+          : null;
+    const curPage =
+      (explicitPage && pages.includes(explicitPage) ? explicitPage : null) ||
+      (curSpread.length > 0 && pages.includes(curSpread[0]) ? curSpread[0] : null) ||
+      (selectionFocus && pages.includes(selectionFocus) ? selectionFocus : null) ||
+      (selectedEl && pages.includes(selectedEl) ? selectedEl : null) ||
+      curItemFallbackPage ||
+      pages[0];
+    const curIdx = Math.max(0, pages.indexOf(curPage));
+
     if (extend) {
       setBeforeFirst(false);
-      const hasItemSelection =
-        selectedEls.length > 0 && selectedEls.every((el) => items.includes(el));
-      const curItem =
-        getCurrentGroupItem(curBook) ||
-        (hasItemSelection && selectionFocus && items.includes(selectionFocus) ? selectionFocus : null) ||
-        items[0];
-      const curIdx = Math.max(0, items.indexOf(curItem));
-      const nextItem = items[Math.max(0, Math.min(items.length - 1, curIdx + delta))];
-      if (nextItem) {
-        const continuingFromFocus = hasItemSelection && selectionFocus === curItem;
+      const nextPage = pages[Math.max(0, Math.min(pages.length - 1, curIdx + delta))];
+      if (nextPage) {
+        const hasPageSel = selectedEls.length > 0 && selectedEls.every((el) => pages.includes(el));
+        const continuingFromFocus = hasPageSel && selectionFocus === curPage;
         const anchorEl =
-          continuingFromFocus && selectionAnchor && items.includes(selectionAnchor)
+          continuingFromFocus && selectionAnchor && pages.includes(selectionAnchor)
             ? selectionAnchor
-            : curItem;
+            : curPage;
         const prevFocusEl = continuingFromFocus ? selectionFocus : null;
-        extendSelectionRangeOnChain(items, anchorEl, prevFocusEl, nextItem, true);
-        setCurrentGroupItem(nextItem);
-        scrollElementCenteredVerticalInstant(nextItem);
+        extendSelectionRangeOnChain(pages, anchorEl, prevFocusEl, nextPage, true);
+        setCurrentGroupItem(nextPage);
+        scrollElementCenteredVerticalInstant(nextPage);
       }
       syncSelectionActionsUI();
       return true;
     }
-    if (getPendingNewSignatures().length > 0) {
-      commitPendingNewSignatures(false);
-    }
-    const liveItems = getGroupViewItems(curBook);
-    if (liveItems.length === 0) return false;
+
     if (isBeforeFirst) {
       if (delta > 0) {
         setBeforeFirst(false);
-        setCurrentGroupItem(liveItems[0]);
-        scrollElementCenteredVerticalInstant(liveItems[0]);
+        setCurrentGroupItem(pages[0]);
+        scrollElementCenteredVerticalInstant(pages[0]);
         syncSelectionActionsUI();
       }
       return true;
     }
-    const curSpread = getExplicitCurrentGroupSpread(curBook);
-    const curSinglePage = curBook.querySelector('.signature.ungrouped > .page.currentpage:not(.ghost)');
-    if (!curSinglePage && curSpread.length > 1) {
-      const entryItem = delta >= 0 ? curSpread[0] : curSpread[curSpread.length - 1];
-      if (entryItem && liveItems.includes(entryItem)) {
-        setCurrentGroupItem(entryItem);
-        scrollElementCenteredVerticalInstant(entryItem);
-        syncSelectionActionsUI();
-        return true;
-      }
-    }
-    const target = selectedEl && isManagedElement(selectedEl) ? selectedEl : null;
-    const refItem =
-      getCurrentGroupItem(curBook) ||
-      (selectionFocus && liveItems.includes(selectionFocus) ? selectionFocus : null) ||
-      (target && liveItems.includes(target) ? target : null);
-    const curIdx = refItem ? liveItems.indexOf(refItem) : 0;
-    const safeIdx = curIdx >= 0 ? curIdx : 0;
-    if (safeIdx === 0 && delta < 0) {
+
+    if (curIdx === 0 && delta < 0) {
       setBeforeFirst(true);
-      scrollElementCenteredVerticalInstant(liveItems[0]);
+      scrollElementCenteredVerticalInstant(pages[0]);
       syncSelectionActionsUI();
       return true;
     }
-    const nextItem = liveItems[Math.max(0, Math.min(liveItems.length - 1, safeIdx + delta))];
-    if (nextItem) {
-      setCurrentGroupItem(nextItem);
-      scrollElementCenteredVerticalInstant(nextItem);
+
+    const nextPage = pages[Math.max(0, Math.min(pages.length - 1, curIdx + delta))];
+    if (nextPage) {
+      setCurrentGroupItem(nextPage);
+      scrollElementCenteredVerticalInstant(nextPage);
       syncSelectionActionsUI();
     }
     return true;
@@ -7351,80 +7409,6 @@
     if (!curBook) return false;
     if (!extend && getPendingNewSignatures().length > 0) {
       commitPendingNewSignatures(false);
-    }
-
-    if (isGroupModePageContext(curBook)) {
-      const pages = getBookPages(curBook);
-      const spreads = getVisualSpreads(curBook);
-      if (pages.length === 0 || spreads.length === 0) return false;
-      const curExplicitPage = getExplicitCurrentPage(curBook);
-      const curExplicitSpread = getCurrentSpread(curBook);
-      const curPage =
-        (curExplicitPage && pages.includes(curExplicitPage) ? curExplicitPage : null) ||
-        (curExplicitSpread.length > 0 && pages.includes(curExplicitSpread[0])
-          ? curExplicitSpread[0]
-          : null) ||
-        (selectionFocus && pages.includes(selectionFocus) ? selectionFocus : null) ||
-        (selectedEl && pages.includes(selectedEl) ? selectedEl : null) ||
-        pages[0];
-      const curSpreadIdx = spreads.findIndex((sp) => sp.includes(curPage));
-      const safeSpreadIdx = curSpreadIdx >= 0 ? curSpreadIdx : 0;
-
-      const pickPageInSpread = (spread, prefCol, dir) => {
-        if (!spread || spread.length === 0) return null;
-        if (spread.length === 1) return spread[0];
-        if (prefCol) {
-          const match = spread.find((p) => getPageGridCol(p) === prefCol);
-          if (match) return match;
-        }
-        return dir > 0 ? spread[spread.length - 1] : spread[0];
-      };
-
-      if (extend) {
-        setBeforeFirst(false);
-        const nextSpreadIdx = Math.max(0, Math.min(spreads.length - 1, safeSpreadIdx + delta));
-        const nextPage = pickPageInSpread(spreads[nextSpreadIdx], getPageGridCol(curPage), delta);
-        if (nextPage) {
-          const hasPageSel = selectedEls.length > 0 && selectedEls.every((el) => pages.includes(el));
-          const continuingFromFocus = hasPageSel && selectionFocus === curPage;
-          const anchorEl =
-            continuingFromFocus && selectionAnchor && pages.includes(selectionAnchor)
-              ? selectionAnchor
-              : curPage;
-          const prevFocusEl = continuingFromFocus ? selectionFocus : null;
-          extendSelectionRangeOnChain(pages, anchorEl, prevFocusEl, nextPage, true);
-          setCurrentGroupItem(nextPage);
-          scrollElementCenteredVerticalInstant(nextPage);
-        }
-        syncSelectionActionsUI();
-        return true;
-      }
-
-      if (isBeforeFirst) {
-        if (delta > 0) {
-          setBeforeFirst(false);
-          setCurrentGroupItem(pages[0]);
-          scrollElementCenteredVerticalInstant(pages[0]);
-          syncSelectionActionsUI();
-        }
-        return true;
-      }
-
-      if (safeSpreadIdx === 0 && delta < 0) {
-        setBeforeFirst(true);
-        scrollElementCenteredVerticalInstant(pages[0]);
-        syncSelectionActionsUI();
-        return true;
-      }
-
-      const nextSpread = spreads[Math.max(0, Math.min(spreads.length - 1, safeSpreadIdx + delta))];
-      const nextPage = pickPageInSpread(nextSpread, getPageGridCol(curPage), delta);
-      if (nextPage) {
-        setCurrentGroupItem(nextPage);
-        scrollElementCenteredVerticalInstant(nextPage);
-        syncSelectionActionsUI();
-      }
-      return true;
     }
 
     const units = getGroupViewSpreadUnits(curBook);
@@ -7457,7 +7441,10 @@
     if (extend) {
       setBeforeFirst(false);
       const curSpread = getExplicitCurrentGroupSpread(curBook);
-      const curItem = (curSpread.length > 0 ? curSpread[0] : null) || getCurrentGroupItem(curBook);
+      const curItem =
+        getExplicitCurrentPage(curBook) ||
+        (curSpread.length > 0 ? curSpread[0] : null) ||
+        getCurrentGroupItem(curBook);
       const allItems = getGroupViewItems(curBook);
       const hasSel = selectedEls.length > 0 && selectedEls.every((el) => allItems.includes(el));
       const curUnitIdx = findUnitIdx(curItem || units[0].anchor);
@@ -7519,6 +7506,7 @@
 
     const curSpread = getExplicitCurrentGroupSpread(curBook);
     const refItem =
+      getExplicitCurrentPage(curBook) ||
       (curSpread.length > 0 ? curSpread[0] : null) ||
       getCurrentGroupItem(curBook) ||
       (selectionFocus && curBook.contains(selectionFocus) ? selectionFocus : null) ||
@@ -7540,16 +7528,10 @@
     return true;
   }
 
-  function navigateElementsSpreadsByDelta(delta, extend = false, opts = {}) {
-    const makeSpreadCurrent = Boolean(opts && opts.makeSpreadCurrent);
+  function navigateElementsSpreadsByDelta(delta, extend = false) {
     const curBook = getCurrentBook();
     const spreads = curBook ? getViewportVisualGroups(curBook) : [];
     if (spreads.length === 0) return false;
-
-    const getSpreadElements = (spreadPages) =>
-      spreadPages.flatMap((p) =>
-        Array.from(p.children).filter((c) => c.tagName === 'IMG' || (c.matches && c.matches(INPUT_SELECTOR)))
-      );
 
     const findSpreadIndexForEl = (el) => {
       if (!el) return -1;
@@ -7562,8 +7544,8 @@
 
     if (extend) {
       setBeforeFirst(false);
-      const allBookSubEls = spreads.flatMap(getSpreadElements);
-      const hasSel = selectedEls.length > 0 && selectedEls.every((el) => allBookSubEls.includes(el));
+      const allSpreadPages = spreads.flat();
+      const hasSel = selectedEls.length > 0 && selectedEls.every((el) => allSpreadPages.includes(el));
       const curSpreadRef = getCurrentSpread(curBook)[0] || null;
       const curCursorEl =
         getExplicitCurrentSubpage(curBook) ||
@@ -7584,43 +7566,28 @@
       const lo = Math.min(aIdx, nextIdx);
       const hi = Math.max(aIdx, nextIdx);
       const nextSpread = spreads[nextIdx];
-      const rangeEls = spreads.slice(lo, hi + 1).flatMap(getSpreadElements);
-      const nextSpreadEls = getSpreadElements(nextSpread);
-      const anchorSpreadEls = getSpreadElements(spreads[aIdx]);
+      const anchorSpread = spreads[aIdx];
+      const rangePages = spreads.slice(lo, hi + 1).flat();
       setCurrentPage(nextSpread[0]);
-      setCurrentSpread(nextSpread);
-      setCurrentSubpage(makeSpreadCurrent ? null : nextSpreadEls[0] || null);
-      if (rangeEls.length > 0) {
+      setCurrentSpread(nextSpread, true);
+      setCurrentSubpage(null);
+      if (rangePages.length > 0) {
         const nextAnchor =
-          anchorEl && rangeEls.includes(anchorEl)
+          anchorEl && rangePages.includes(anchorEl)
             ? anchorEl
-            : anchorSpreadEls.length > 0
-              ? nextIdx < aIdx
-                ? anchorSpreadEls[anchorSpreadEls.length - 1]
-                : anchorSpreadEls[0]
-              : nextIdx < aIdx
-                ? rangeEls[rangeEls.length - 1]
-                : rangeEls[0];
+            : nextIdx < aIdx
+              ? anchorSpread[anchorSpread.length - 1]
+              : anchorSpread[0];
         const focusEl =
-          nextSpreadEls.length > 0
-            ? nextIdx >= aIdx
-              ? nextSpreadEls[nextSpreadEls.length - 1]
-              : nextSpreadEls[0]
-            : nextIdx >= aIdx
-              ? rangeEls[rangeEls.length - 1]
-              : rangeEls[0];
-        let nextEls = rangeEls;
+          nextIdx >= aIdx ? nextSpread[nextSpread.length - 1] : nextSpread[0];
+        let nextEls = rangePages;
         if (hasSel) {
-          const rangeSet = new Set(rangeEls);
+          const rangeSet = new Set(rangePages);
           const prevRangeSet = continuingFromFocus
-            ? new Set(
-                spreads
-                  .slice(Math.min(aIdx, fIdx), Math.max(aIdx, fIdx) + 1)
-                  .flatMap(getSpreadElements)
-              )
+            ? new Set(spreads.slice(Math.min(aIdx, fIdx), Math.max(aIdx, fIdx) + 1).flat())
             : new Set();
           const existingSet = new Set(selectedEls);
-          nextEls = allBookSubEls.filter(
+          nextEls = allSpreadPages.filter(
             (el) => rangeSet.has(el) || (existingSet.has(el) && !prevRangeSet.has(el))
           );
         }
@@ -7636,9 +7603,8 @@
         setBeforeFirst(false);
         const firstSpread = spreads[0];
         setCurrentPage(firstSpread[0]);
-        setCurrentSpread(firstSpread);
-        const firstEl = makeSpreadCurrent ? null : getSpreadElements(firstSpread)[0] || null;
-        setCurrentSubpage(firstEl);
+        setCurrentSpread(firstSpread, true);
+        setCurrentSubpage(null);
         scrollSpreadPagesIntoViewInstant(firstSpread);
         syncSelectionActionsUI();
       }
@@ -7663,9 +7629,8 @@
     const nextSpread = spreads[Math.max(0, Math.min(spreads.length - 1, safeIdx + delta))];
     if (nextSpread) {
       setCurrentPage(nextSpread[0]);
-      setCurrentSpread(nextSpread);
-      const nextEls = getSpreadElements(nextSpread);
-      setCurrentSubpage(makeSpreadCurrent ? null : nextEls[0] || null);
+      setCurrentSpread(nextSpread, true);
+      setCurrentSubpage(null);
       scrollSpreadPagesIntoViewInstant(nextSpread);
       syncSelectionActionsUI();
     }
@@ -7818,26 +7783,33 @@
 
     const explicitSub = getExplicitCurrentSubpage(curBook);
     if (!explicitSub) {
-      const curPage = getExplicitCurrentPage(curBook);
-      if (curPage) {
-        const pageItems = Array.from(curPage.children).filter(
-          (c) => c.tagName === 'IMG' || (c.matches && c.matches(INPUT_SELECTOR))
+      const scopePages = isSpreadMode()
+        ? getCurrentSpread(curBook)
+        : getExplicitCurrentPage(curBook)
+          ? [getExplicitCurrentPage(curBook)]
+          : [];
+      if (scopePages.length > 0) {
+        const scopeItems = scopePages.flatMap((p) =>
+          Array.from(p.children).filter(
+            (c) => c.tagName === 'IMG' || (c.matches && c.matches(INPUT_SELECTOR))
+          )
         );
-        if (pageItems.length > 0) {
-          const entryItem = delta >= 0 ? pageItems[0] : pageItems[pageItems.length - 1];
+        if (scopeItems.length > 0) {
+          const entryItem = delta >= 0 ? scopeItems[0] : scopeItems[scopeItems.length - 1];
           setCurrentSubpage(entryItem);
           scrollSubpageContextCentered(entryItem);
           syncSelectionActionsUI();
           return true;
         }
+        const boundaryPage = delta > 0 ? scopePages[scopePages.length - 1] : scopePages[0];
         let neighborItem = null;
         if (delta > 0) {
           neighborItem =
-            items.find((it) => Boolean(curPage.compareDocumentPosition(it) & Node.DOCUMENT_POSITION_FOLLOWING)) ||
+            items.find((it) => Boolean(boundaryPage.compareDocumentPosition(it) & Node.DOCUMENT_POSITION_FOLLOWING)) ||
             items[items.length - 1];
         } else {
           for (let i = items.length - 1; i >= 0; i--) {
-            if (curPage.compareDocumentPosition(items[i]) & Node.DOCUMENT_POSITION_PRECEDING) {
+            if (boundaryPage.compareDocumentPosition(items[i]) & Node.DOCUMENT_POSITION_PRECEDING) {
               neighborItem = items[i];
               break;
             }
@@ -7856,16 +7828,10 @@
           return true;
         }
       }
-      const curSpread = getCurrentSpread(curBook);
-      const spreadItems = curSpread.flatMap((p) =>
-        Array.from(p.children).filter(
-          (c) => c.tagName === 'IMG' || (c.matches && c.matches(INPUT_SELECTOR))
-        )
-      );
-      if (spreadItems.length > 0) {
-        const entryItem = delta >= 0 ? spreadItems[0] : spreadItems[spreadItems.length - 1];
-        setCurrentSubpage(entryItem);
-        scrollSubpageContextCentered(entryItem);
+      const fallbackItem = delta >= 0 ? items[0] : items[items.length - 1];
+      if (fallbackItem) {
+        setCurrentSubpage(fallbackItem);
+        scrollSubpageContextCentered(fallbackItem);
         syncSelectionActionsUI();
         return true;
       }
@@ -8845,12 +8811,12 @@
     }
 
     // Unified books / published shelf activation
-    focusCurrentBooksLocation();
+    setViewMode(determineInitialViewMode());
     syncClassSelectionUI();
     if (targetLoc === 'published') {
       syncPublishedBooksFromGitHub().then((count) => {
         if (count > 0 && isPublishedView()) {
-          focusCurrentBooksLocation();
+          setViewMode(determineInitialViewMode());
           syncClassSelectionUI();
         }
       });
@@ -12220,14 +12186,18 @@
           return;
         }
         if (isGroupMode() && curBook) {
-          const groupedCurPage = curBook.querySelector(
-            '.signature:not(.newsignature):not(.ungrouped) > .page.currentpage:not(.ghost)'
+          const curLayoutPage = curBook.querySelector(
+            '.signature:not(.newsignature) > .page.currentpage:not(.ghost)'
           );
-          if (groupedCurPage) {
-            const ownerSig = groupedCurPage.closest('.signature:not(.newsignature)');
+          if (curLayoutPage) {
+            const ownerSig = curLayoutPage.closest('.signature:not(.newsignature)');
             setCurrentPage(null);
-            setCurrentSpread([]);
-            if (ownerSig) setCurrentSignature(ownerSig);
+            if (ownerSig && isUngroupedSignature(ownerSig)) {
+              setCurrentSpread(getSpreadPagesForPage(curLayoutPage), true);
+            } else {
+              setCurrentSpread([]);
+              if (ownerSig) setCurrentSignature(ownerSig);
+            }
             syncSelectionActionsUI();
             return;
           }
@@ -12575,6 +12545,9 @@
             clearLocalCloudDirty();
           } finally {
             isApplyingCloudState = false;
+          }
+          if (!isSharePreview && !isOverlayOpen()) {
+            setViewMode(determineInitialViewMode());
           }
           syncedUid = user.uid;
           const migrated =

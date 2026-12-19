@@ -686,11 +686,11 @@ body:not(.native-zoomed):not(.mode-page):not(.share-preview) .page {
   max-height: 100vh;
 }
 
-.book .page:not(.ghost) {
+.book .page {
   counter-increment: book-page;
 }
 
-.book .page:not(.ghost):not(.no-page-number):not([data-no-page-number="1"]):not([data-book-edge="1"])::after {
+:where(.book .page:not(.no-page-number):not([data-no-page-number="1"]):not([data-book-edge="1"]))::after {
   content: counter(book-page);
   position: absolute;
   bottom: 2.5%;
@@ -704,23 +704,17 @@ body:not(.native-zoomed):not(.mode-page):not(.share-preview) .page {
   line-height: 1;
 }
 
-.book > .page:not(.ghost):not(.no-page-number):not([data-no-page-number="1"]):nth-child(-n + 2)::after,
-.book > .page:not(.ghost):not(.no-page-number):not([data-no-page-number="1"]):nth-last-child(-n + 2)::after,
-.book > .spread:first-child > .page::after,
-.book > .spread:first-child:has(> .page.ghost) + .spread > .page:first-child::after,
-.book > .spread:last-child > .page::after,
-.book > .spread:has(+ .spread:last-child > .page.ghost) > .page:last-child::after {
+.book > .page:nth-child(-n + 2)::after,
+.book > .page:nth-last-child(-n + 2)::after {
   content: none;
 }
 
-.page > p,
-.input {
+.page > p {
   margin: 10% 1em;
   cursor: pointer;
 }
 
-.page > p.writeable,
-.input.writeable {
+.page > p.writeable {
   cursor: text;
 }
 
@@ -1719,7 +1713,7 @@ body.shares-open .shares {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
-  max-width: min(100%, calc(96vh * 17 / 11));
+  max-width: 800px;
   margin-inline: auto;
   row-gap: 80px;
   padding: 40px 0;
@@ -1735,50 +1729,8 @@ body.shares-open .shares {
   border-left: none;
 }
 
-.share-preview .book > .spread {
-  grid-column: 1 / -1;
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  width: 100%;
-}
-
-.share-preview .book > .spread > .page {
-  position: relative;
-  z-index: 1;
-}
-
-.share-preview .book > .spread > .page:not(.ghost) + .page:not(.ghost) {
-  border-left: none;
-}
-
-.share-preview .book > .spread:has(> img) > .page {
-  background-color: transparent;
-}
-
-.share-preview .book > .spread > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-  object-fit: cover;
-  z-index: 0;
-  pointer-events: none;
-}
-
-.page.ghost {
-  visibility: hidden;
-  pointer-events: none;
-  border-color: transparent;
-  background: transparent;
-}
-
 .share-preview .page,
 .share-preview .page > p,
-.share-preview .input,
 .share-preview img {
   cursor: default;
 }
