@@ -66,7 +66,7 @@
     });
 
     const publishTimedBtn = createDivButton('publish-timed', '24h xmas', {
-      title: 'Publish for 24h starting Dec 25 12:00:01 AM Chicago time, then private',
+      title: 'Publish to index for 24h starting Dec 25 12:00:01 AM Chicago time, then private',
     });
 
     const publishPrivateBtn = createDivButton('publish-private', 'private', {
@@ -226,14 +226,10 @@
     classesDrawer.className = 'classes-drawer';
     classesDrawer.tabIndex = -1;
 
-    const classesToggle = createDivButton('classes-toggle', 'classes', {
-      'aria-expanded': 'false',
-    });
-
     const classesBody = document.createElement('div');
     classesBody.className = 'classes-body';
     classesBody.append(spreadBtn, classesContainer);
-    classesDrawer.append(classesToggle, classesBody);
+    classesDrawer.append(classesBody);
 
     const r2Stats = createDivButton('r2', 'stats');
     r2Stats.style.display = 'none';
@@ -437,11 +433,11 @@
       pageNumbersBtn,
       classesContainer,
       classesDrawer,
-      classesToggle,
       classesBody,
       r2Stats,
       r2Tooltip,
       topLeftBar,
+      topLeftRow,
       toolsContainer,
       booksContainer,
       storageContainer,

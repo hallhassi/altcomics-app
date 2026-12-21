@@ -894,6 +894,7 @@
       'class-match-highlight',
       'class-mode-applied',
       'class-mode-active',
+      'storage-shelf-hidden',
     ];
     if (root && root.classList) {
       root.classList.remove(...transient);

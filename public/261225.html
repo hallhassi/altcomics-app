@@ -41,12 +41,6 @@
     </style>
   </head>
   <body class="share-preview">
-    <div class="toplevel">
-      <div class="toplevelbuttons">
-        <button type="button" class="darkmode" aria-label="Dark mode" title="Dark">☾</button>
-        <a class="indexlink" href="./">index</a>
-      </div>
-    </div>
     <div id="timed-countdown" class="timed-countdown" aria-live="polite"></div>
     <div id="timed-notice" class="timed-notice" hidden></div>
     <div class="books" id="timed-books"></div>
@@ -62,32 +56,7 @@
         const DEFAULT_CLOSED_MSG =
           '261225 was released on christmas day (dec 25, 2026) at 12:00:01 am chicago time and remained available to the public for 24 hours. it is now private.';
 
-        const host = location.hostname;
-        const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
-        const indexLink = document.querySelector('.toplevel .indexlink');
-        if (indexLink && isDevHost) indexLink.href = './?home';
-
         const meta = document.querySelector('meta[name="color-scheme"]');
-        const btn = document.querySelector('.toplevel .darkmode');
-        const syncBtn = () => {
-          if (!meta || !btn) return;
-          const isDark = meta.content.trim().toLowerCase() === 'dark';
-          btn.textContent = isDark ? '☀︎' : '☾';
-          btn.setAttribute('aria-label', isDark ? 'Light mode' : 'Dark mode');
-          btn.title = isDark ? 'Light' : 'Dark';
-        };
-        if (meta && btn) {
-          syncBtn();
-          btn.addEventListener('click', () => {
-            const isDark = meta.content.trim().toLowerCase() === 'dark';
-            const next = isDark ? 'light' : 'dark';
-            meta.content = next;
-            try {
-              localStorage.setItem('altcomics-color-scheme', next);
-            } catch (_) {}
-            syncBtn();
-          });
-        }
 
         document.addEventListener(
           'error',
@@ -203,7 +172,6 @@
           } catch (_) {}
           if (!hasSavedScheme && meta && (data.colorScheme === 'dark' || data.colorScheme === 'light')) {
             meta.content = data.colorScheme;
-            syncBtn();
           }
           styleEl.textContent = typeof data.classesCss === 'string' ? data.classesCss : '';
           booksEl.replaceChildren(sanitizeBookFragment(data.bookHtml || ''));

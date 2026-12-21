@@ -1930,13 +1930,18 @@ export default {
           .replace(/^["']|["']$/g, '')
           .replace(/\/+$/, '');
 
+        const publishedUrl =
+          !privateOnly && slug.toLowerCase() === '261225'
+            ? `${siteBaseUrl}/`
+            : `${siteBaseUrl}/${slug}.html`;
+
         return noStoreJsonResponse(
           {
             slug,
             privateOnly,
             releaseAt,
             expiresAt,
-            url: `${siteBaseUrl}/${slug}.html`,
+            url: publishedUrl,
           },
           200,
           corsHeaders

@@ -278,7 +278,6 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
 .tool-btn,
 .new-toggle,
 .new-option,
-.classes-toggle,
 .spreadtoggle,
 .pagenumbers,
 .mod-btn {
@@ -299,8 +298,7 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   box-sizing: border-box;
 }
 
-.new-toggle,
-.classes-toggle {
+.new-toggle {
   display: inline-flex;
   align-items: center;
   min-height: 28px;
@@ -323,8 +321,7 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   outline: none;
 }
 
-.new-body,
-.classes-body {
+.new-body {
   display: none;
   position: absolute;
   top: 100%;
@@ -339,35 +336,29 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   gap: 0;
   background: Canvas;
   z-index: 40;
-}
-
-.new-body {
   overflow-y: auto;
 }
 
 .classes-body {
+  display: flex;
+  position: relative;
+  min-width: 86px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - var(--bottom-dock-height, 0px) - 36px);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  background: transparent;
   z-index: 38;
   overflow: hidden;
-  background: transparent;
-  min-width: 86px;
 }
 
-.top-left-bar .classes-toggle {
-  min-width: 86px;
-}
-
-body.class-mode .top-left-bar .classes-toggle {
-  color: #e00;
+.new-drawer.open > .new-toggle {
   text-decoration: underline;
 }
 
-.new-drawer.open > .new-toggle,
-.classes-drawer.open > .classes-toggle {
-  text-decoration: underline;
-}
-
-.new-drawer.open > .new-body,
-.classes-drawer.open > .classes-body {
+.new-drawer.open > .new-body {
   display: flex;
 }
 
@@ -1269,7 +1260,7 @@ body:not(.share-preview):is(.mode-book, .mode-layout, .mode-spread) .book > .sig
   clip-path: inset(-999px -999px -999px 0);
 }
 
-/* Unified pointer-interactive outer padding ring across all 4 views: 12px vertical, 10% of outer height horizontal */
+/* Unified visual outer padding ring across all 4 views: 12px vertical, 10% of outer height horizontal */
 body.mode-book .book::before,
 body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped)::before,
 body.mode-spread .book.currentbook > .signature > .page::before,
@@ -1282,8 +1273,7 @@ body.mode-page .book.currentbook .page::before {
   right: calc(var(--outer-pad-x, 12px) * -1);
   box-sizing: border-box;
   border: 0 solid transparent;
-  pointer-events: auto;
-  cursor: pointer;
+  pointer-events: none;
   z-index: -1;
 }
 
@@ -1549,7 +1539,8 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   text-decoration: underline;
 }
 
-.userclass.class-mode-active {
+.userclass.class-mode-active,
+.spreadtoggle.class-mode-active {
   color: #e00;
   opacity: 1;
   text-decoration: underline;
@@ -2062,6 +2053,10 @@ body.storage-open .bottom-class-toggle-row {
 
 body.storage-open:not(.storage-class-filter) .storage {
   display: grid;
+}
+
+.storage > .storage-shelf-hidden {
+  display: none !important;
 }
 
 body.storage-open.storage-class-filter .storage {

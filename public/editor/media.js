@@ -6,6 +6,7 @@
     getViewMode,
     getCustomZoomScale = () => 1,
     getStorageTopLevelItems,
+    getStorageScopeShelf = () => 'home',
     onAfterExternalMirror,
   }) {
     const {
@@ -514,6 +515,17 @@
 
       for (const img of imgList) {
         if (!img || img.tagName !== 'IMG') continue;
+        const imgBook = img.closest && img.closest('.book');
+        const imgShelf = imgBook
+          ? imgBook.classList.contains('published')
+            ? 'published'
+            : imgBook.classList.contains('private')
+              ? 'private'
+              : 'home'
+          : typeof getStorageScopeShelf === 'function'
+            ? getStorageScopeShelf()
+            : 'home';
+        const removedFromBooks = !booksContainer.contains(img);
         const existing = storageIdx.find(img);
         if (existing) {
           if (img.dataset.r2Url && !existing.dataset.r2Url) {
@@ -524,8 +536,12 @@
             existing.dataset.r2Key = img.dataset.r2Key;
             storageIdx.add(existing);
           }
+          if (!existing.dataset.shelf || removedFromBooks) {
+            existing.dataset.shelf = imgShelf;
+          }
         } else {
           const cloned = cloneImgForTray(img, true);
+          cloned.dataset.shelf = imgShelf;
           frag.appendChild(cloned);
           storageIdx.add(cloned);
           added++;

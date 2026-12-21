@@ -24,6 +24,8 @@
     setWritable,
     recordChange,
     onClassModeChange,
+    canToggleSpread,
+    toggleSpread,
   }) {
     const {
       INPUT_SELECTOR,
@@ -40,8 +42,9 @@
       imagesMatch,
       isContentEmpty,
     } = window.BookApp.editorUtils;
-    const { booksContainer, classesContainer, userClassesStyle } = ui;
+    const { booksContainer, classesContainer, userClassesStyle, spreadBtn } = ui;
 
+    const SPREAD_CLASS_MODE = '__spread__';
     let activeClassName = null;
     let toggleCycle = { cls: null, key: '', step: 0 };
 
@@ -67,8 +70,15 @@
       );
     }
 
+    function isSpreadClassMode() {
+      return activeClassName === SPREAD_CLASS_MODE;
+    }
+
     function isClassMode() {
-      return Boolean(activeClassName && getClassPillByName(activeClassName));
+      return (
+        activeClassName === SPREAD_CLASS_MODE ||
+        Boolean(activeClassName && getClassPillByName(activeClassName))
+      );
     }
 
     function getActiveClassName() {
@@ -76,17 +86,25 @@
     }
 
     function getActiveClassEl() {
+      if (activeClassName === SPREAD_CLASS_MODE) return spreadBtn || null;
       return activeClassName ? getClassPillByName(activeClassName) : null;
     }
 
     function setActiveClassMode(classNameOrEl) {
-      const nextCls =
-        typeof classNameOrEl === 'string'
-          ? classNameOrEl
-          : classNameOrEl && classNameOrEl.dataset
-            ? classNameOrEl.dataset.className || null
+      let nextCls = null;
+      if (classNameOrEl === SPREAD_CLASS_MODE || (spreadBtn && classNameOrEl === spreadBtn)) {
+        nextCls = SPREAD_CLASS_MODE;
+      } else if (typeof classNameOrEl === 'string') {
+        nextCls = classNameOrEl;
+      } else if (classNameOrEl && classNameOrEl.dataset) {
+        nextCls = classNameOrEl.dataset.className || null;
+      }
+      const resolved =
+        nextCls === SPREAD_CLASS_MODE
+          ? SPREAD_CLASS_MODE
+          : nextCls && getClassPillByName(nextCls)
+            ? nextCls
             : null;
-      const resolved = nextCls && getClassPillByName(nextCls) ? nextCls : null;
       const changed = activeClassName !== resolved;
       activeClassName = resolved;
       resetToggleCycle();
@@ -100,6 +118,45 @@
 
     function exitClassMode() {
       return setActiveClassMode(null);
+    }
+
+    function getCycleableClasses() {
+      if (isOverlayOpen()) return [];
+      const list = [];
+      if (spreadBtn) {
+        list.push(SPREAD_CLASS_MODE);
+      }
+      for (const el of getVisibleUserClassElements()) {
+        if (el.dataset && el.dataset.className) {
+          list.push(el.dataset.className);
+        }
+      }
+      return list;
+    }
+
+    function cycleClassMode(delta = 1) {
+      const list = getCycleableClasses();
+      if (list.length === 0) return null;
+      const cur = getActiveClassName();
+      let nextCls = null;
+      if (!cur) {
+        nextCls = delta < 0 ? list[list.length - 1] : list[0];
+      } else {
+        const idx = list.indexOf(cur);
+        if (idx === -1) {
+          nextCls = list[0];
+        } else {
+          nextCls = list[(idx + delta + list.length) % list.length];
+        }
+      }
+      const resolved = setActiveClassMode(nextCls);
+      const activeEl = getActiveClassEl();
+      if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+        try {
+          activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch (_) {}
+      }
+      return resolved;
     }
 
     function generateUserClassName() {
@@ -723,6 +780,37 @@
       }
     }
 
+    function isPageSpreadApplied(page) {
+      return Boolean(page && page.querySelector(':scope > img.spread-left, :scope > img.spread-right'));
+    }
+
+    function markAppliedSpreadInBook(bookEl) {
+      if (!bookEl) return;
+      const allPages = getBookPages(bookEl);
+      const imgPages = allPages.filter((p) => Boolean(p.querySelector(':scope > img')));
+      const bookCheckPages = imgPages.length > 0 ? imgPages : allPages;
+      if (bookCheckPages.length > 0 && bookCheckPages.every(isPageSpreadApplied)) {
+        bookEl.classList.add('class-mode-applied');
+      }
+
+      const sigs = getRealSignatures(bookEl).filter((s) => !s.classList.contains('pending-new-sig'));
+      for (const sig of sigs) {
+        const pages = getRealPages(sig);
+        if (isGroupedSignature(sig)) {
+          const sigImgPages = pages.filter((p) => Boolean(p.querySelector(':scope > img')));
+          const sigCheckPages = sigImgPages.length > 0 ? sigImgPages : pages;
+          if (sigCheckPages.length > 0 && sigCheckPages.every(isPageSpreadApplied)) {
+            sig.classList.add('class-mode-applied');
+          }
+        }
+        for (const page of pages) {
+          if (isPageSpreadApplied(page)) {
+            page.classList.add('class-mode-applied');
+          }
+        }
+      }
+    }
+
     function syncClassMatchHighlights() {
       booksContainer.querySelectorAll('.class-match-highlight, .class-mode-applied').forEach((el) => {
         el.classList.remove('class-match-highlight', 'class-mode-applied');
@@ -730,6 +818,13 @@
       if (isOverlayOpen()) return;
 
       const activeCls = getActiveClassName();
+      if (activeCls === SPREAD_CLASS_MODE) {
+        const roots = isBookMode() ? getVisibleBooks() : [getCurrentBook()].filter(Boolean);
+        for (const bookEl of roots) {
+          markAppliedSpreadInBook(bookEl);
+        }
+        return;
+      }
       if (activeCls) {
         const targetInfo = getClassTargetInfoForName(activeCls);
         const roots = isBookMode() ? getVisibleBooks() : [getCurrentBook()].filter(Boolean);
@@ -776,7 +871,11 @@
         }
       }
       userClassesStyle.textContent = rules.join('\n\n');
-      if (activeClassName && !getClassPillByName(activeClassName)) {
+      if (
+        activeClassName &&
+        activeClassName !== SPREAD_CLASS_MODE &&
+        !getClassPillByName(activeClassName)
+      ) {
         activeClassName = null;
         document.body.classList.remove('class-mode');
       }
@@ -854,21 +953,38 @@
     }
 
     function canToggleActiveClass() {
+      if (activeClassName === SPREAD_CLASS_MODE) {
+        return typeof canToggleSpread === 'function' ? Boolean(canToggleSpread()) : false;
+      }
       return getToggleTargetsForActiveClass().length > 0;
     }
 
     function makeTargetListKey(cls, targets) {
       return cls + '::' + targets.map((t) => {
-        const lvl = getNodeLevel(t);
-        const parent = t.parentElement;
-        const idx = parent ? Array.prototype.indexOf.call(parent.children, t) : -1;
-        return `${lvl}:${idx}`;
+        const parts = [];
+        let cur = t;
+        while (cur && cur !== booksContainer) {
+          const parent = cur.parentElement;
+          const idx = parent ? Array.prototype.indexOf.call(parent.children, cur) : -1;
+          parts.push(idx);
+          cur = parent;
+        }
+        return `${getNodeLevel(t)}:${parts.join('.')}`;
       }).join('|');
     }
 
     function toggleActiveClassOnElements(rawTargets = null) {
       const cls = getActiveClassName();
       if (!cls || isOverlayOpen()) return false;
+      if (cls === SPREAD_CLASS_MODE) {
+        if (typeof canToggleSpread === 'function' && !canToggleSpread()) return false;
+        if (typeof toggleSpread === 'function') {
+          toggleSpread();
+          syncClassSelectionUI();
+          return true;
+        }
+        return false;
+      }
       const targetInfo = getClassTargetInfoForName(cls);
       const source =
         Array.isArray(rawTargets) && rawTargets.length > 0
@@ -897,7 +1013,10 @@
       let action = 'on';
 
       if (isPartial) {
-        if (sameCycle && toggleCycle.step === 1) {
+        if (targets.length > 1) {
+          action = 'apply-all';
+          nextStep = 0;
+        } else if (sameCycle && toggleCycle.step === 1) {
           action = 'apply-all';
           nextStep = 2;
         } else if (sameCycle && toggleCycle.step === 2) {
@@ -956,6 +1075,10 @@
     function syncClassSelectionUI() {
       const pills = getUserClassElements();
       const selectedEls = getSelectedEls();
+
+      if (spreadBtn) {
+        spreadBtn.classList.toggle('class-mode-active', activeClassName === SPREAD_CLASS_MODE);
+      }
 
       for (const pill of pills) {
         const cls = pill.dataset.className;
@@ -1355,14 +1478,18 @@
     }
 
     return {
+      SPREAD_CLASS_MODE,
       createNewClassDiv,
       getUserClassElements,
       getClassPillByName,
+      isSpreadClassMode,
       isClassMode,
       getActiveClassName,
       getActiveClassEl,
       setActiveClassMode,
       exitClassMode,
+      getCycleableClasses,
+      cycleClassMode,
       resetToggleCycle,
       generateUserClassName,
       ensureNewClass,
