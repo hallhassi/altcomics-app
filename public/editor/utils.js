@@ -427,60 +427,346 @@
     return out;
   }
 
-  function compileUserClassCss(cls, rawCss) {
-    const raw = String(rawCss || '').trim();
-    if (!cls || !raw) return '';
+  const PAGE_NUMBER_CLASS = 'page-number';
+  const PAGE_NUMBER_DEFAULT_CSS =
+    'page::after {\n' +
+    '  content: counter(book-page);\n' +
+    '  position: absolute;\n' +
+    '  bottom: 2.5%;\n' +
+    '  left: 50%;\n' +
+    '  transform: translateX(-50%);\n' +
+    '  z-index: 2;\n' +
+    '  pointer-events: none;\n' +
+    '  font-size: 12px;\n' +
+    '  line-height: 1;\n' +
+    '}';
+
+  const TARGET_TYPE_ORDER = ['book', 'group', 'spread', 'page', 'img', 'p'];
+  const TARGET_TYPE_LEVEL = {
+    book: 0,
+    group: 1,
+    spread: 2,
+    page: 2,
+    img: 3,
+    p: 3,
+  };
+
+  function getNotClassName(cls) {
+    return cls ? `not-${cls}` : '';
+  }
+
+  function readEditableCssText(el) {
+    if (!el) return '';
+    const pieces = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        pieces.push(node.nodeValue || '');
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName;
+      if (tag === 'BR') {
+        pieces.push('\n');
+        return;
+      }
+      const isBlock = tag === 'DIV' || tag === 'P' || tag === 'LI';
+      if (isBlock && pieces.length > 0 && !pieces[pieces.length - 1].endsWith('\n')) {
+        pieces.push('\n');
+      }
+      for (const child of Array.from(node.childNodes)) {
+        walk(child);
+      }
+      if (isBlock && pieces.length > 0 && !pieces[pieces.length - 1].endsWith('\n')) {
+        pieces.push('\n');
+      }
+    };
+    walk(el);
+    return pieces
+      .join('')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim();
+  }
+
+  function normalizeCssDeclarations(rawBody) {
+    const cleaned = String(rawBody || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim();
+    if (!cleaned) return '';
+    const lines = cleaned.split('\n');
+    if (lines.length <= 1) return cleaned;
+    return lines
+      .map((line) => {
+        const t = line.trim();
+        if (!t) return '';
+        if (t.includes(':') && !/[;{},]$/.test(t) && !t.startsWith('/*') && !t.endsWith('*/')) {
+          return `${t};`;
+        }
+        return t;
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  function parseClassRuleBlocks(rawCss) {
+    const raw = String(rawCss || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim();
+    if (!raw) return { topDecls: [], blocks: [] };
     if (!raw.includes('{')) {
-      return `.${cls} {\n${raw}\n}`;
+      return { topDecls: [normalizeCssDeclarations(raw)], blocks: [] };
     }
 
-    const outRules = [];
     const topDecls = [];
+    const blocks = [];
     let i = 0;
     const len = raw.length;
     while (i < len) {
       const braceIdx = raw.indexOf('{', i);
       if (braceIdx === -1) {
-        const tail = raw.slice(i).trim();
+        const tail = normalizeCssDeclarations(raw.slice(i));
         if (tail) topDecls.push(tail);
         break;
       }
       const closeIdx = raw.indexOf('}', braceIdx + 1);
       if (closeIdx === -1) {
-        const tail = raw.slice(i).trim();
+        const tail = normalizeCssDeclarations(raw.slice(i));
         if (tail) topDecls.push(tail);
         break;
       }
       const beforeBrace = raw.slice(i, braceIdx);
-      const body = raw.slice(braceIdx + 1, closeIdx).trim();
+      const body = normalizeCssDeclarations(raw.slice(braceIdx + 1, closeIdx));
       const lastSemi = beforeBrace.lastIndexOf(';');
       let selectorPart = beforeBrace;
       if (lastSemi !== -1) {
-        const plainPart = beforeBrace.slice(0, lastSemi + 1).trim();
+        const plainPart = normalizeCssDeclarations(beforeBrace.slice(0, lastSemi + 1));
         if (plainPart) topDecls.push(plainPart);
         selectorPart = beforeBrace.slice(lastSemi + 1);
       }
       const selectors = splitCssSelectors(selectorPart);
       if (selectors.length > 0 && body) {
-        const scoped = [];
-        for (const sel of selectors) {
-          if (sel.includes('&')) {
-            scoped.push(sel.replace(/&/g, `.${cls}`));
-          } else if (sel.startsWith(':')) {
-            scoped.push(`.${cls}${sel}`);
-          } else {
-            scoped.push(`.${cls} ${sel}`);
-            // Also match directly when class is applied onto the element itself (e.g. img.ucls_x or p.ucls_x)
-            if (/^[a-zA-Z*][a-zA-Z0-9_-]*(?:[:.#\[][^\s>+~]*)?$/.test(sel)) {
-              scoped.push(`${sel}.${cls}`);
-            }
-          }
-        }
-        if (scoped.length > 0) {
-          outRules.push(`${scoped.join(', ')} {\n${body}\n}`);
-        }
+        blocks.push({ selectors, body });
       }
       i = closeIdx + 1;
+    }
+    return { topDecls, blocks };
+  }
+
+  function parseSingleTargetSelector(rawSel) {
+    const sel = String(rawSel || '').trim();
+    if (!sel) return null;
+    if (sel.includes('&') || sel.startsWith(':')) {
+      return {
+        raw: sel,
+        targetType: 'any',
+        level: 3,
+        domBase: '',
+        suffix: '',
+        rest: '',
+        special: true,
+      };
+    }
+
+    // Split leading compound selector from any descendant/combinator remainder
+    let splitIdx = -1;
+    let paren = 0;
+    let bracket = 0;
+    for (let i = 0; i < sel.length; i++) {
+      const ch = sel[i];
+      if (ch === '(') paren++;
+      else if (ch === ')' && paren > 0) paren--;
+      else if (ch === '[') bracket++;
+      else if (ch === ']' && bracket > 0) bracket--;
+      else if (paren === 0 && bracket === 0 && (ch === ' ' || ch === '>' || ch === '+' || ch === '~')) {
+        splitIdx = i;
+        break;
+      }
+    }
+
+    const head = splitIdx === -1 ? sel : sel.slice(0, splitIdx).trim();
+    const rest = splitIdx === -1 ? '' : sel.slice(splitIdx);
+
+    const headMatch = head.match(/^(\.?[a-zA-Z*][a-zA-Z0-9_-]*)(.*)$/);
+    if (!headMatch) {
+      return {
+        raw: sel,
+        targetType: 'any',
+        level: 3,
+        domBase: head,
+        suffix: '',
+        rest,
+        special: false,
+      };
+    }
+
+    const rawToken = headMatch[1];
+    const tokenLower = rawToken.toLowerCase();
+    const tailAfterToken = headMatch[2] || '';
+
+    // Separate pseudo-elements (::after, ::before) so class/:not() attaches before them
+    const pseudoElIdx = tailAfterToken.indexOf('::');
+    const prePseudo = pseudoElIdx === -1 ? tailAfterToken : tailAfterToken.slice(0, pseudoElIdx);
+    const pseudoEl = pseudoElIdx === -1 ? '' : tailAfterToken.slice(pseudoElIdx);
+
+    let targetType = 'any';
+    let level = 3;
+    let domBase = rawToken;
+
+    if (tokenLower === 'book' || tokenLower === '.book') {
+      targetType = 'book';
+      level = 0;
+      domBase = '.book';
+    } else if (
+      tokenLower === 'group' ||
+      tokenLower === '.group' ||
+      tokenLower === 'signature' ||
+      tokenLower === '.signature'
+    ) {
+      targetType = 'group';
+      level = 1;
+      domBase = '.signature:not(.newsignature):not(.ungrouped)';
+    } else if (tokenLower === 'spread' || tokenLower === '.spread') {
+      targetType = 'spread';
+      level = 2;
+      domBase = '.page:not(.ghost)';
+    } else if (tokenLower === 'page' || tokenLower === '.page') {
+      targetType = 'page';
+      level = 2;
+      domBase = '.page:not(.ghost)';
+    } else if (tokenLower === 'img') {
+      targetType = 'img';
+      level = 3;
+      domBase = 'img';
+    } else if (tokenLower === 'p') {
+      targetType = 'p';
+      level = 3;
+      domBase = 'p';
+    }
+
+    return {
+      raw: sel,
+      targetType,
+      level,
+      domBase: domBase + prePseudo,
+      pseudoEl,
+      rest,
+      special: false,
+    };
+  }
+
+  function getClassTargetInfo(rawCss) {
+    const { blocks } = parseClassRuleBlocks(rawCss);
+    const found = new Set();
+    for (const block of blocks) {
+      for (const sel of block.selectors) {
+        const parsed = parseSingleTargetSelector(sel);
+        if (parsed && parsed.targetType && parsed.targetType !== 'any') {
+          found.add(parsed.targetType);
+        }
+      }
+    }
+    const targets = TARGET_TYPE_ORDER.filter((t) => found.has(t));
+    if (targets.length === 0) {
+      return {
+        targets: [],
+        groupLabel: 'other',
+        minLevel: 0,
+        maxLevel: 3,
+      };
+    }
+    const levels = targets.map((t) => TARGET_TYPE_LEVEL[t]);
+    return {
+      targets,
+      groupLabel: targets.join(', '),
+      minLevel: Math.min(...levels),
+      maxLevel: Math.max(...levels),
+    };
+  }
+
+  function compileCascadingSelectorsForTarget(cls, parsed) {
+    const notCls = getNotClassName(cls);
+    const { special, raw, level, domBase, pseudoEl, rest } = parsed;
+    if (special) {
+      if (raw.includes('&')) return [raw.replace(/&/g, `.${cls}`)];
+      if (raw.startsWith(':')) return [`.${cls}${raw}`];
+      return [`.${cls} ${raw}`];
+    }
+
+    const tail = `${pseudoEl}${rest}`;
+    const notSelf = `:where(${domBase}:not(.${notCls}))${tail}`;
+    const cls2 = `${cls}.${cls}`;
+    const cls3 = `${cls}.${cls}.${cls}`;
+    const cls4 = `${cls}.${cls}.${cls}.${cls}`;
+
+    if (level === 0) {
+      return [`:where(${domBase}).${cls}${tail}`];
+    }
+    if (level === 1) {
+      return [
+        `:where(.book).${cls} > ${notSelf}`,
+        `:where(${domBase}).${cls2}${tail}`,
+      ];
+    }
+    if (level === 2) {
+      return [
+        `:where(.book).${cls} > :where(.signature:not(.${notCls})) > ${notSelf}`,
+        `:where(.book).${cls} > ${notSelf}`,
+        `:where(.signature).${cls2} > ${notSelf}`,
+        `:where(${domBase}).${cls3}${tail}`,
+      ];
+    }
+    // Level 3 (img, p, or custom subpage selector): deeper application has higher specificity
+    if (parsed.targetType === 'img' || parsed.targetType === 'p') {
+      return [
+        `:where(.book).${cls} > :where(.signature:not(.${notCls})) > :where(.page:not(.${notCls})) > ${notSelf}`,
+        `:where(.book).${cls} > :where(.page:not(.${notCls})) > ${notSelf}`,
+        `:where(.signature).${cls2} > :where(.page:not(.${notCls})) > ${notSelf}`,
+        `:where(.page).${cls3} > ${notSelf}`,
+        `:where(${domBase}).${cls4}${tail}`,
+      ];
+    }
+    return [
+      `.${cls} ${raw}`,
+      `${domBase}.${cls}${tail}`,
+    ];
+  }
+
+  function compileUserClassCss(cls, rawCss) {
+    const raw = String(rawCss || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim();
+    if (!cls || !raw) return '';
+    if (!raw.includes('{')) {
+      return `.${cls} {\n${normalizeCssDeclarations(raw)}\n}`;
+    }
+
+    const { topDecls, blocks } = parseClassRuleBlocks(raw);
+    const outRules = [];
+
+    for (const block of blocks) {
+      const scoped = [];
+      const seen = new Set();
+      for (const sel of block.selectors) {
+        const parsed = parseSingleTargetSelector(sel);
+        if (!parsed) continue;
+        for (const compiledSel of compileCascadingSelectorsForTarget(cls, parsed)) {
+          if (compiledSel && !seen.has(compiledSel)) {
+            seen.add(compiledSel);
+            scoped.push(compiledSel);
+          }
+        }
+      }
+      if (scoped.length > 0 && block.body) {
+        outRules.push(`${scoped.join(',\n')} {\n${block.body}\n}`);
+      }
     }
 
     if (topDecls.length > 0) {
@@ -502,38 +788,92 @@
       });
   }
 
+  function extractCssKeyValuePairs(decls) {
+    const pairs = [];
+    const parts = String(decls || '')
+      .split(/[\n;]+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    for (const part of parts) {
+      const colonIdx = part.indexOf(':');
+      if (colonIdx === -1) {
+        pairs.push({ key: '', value: part });
+      } else {
+        pairs.push({
+          key: part.slice(0, colonIdx).trim(),
+          value: part.slice(colonIdx + 1).trim(),
+        });
+      }
+    }
+    return pairs;
+  }
+
+  function parseClassEditableParts(fullCss) {
+    const raw = String(fullCss || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim();
+    if (!raw) {
+      return { selectorPrefix: '', pairs: [{ key: '', value: '' }] };
+    }
+    if (raw.includes('{')) {
+      const { topDecls, blocks } = parseClassRuleBlocks(raw);
+      const selectors = [];
+      const pairs = [];
+      for (const d of topDecls) {
+        pairs.push(...extractCssKeyValuePairs(d));
+      }
+      for (const block of blocks) {
+        for (const s of block.selectors) {
+          if (s && !selectors.includes(s)) selectors.push(s);
+        }
+        pairs.push(...extractCssKeyValuePairs(block.body));
+      }
+      return {
+        selectorPrefix: selectors.join(', '),
+        pairs: pairs.length > 0 ? pairs : [{ key: '', value: '' }],
+      };
+    }
+    const pairs = extractCssKeyValuePairs(raw);
+    return {
+      selectorPrefix: '',
+      pairs: pairs.length > 0 ? pairs : [{ key: '', value: '' }],
+    };
+  }
+
+  function buildClassCssFromEditableParts(selectorPrefix, pairs) {
+    const decls = [];
+    for (const p of pairs || []) {
+      const k = String((p && p.key) || '').trim();
+      const v = String((p && p.value) || '').trim();
+      if (!k || !v) continue;
+      decls.push(`${k}: ${v};`);
+    }
+    if (decls.length === 0) return '';
+    const sel = String(selectorPrefix || '').trim();
+    if (sel) {
+      return `${sel} {\n${decls.join('\n')}\n}`;
+    }
+    return decls.join('\n');
+  }
+
   function shortenClassCss(fullCss) {
     const raw = String(fullCss || '').trim();
     if (!raw) return '';
+    if (/counter\(\s*book-page\s*\)/i.test(raw)) {
+      return 'numbers';
+    }
     if (raw.includes('{')) {
-      const lines = [];
-      let i = 0;
-      while (i < raw.length) {
-        const open = raw.indexOf('{', i);
-        if (open === -1) {
-          const rest = extractShortCssValues(raw.slice(i));
-          if (rest.length > 0) lines.push(...rest);
-          break;
-        }
-        const close = raw.indexOf('}', open + 1);
-        if (close === -1) break;
-        const header = raw.slice(i, open);
-        const lastSemi = header.lastIndexOf(';');
-        let selStr = header.trim();
-        if (lastSemi !== -1) {
-          const plain = extractShortCssValues(header.slice(0, lastSemi + 1));
-          if (plain.length > 0) lines.push(...plain);
-          selStr = header.slice(lastSemi + 1).trim();
-        }
-        const vals = extractShortCssValues(raw.slice(open + 1, close));
-        if (selStr && vals.length > 0) {
-          lines.push(`${selStr}: ${vals.join(', ')}`);
-        } else if (vals.length > 0) {
-          lines.push(...vals);
-        }
-        i = close + 1;
+      const { topDecls, blocks } = parseClassRuleBlocks(raw);
+      const vals = [];
+      for (const d of topDecls) {
+        vals.push(...extractShortCssValues(d));
       }
-      return lines.join('\n') || raw;
+      for (const block of blocks) {
+        vals.push(...extractShortCssValues(block.body));
+      }
+      return vals.join('\n') || raw;
     }
     const parts = extractShortCssValues(raw);
     return parts.join('\n') || raw;
@@ -552,6 +892,8 @@
       'unused',
       'class-out-of-scope',
       'class-match-highlight',
+      'class-mode-applied',
+      'class-mode-active',
     ];
     if (root && root.classList) {
       root.classList.remove(...transient);
@@ -585,6 +927,16 @@
     ZOOM_HIGH_RES_THRESHOLD,
     PUBLISH_SLUG_RE,
     RESERVED_PUBLISH_SLUGS,
+    PAGE_NUMBER_CLASS,
+    PAGE_NUMBER_DEFAULT_CSS,
+    TARGET_TYPE_ORDER,
+    TARGET_TYPE_LEVEL,
+    getNotClassName,
+    readEditableCssText,
+    normalizeCssDeclarations,
+    parseClassRuleBlocks,
+    parseSingleTargetSelector,
+    getClassTargetInfo,
     isImageFile,
     isTextFile,
     readFileAsText,
@@ -608,6 +960,9 @@
     splitCssSelectors,
     compileUserClassCss,
     extractShortCssValues,
+    extractCssKeyValuePairs,
+    parseClassEditableParts,
+    buildClassCssFromEditableParts,
     shortenClassCss,
     stripTransientClasses,
     formatStorageGb,

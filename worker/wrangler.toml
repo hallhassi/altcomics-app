@@ -13,8 +13,9 @@ ALLOWED_ORIGINS = "https://ais-dev-xaanmvnv7jjkgw2pbxuycl-776007494289.us-west2.
 ALLOWED_EMAILS = "blaise.larmee@gmail.com"
 MAX_BUCKET_GB = "9"
 R2_BUCKET_NAME = "altcomics-images"
-# Optional for live writes/reads counters in .r2 (add CF_API_TOKEN as an encrypted Secret in Cloudflare):
+# Optional for live writes/reads/transforms counters in .r2 (add CF_API_TOKEN as an encrypted Secret in Cloudflare with Account Analytics: Read, Zone: Read, Zone Analytics: Read):
 # CF_ACCOUNT_ID = "your-cloudflare-account-id"
+# CF_ZONE_ID = "your-cloudflare-zone-id"
 # BILLING_CYCLE_DAY = "8"
 # For publishing static book pages via GitHub API (add GITHUB_TOKEN as an encrypted Secret in Cloudflare):
 # GITHUB_REPO = "your-github-username/your-repo-name"

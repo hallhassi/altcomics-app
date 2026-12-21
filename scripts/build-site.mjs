@@ -49,8 +49,8 @@ export function renderTopLevelHtml(
     : '';
 
   return `<div class="${cls}">
-      <div class="toplevelbuttons">${indexAnchor}
-        <button type="button" class="darkmode" aria-label="${ariaLabel}" title="${title}">${label}</button>
+      <div class="toplevelbuttons">
+        <button type="button" class="darkmode" aria-label="${ariaLabel}" title="${title}">${label}</button>${indexAnchor}
       </div>
     </div>`;
 }

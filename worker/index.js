@@ -9,7 +9,8 @@
  * - Var: ALLOWED_EMAILS      (optional comma-separated Google emails allowed to upload/delete/view usage)
  * - Var: MAX_BUCKET_GB       (optional hard storage ceiling in GB, defaults to 9; set 0 to disable)
  * - Var: CF_ACCOUNT_ID       (optional Cloudflare Account ID for GraphQL R2 usage stats)
- * - Secret: CF_API_TOKEN     (optional Cloudflare API Token with Account Analytics: Read)
+ * - Var: CF_ZONE_ID          (optional Cloudflare Zone ID for zone-level Image Transformations stats)
+ * - Secret: CF_API_TOKEN     (optional Cloudflare API Token with Account Analytics: Read, plus Zone: Read & Zone Analytics: Read for Image Transformations)
  * - Var: R2_BUCKET_NAME      (optional bucket name for GraphQL filter, defaults to "altcomics-images")
  * - Var: BILLING_CYCLE_DAY   (optional UTC day of month 1-28 when your Cloudflare billing cycle resets)
  * - Secret: GITHUB_TOKEN     (GitHub PAT with Contents: Read and write for publishing books)
@@ -228,7 +229,8 @@ function getTransformationsWindowStart(env, nowDate) {
       ? new Date(Date.UTC(year, month, cycleDay, 0, 0, 0))
       : new Date(Date.UTC(year, month - 1, cycleDay, 0, 0, 0));
   }
-  return new Date(Date.UTC(year, month, 1, 0, 0, 0));
+  // Match Cloudflare's 30-day Images Transformations dashboard window when no billing day is set.
+  return new Date(nowDate.getTime() - 30 * 24 * 60 * 60 * 1000);
 }
 
 async function getR2UsageReport(env) {
@@ -360,13 +362,16 @@ async function getR2UsageReport(env) {
     storageBytes = bucketUsageCache.bytes;
   }
 
-  const transformsStart = getTransformationsWindowStart(env, nowDate).toISOString();
+  const transformsStart = getTransformationsWindowStart(env, nowDate)
+    .toISOString()
+    .replace(/\.\d{3}Z$/, 'Z');
+  const transformsEnd = nowDate.toISOString().replace(/\.\d{3}Z$/, 'Z');
   const transformResult = await getImageTransformationsCount(
     env,
     accountId,
     apiToken,
     transformsStart,
-    end
+    transformsEnd
   );
 
   const report = {
@@ -379,6 +384,7 @@ async function getR2UsageReport(env) {
     transformations: transformResult.count,
     transformationsLimit: FREE_TRANSFORMATIONS_LIMIT,
     transformationsSource: transformResult.source,
+    transformationsDebug: transformResult.debug || null,
     actions,
     analyticsConfigured: true,
   };
@@ -446,12 +452,12 @@ async function runCloudflareGraphQL(apiToken, query, variables = {}) {
   return body.data || null;
 }
 
-let cachedZoneId = undefined;
+let cachedZoneId = null;
 
-async function resolveCloudflareZoneId(env, apiToken) {
+async function resolveCloudflareZoneId(env, accountId, apiToken) {
   const explicit = (env.CF_ZONE_ID || '').trim().replace(/^["']|["']$/g, '');
   if (explicit) return explicit;
-  if (cachedZoneId !== undefined) return cachedZoneId;
+  if (cachedZoneId) return cachedZoneId;
 
   const candidateHosts = [];
   for (const rawUrl of [env.PUBLIC_BASE_URL, env.SITE_BASE_URL]) {
@@ -489,15 +495,40 @@ async function resolveCloudflareZoneId(env, apiToken) {
     } catch {}
   }
 
-  cachedZoneId = null;
+  if (accountId) {
+    try {
+      const res = await fetch(
+        `https://api.cloudflare.com/client/v4/zones?account.id=${encodeURIComponent(accountId)}&per_page=20`,
+        {
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+      if (res.ok) {
+        const body = await res.json();
+        const zones = Array.isArray(body?.result) ? body.result : [];
+        const matched =
+          zones.find((z) => candidateHosts.includes(String(z?.name || '').toLowerCase())) ||
+          (zones.length === 1 ? zones[0] : null);
+        if (matched?.id) {
+          cachedZoneId = matched.id;
+          return matched.id;
+        }
+      }
+    } catch {}
+  }
+
   return null;
 }
 
-async function buildTransformationsSpec(apiToken, field, scope) {
+async function buildTransformationsSpecs(apiToken, field, scope) {
   const itemTypeName = unwrapGraphQLType(field.type).name;
-  if (!itemTypeName) return null;
+  if (!itemTypeName) return [];
 
   const isUniqueDataset = /unique/i.test(field.name);
+  const isTransformDataset = /(transform|resiz)/i.test(field.name);
   const filterArg = (field.args || []).find((a) => a.name === 'filter');
   const filterTypeName = filterArg ? unwrapGraphQLType(filterArg.type).name : null;
   const hasLimit = (field.args || []).some((a) => a.name === 'limit');
@@ -528,100 +559,117 @@ async function buildTransformationsSpec(apiToken, field, scope) {
     { startField: 'datetimeHour_geq', endField: 'datetimeHour_leq', kind: 'datetimeHour' },
     { startField: 'datetimeMinute_geq', endField: 'datetimeMinute_leq', kind: 'datetimeMinute' },
   ];
-  let filterSpec = null;
+  const matchedFilters = [];
   for (const pair of filterPairs) {
     const startType = filterFieldMap.get(pair.startField);
     const endType = filterFieldMap.get(pair.endField);
     if (startType && endType) {
-      filterSpec = { ...pair, startType, endType };
-      break;
+      matchedFilters.push({ ...pair, startType, endType });
     }
   }
-  if (!filterSpec) {
+  if (matchedFilters.length === 0) {
     if (filterFieldMap.has('date_geq')) {
-      filterSpec = {
+      matchedFilters.push({
         startField: 'date_geq',
         endField: null,
         kind: 'date',
         startType: filterFieldMap.get('date_geq'),
         endType: null,
-      };
+      });
     } else if (filterFieldMap.has('datetime_geq')) {
-      filterSpec = {
+      matchedFilters.push({
         startField: 'datetime_geq',
         endField: null,
         kind: 'datetime',
         startType: filterFieldMap.get('datetime_geq'),
         endType: null,
-      };
+      });
+    } else {
+      matchedFilters.push(null);
+    }
+  }
+  // Keep at most one datetime filter and one date filter per dataset
+  const filterCandidates = [];
+  const dtFilter = matchedFilters.find((f) => f && f.kind.startsWith('datetime'));
+  const dateFilter = matchedFilters.find((f) => f && f.kind.startsWith('date'));
+  if (dtFilter) filterCandidates.push(dtFilter);
+  if (dateFilter) filterCandidates.push(dateFilter);
+  if (filterCandidates.length === 0) filterCandidates.push(matchedFilters[0] || null);
+
+  const metricChoices = [];
+  const addMetricChoice = (selection, valuePath, priority) => {
+    const key = valuePath.join('.');
+    if (!metricChoices.some((m) => m.key === key)) {
+      metricChoices.push({ key, selection, valuePath, priority });
+    }
+  };
+
+  for (const f of itemFields) {
+    if (isNumericGraphQLType(f.type) && /(unique.*transform|unique.*image|^uniques?$)/i.test(f.name)) {
+      addMetricChoice(f.name, [f.name], 1);
     }
   }
 
-  let selection = null;
-  let valuePath = null;
+  const containerNames = ['uniq', 'max', 'sum'];
+  const containers = containerNames
+    .map((name) => {
+      const cf = itemFields.find((f) => f.name === name);
+      const typeName = cf ? unwrapGraphQLType(cf.type).name : null;
+      return typeName ? { name, typeName } : null;
+    })
+    .filter(Boolean);
 
-  const strongDirect = itemFields.find(
-    (f) => isNumericGraphQLType(f.type) && /(unique.*transform|unique.*image|^uniques?$)/i.test(f.name)
-  );
-  if (strongDirect) {
-    selection = strongDirect.name;
-    valuePath = [strongDirect.name];
-  } else {
-    // Always check `uniq` before `max`/`sum` so deduplicated unique counts are preferred over request sums.
-    const containerNames = isUniqueDataset ? ['uniq', 'max', 'sum'] : ['uniq', 'max', 'sum'];
-    const containers = containerNames
-      .map((name) => {
-        const cf = itemFields.find((f) => f.name === name);
-        const typeName = cf ? unwrapGraphQLType(cf.type).name : null;
-        return typeName ? { name, typeName } : null;
-      })
-      .filter(Boolean);
-
-    if (containers.length > 0) {
-      const subQuery = containers
-        .map((c, idx) => `c${idx}: __type(name: "${c.typeName}") { fields { name type { ${GQL_TYPE_SELECTION} } } }`)
-        .join('\n');
-      const subData = await runCloudflareGraphQL(apiToken, `query { ${subQuery} }`);
-      if (subData) {
-        for (let idx = 0; idx < containers.length; idx++) {
-          const containerName = containers[idx].name;
-          const allowGeneric = isUniqueDataset || containerName === 'uniq';
-          const metric = pickBestUniqueMetricField(subData[`c${idx}`]?.fields || [], allowGeneric);
-          if (metric) {
-            selection = `${containerName} { ${metric.name} }`;
-            valuePath = [containerName, metric.name];
-            break;
-          }
+  if (containers.length > 0) {
+    const subQuery = containers
+      .map((c, idx) => `c${idx}: __type(name: "${c.typeName}") { fields { name type { ${GQL_TYPE_SELECTION} } } }`)
+      .join('\n');
+    const subData = await runCloudflareGraphQL(apiToken, `query { ${subQuery} }`);
+    if (subData) {
+      for (let idx = 0; idx < containers.length; idx++) {
+        const containerName = containers[idx].name;
+        const allowGeneric = isUniqueDataset || isTransformDataset || containerName === 'uniq';
+        const metric = pickBestUniqueMetricField(subData[`c${idx}`]?.fields || [], allowGeneric);
+        if (metric) {
+          const priority =
+            containerName === 'uniq' || /unique/i.test(metric.name)
+              ? 2
+              : isUniqueDataset
+                ? 3
+                : 4;
+          addMetricChoice(`${containerName} { ${metric.name} }`, [containerName, metric.name], priority);
         }
       }
     }
+  }
 
-    if (!selection && isUniqueDataset) {
-      const fallbackDirect = pickBestUniqueMetricField(itemFields, true);
-      if (fallbackDirect) {
-        selection = fallbackDirect.name;
-        valuePath = [fallbackDirect.name];
-      }
+  if (isUniqueDataset || isTransformDataset) {
+    const fallbackDirect = pickBestUniqueMetricField(itemFields, true);
+    if (fallbackDirect) {
+      addMetricChoice(fallbackDirect.name, [fallbackDirect.name], isUniqueDataset ? 3 : 5);
     }
   }
 
-  if (!selection || !valuePath) return null;
-
-  const aggregateMode =
-    /accumulated/i.test(field.name) || valuePath[0] === 'max' || valuePath[0] === 'uniq'
-      ? 'max'
-      : 'sum';
-
-  return {
-    scope,
-    fieldName: field.name,
-    hasLimit,
-    filterSpec,
-    selection,
-    valuePath,
-    aggregateMode,
-    sourceLabel: `${scope}.${field.name}:${valuePath.join('.')}`,
-  };
+  metricChoices.sort((a, b) => a.priority - b.priority);
+  const specs = [];
+  for (const m of metricChoices) {
+    const aggregateMode =
+      /accumulated/i.test(field.name) || m.valuePath[0] === 'max' || m.valuePath[0] === 'uniq'
+        ? 'max'
+        : 'sum';
+    for (const filterSpec of filterCandidates) {
+      specs.push({
+        scope,
+        fieldName: field.name,
+        hasLimit,
+        filterSpec,
+        selection: m.selection,
+        valuePath: m.valuePath,
+        aggregateMode,
+        sourceLabel: `${scope}.${field.name}:${m.valuePath.join('.')}${filterSpec ? `(${filterSpec.startField})` : ''}`,
+      });
+    }
+  }
+  return specs;
 }
 
 async function discoverTransformationsSpecsForScope(apiToken, scope) {
@@ -658,6 +706,7 @@ async function discoverTransformationsSpecsForScope(apiToken, scope) {
     'imagesUniqueTransformations1mGroups',
     'imagesUniqueGroups',
     'imagesTransformationsAdaptiveGroups',
+    'imagesTransformations1dGroups',
     'imagesResizingRequests1dGroups',
     'imageResizingRequests1dGroups',
     'imagesResizingRequests1mGroups',
@@ -673,16 +722,19 @@ async function discoverTransformationsSpecsForScope(apiToken, scope) {
     }
   }
   for (const f of fields) {
-    if (!seen.has(f.name) && /unique.*transform|images?Unique|image.*(transform|resiz)/i.test(f.name)) {
+    if (
+      !seen.has(f.name) &&
+      /unique.*transform|images?Unique|(image|resiz).*(transform|resiz|unique)|transform.*image/i.test(f.name)
+    ) {
       candidates.push(f);
       seen.add(f.name);
     }
   }
 
   const specs = [];
-  for (const candidate of candidates.slice(0, 8)) {
-    const spec = await buildTransformationsSpec(apiToken, candidate, scope);
-    if (spec) specs.push(spec);
+  for (const candidate of candidates.slice(0, 24)) {
+    const built = await buildTransformationsSpecs(apiToken, candidate, scope);
+    if (built.length > 0) specs.push(...built);
   }
   return specs;
 }
@@ -762,7 +814,7 @@ async function getImageTransformationsCount(env, accountId, apiToken, windowStar
     if (transformationsSchemaCache) {
       const scopeTag =
         transformationsSchemaCache.scope === 'zone'
-          ? await resolveCloudflareZoneId(env, apiToken)
+          ? await resolveCloudflareZoneId(env, accountId, apiToken)
           : accountId;
       if (scopeTag) {
         const cachedCount = await queryTransformationsWithSpec(
@@ -772,7 +824,7 @@ async function getImageTransformationsCount(env, accountId, apiToken, windowStar
           windowStart,
           end
         );
-        if (typeof cachedCount === 'number') {
+        if (typeof cachedCount === 'number' && cachedCount > 0) {
           return { count: cachedCount, source: transformationsSchemaCache.sourceLabel };
         }
       }
@@ -780,10 +832,12 @@ async function getImageTransformationsCount(env, accountId, apiToken, windowStar
     }
 
     let fallbackZeroSpec = null;
+    const probed = [];
 
     const accountSpecs = await discoverTransformationsSpecsForScope(apiToken, 'account');
     for (const spec of accountSpecs) {
       const count = await queryTransformationsWithSpec(spec, accountId, apiToken, windowStart, end);
+      probed.push({ source: spec.sourceLabel, count });
       if (typeof count !== 'number') continue;
       if (count > 0) {
         transformationsSchemaCache = spec;
@@ -792,11 +846,12 @@ async function getImageTransformationsCount(env, accountId, apiToken, windowStar
       if (!fallbackZeroSpec) fallbackZeroSpec = spec;
     }
 
-    const zoneId = await resolveCloudflareZoneId(env, apiToken);
+    const zoneId = await resolveCloudflareZoneId(env, accountId, apiToken);
     if (zoneId) {
       const zoneSpecs = await discoverTransformationsSpecsForScope(apiToken, 'zone');
       for (const spec of zoneSpecs) {
         const count = await queryTransformationsWithSpec(spec, zoneId, apiToken, windowStart, end);
+        probed.push({ source: spec.sourceLabel, count });
         if (typeof count !== 'number') continue;
         if (count > 0) {
           transformationsSchemaCache = spec;
@@ -806,11 +861,16 @@ async function getImageTransformationsCount(env, accountId, apiToken, windowStar
       }
     }
 
+    const debug = {
+      windowStart,
+      end,
+      zoneResolved: Boolean(zoneId),
+      probed: probed.slice(0, 12),
+    };
     if (fallbackZeroSpec) {
-      transformationsSchemaCache = fallbackZeroSpec;
-      return { count: 0, source: fallbackZeroSpec.sourceLabel };
+      return { count: 0, source: fallbackZeroSpec.sourceLabel, debug };
     }
-    return { count: null, source: null };
+    return { count: null, source: null, debug };
   } catch {
     return { count: null, source: null };
   }
@@ -1292,6 +1352,65 @@ async function saveIndexHtmlToGitHub(env, html) {
   };
 }
 
+const PRIVATE_BOOKS_PREFIX = '_private_books/';
+const MAX_CLOSED_MESSAGE_CHARS = 500;
+
+async function getPrivateBookCryptoKey(env) {
+  const secret = (env.PRIVATE_BOOK_SECRET || env.GITHUB_TOKEN || '').trim();
+  if (!secret) {
+    const err = new Error('Private book encryption requires PRIVATE_BOOK_SECRET or GITHUB_TOKEN on the Worker');
+    err.status = 500;
+    throw err;
+  }
+  const keyMaterial = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`altcomics-private-book-v1:${secret}`)
+  );
+  return crypto.subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptPrivateBookPayload(env, payloadObj) {
+  const key = await getPrivateBookCryptoKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(JSON.stringify(payloadObj));
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext)
+  );
+  const combined = new Uint8Array(iv.byteLength + ciphertext.byteLength);
+  combined.set(iv, 0);
+  combined.set(ciphertext, iv.byteLength);
+  return combined;
+}
+
+async function decryptPrivateBookPayload(env, buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.byteLength <= 12) return null;
+  const key = await getPrivateBookCryptoKey(env);
+  const iv = bytes.slice(0, 12);
+  const ciphertext = bytes.slice(12);
+  const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
+async function readPrivateBook(env, slug) {
+  const obj = await env.IMAGES_BUCKET.get(`${PRIVATE_BOOKS_PREFIX}${slug}.enc`);
+  if (!obj) return null;
+  const buf = await obj.arrayBuffer();
+  return decryptPrivateBookPayload(env, buf);
+}
+
+function noStoreJsonResponse(body, status, corsHeaders) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...(corsHeaders || {}),
+    },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const corsHeaders = getCorsHeaders(request, env);
@@ -1306,6 +1425,83 @@ export default {
     }
 
     const url = new URL(request.url);
+
+    // GET /public-book/<slug> -> time-gated public access; owner can always preview/view when signed in
+    if (request.method === 'GET' && url.pathname.startsWith('/public-book/')) {
+      let rawSlug;
+      try {
+        rawSlug = decodeURIComponent(url.pathname.slice('/public-book/'.length));
+      } catch {
+        return noStoreJsonResponse({ error: 'Invalid slug' }, 400, corsHeaders);
+      }
+      const slug = normalizePublishSlug(rawSlug);
+      if (!slug) {
+        return noStoreJsonResponse({ error: 'Invalid slug' }, 400, corsHeaders);
+      }
+
+      let isOwner = false;
+      const authHeader = request.headers.get('Authorization');
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        try {
+          const authCheck = await verifyFirebaseToken(authHeader, env.FIREBASE_PROJECT_ID);
+          if (authCheck && authCheck.user && isEmailAllowed(authCheck.user, env) && hasAllowedEmailsConfigured(env)) {
+            isOwner = true;
+          }
+        } catch {}
+      }
+
+      try {
+        const record = await readPrivateBook(env, slug);
+        if (!record) {
+          return noStoreJsonResponse({ status: 'missing', slug }, 404, corsHeaders);
+        }
+
+        const nowMs = Date.now();
+        const releaseMs = record.releaseAt ? Date.parse(record.releaseAt) : NaN;
+        const expiresMs = record.expiresAt ? Date.parse(record.expiresAt) : NaN;
+        const privateOnly = Boolean(record.privateOnly) || !Number.isFinite(releaseMs) || !Number.isFinite(expiresMs);
+
+        let status = 'closed';
+        if (!privateOnly) {
+          if (nowMs < releaseMs) status = 'scheduled';
+          else if (nowMs < expiresMs) status = 'open';
+          else status = 'closed';
+        }
+
+        const baseMeta = {
+          status,
+          slug: record.slug || slug,
+          title: record.title || slug,
+          releaseAt: record.releaseAt || null,
+          expiresAt: record.expiresAt || null,
+          serverNow: new Date(nowMs).toISOString(),
+          closedMessage: record.closedMessage || '',
+        };
+
+        if (status === 'open' || isOwner) {
+          return noStoreJsonResponse(
+            {
+              ...baseMeta,
+              isOwner,
+              colorScheme: record.colorScheme === 'dark' ? 'dark' : 'light',
+              classesCss: typeof record.classesCss === 'string' ? record.classesCss : '',
+              bookHtml: typeof record.bookHtml === 'string' ? stripScriptTags(record.bookHtml) : '',
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        return noStoreJsonResponse(baseMeta, 200, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to load book' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
     const authResult = await verifyFirebaseToken(
       request.headers.get('Authorization'),
       env.FIREBASE_PROJECT_ID
@@ -1640,6 +1836,144 @@ export default {
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'Publish failed' },
           status >= 500 ? 502 : status,
+          corsHeaders
+        );
+      }
+    }
+
+    // POST /timed-publish -> stores AES-256-GCM encrypted timed or private book in R2
+    if (request.method === 'POST' && url.pathname === '/timed-publish') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Publishing requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+
+      const slug = normalizePublishSlug(body && body.slug);
+      if (!slug) {
+        return jsonResponse(
+          { error: 'Invalid URL slug (use letters, numbers, hyphens, or underscores)' },
+          400,
+          corsHeaders
+        );
+      }
+
+      const rawBookHtml = body && typeof body.bookHtml === 'string' ? body.bookHtml : '';
+      const bookHtml = stripScriptTags(rawBookHtml);
+      const classesCss = body && typeof body.classesCss === 'string' ? body.classesCss : '';
+      const colorScheme = body && body.colorScheme === 'dark' ? 'dark' : 'light';
+      const title =
+        body && typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim().slice(0, 120)
+          : slug;
+      const privateOnly = Boolean(body && body.privateOnly);
+      const closedMessage =
+        body && typeof body.closedMessage === 'string'
+          ? body.closedMessage.trim().slice(0, MAX_CLOSED_MESSAGE_CHARS)
+          : '';
+
+      let releaseAt = null;
+      let expiresAt = null;
+      if (!privateOnly) {
+        const relRaw = body && typeof body.releaseAt === 'string' ? body.releaseAt.trim() : '';
+        const expRaw = body && typeof body.expiresAt === 'string' ? body.expiresAt.trim() : '';
+        const relMs = Date.parse(relRaw);
+        const expMs = Date.parse(expRaw);
+        if (!Number.isFinite(relMs) || !Number.isFinite(expMs) || expMs <= relMs) {
+          return jsonResponse({ error: 'Invalid releaseAt / expiresAt window' }, 400, corsHeaders);
+        }
+        releaseAt = new Date(relMs).toISOString();
+        expiresAt = new Date(expMs).toISOString();
+      }
+
+      if (!bookHtml || bookHtml.length > MAX_PUBLISH_HTML_BYTES) {
+        return jsonResponse({ error: 'Book HTML is empty or exceeds size limit' }, 413, corsHeaders);
+      }
+      if (classesCss.length > MAX_PUBLISH_CSS_BYTES) {
+        return jsonResponse({ error: 'Styles exceed size limit' }, 413, corsHeaders);
+      }
+
+      try {
+        const encrypted = await encryptPrivateBookPayload(env, {
+          slug,
+          title,
+          colorScheme,
+          classesCss,
+          bookHtml,
+          privateOnly,
+          releaseAt,
+          expiresAt,
+          closedMessage,
+          updatedAt: new Date().toISOString(),
+        });
+
+        const key = `${PRIVATE_BOOKS_PREFIX}${slug}.enc`;
+        await env.IMAGES_BUCKET.put(key, encrypted, {
+          httpMetadata: {
+            contentType: 'application/octet-stream',
+            cacheControl: 'private, no-store',
+          },
+        });
+        bucketUsageCache.bytes = null;
+
+        const siteBaseUrl = (env.SITE_BASE_URL || 'https://altcomics.org')
+          .trim()
+          .replace(/^["']|["']$/g, '')
+          .replace(/\/+$/, '');
+
+        return noStoreJsonResponse(
+          {
+            slug,
+            privateOnly,
+            releaseAt,
+            expiresAt,
+            url: `${siteBaseUrl}/${slug}.html`,
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        const status = err && typeof err.status === 'number' && err.status >= 400 ? err.status : 502;
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Timed publish failed' },
+          status >= 500 ? 502 : status,
+          corsHeaders
+        );
+      }
+    }
+
+    // GET /private-books -> lists timed/private slugs owned by admin
+    if (request.method === 'GET' && url.pathname === '/private-books') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+      try {
+        const listed = await env.IMAGES_BUCKET.list({ prefix: PRIVATE_BOOKS_PREFIX, limit: 200 });
+        const slugs = (listed.objects || [])
+          .map((o) => (o && typeof o.key === 'string' ? o.key.slice(PRIVATE_BOOKS_PREFIX.length) : ''))
+          .filter((name) => name.endsWith('.enc'))
+          .map((name) => normalizePublishSlug(name.slice(0, -'.enc'.length)))
+          .filter(Boolean)
+          .sort()
+          .reverse();
+        return noStoreJsonResponse({ books: slugs.map((slug) => ({ slug })) }, 200, corsHeaders);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to list private books' },
+          502,
           corsHeaders
         );
       }

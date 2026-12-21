@@ -65,7 +65,19 @@
       }
     });
 
-    publishForm.append(publishSlugInput, publishSubmitBtn);
+    const publishTimedBtn = createDivButton('publish-timed', '24h xmas', {
+      title: 'Publish for 24h starting Dec 25 12:00:01 AM Chicago time, then private',
+    });
+
+    const publishPrivateBtn = createDivButton('publish-private', 'private', {
+      title: 'Publish as private (only visible when signed in)',
+    });
+
+    const publishActions = document.createElement('div');
+    publishActions.className = 'publish-actions';
+    publishActions.append(publishSubmitBtn, publishTimedBtn, publishPrivateBtn);
+
+    publishForm.append(publishSlugInput, publishActions);
 
     const authBtn = createDivButton('authbtn', '...');
     authBtn.disabled = true;
@@ -97,9 +109,8 @@
       'aria-pressed': 'false',
       'aria-label': 'Toggle Shift range-select',
     });
-
-    const selectBtn = createDivButton('tool-btn select-btn', 'select all', {
-      'aria-label': 'Select all (Ctrl+A)',
+    const selectAllBtn = createDivButton('mod-btn select-all-btn', 'ctrl a', {
+      'aria-label': 'Select all at current focus level (Ctrl+A)',
     });
 
     const cutBtn = createDivButton('tool-btn cutbtn', 'x', {
@@ -120,6 +131,15 @@
     const bottomDock = document.createElement('div');
     bottomDock.className = 'bottom-dock';
 
+    const classToggleBtn = createDivButton('tool-btn class-toggle-btn', 'toggle', {
+      'aria-label': 'Apply class edit or toggle active class on selection or current element (C)',
+    });
+    classToggleBtn.disabled = true;
+
+    const bottomClassToggleRow = document.createElement('div');
+    bottomClassToggleRow.className = 'bottom-class-toggle-row';
+    bottomClassToggleRow.append(classToggleBtn);
+
     const bottomDeleteRow = document.createElement('div');
     bottomDeleteRow.className = 'bottom-delete-row';
     bottomDeleteRow.append(deleteBtn);
@@ -133,9 +153,15 @@
 
     const bottomModRow = document.createElement('div');
     bottomModRow.className = 'bottom-mod-row';
-    bottomModRow.append(ctrlBtn, shiftBtn);
+    bottomModRow.append(ctrlBtn, shiftBtn, selectAllBtn);
 
-    bottomDock.append(bottomDeleteRow, bottomNewRow, bottomActionRow, bottomModRow);
+    bottomDock.append(
+      bottomDeleteRow,
+      bottomNewRow,
+      bottomActionRow,
+      bottomClassToggleRow,
+      bottomModRow
+    );
 
     const menuWrap = document.createElement('div');
     menuWrap.className = 'menu-wrap';
@@ -146,15 +172,13 @@
     const locationCol = document.createElement('div');
     locationCol.className = 'location-col';
 
-    const locationLevelsCol = document.createElement('div');
-    locationLevelsCol.className = 'location-levels-col';
-
-    const homeBtn = createDivButton('location-option homebutton', 'books', { 'aria-pressed': 'true' });
+    const homeBtn = createDivButton('location-option homebutton', 'unpublished', { 'aria-pressed': 'true' });
+    const publishedBtn = createDivButton('location-option publishedbutton', 'published', { 'aria-pressed': 'false' });
+    const privateBtn = createDivButton('location-option privatebutton', 'private', { 'aria-pressed': 'false' });
     const storageBtn = createDivButton('location-option storagebutton', 'storage', { 'aria-pressed': 'false' });
     const trashBtn = createDivButton('location-option trashbutton', 'trash', { 'aria-pressed': 'false' });
-    const publishedBtn = createDivButton('location-option publishedbutton', 'published', { 'aria-pressed': 'false' });
-    locationCol.append(homeBtn, storageBtn, trashBtn, publishedBtn);
-    locationSwitcher.append(locationCol, locationLevelsCol);
+    locationCol.append(homeBtn, publishedBtn, privateBtn, storageBtn, trashBtn);
+    locationSwitcher.append(locationCol);
 
     const backupsBtn = createDivButton('backupsbutton', 'backups', { 'aria-pressed': 'false' });
     backupsBtn.style.display = 'none';
@@ -208,7 +232,7 @@
 
     const classesBody = document.createElement('div');
     classesBody.className = 'classes-body';
-    classesBody.append(spreadBtn, pageNumbersBtn, classesContainer);
+    classesBody.append(spreadBtn, classesContainer);
     classesDrawer.append(classesToggle, classesBody);
 
     const r2Stats = createDivButton('r2', 'stats');
@@ -221,18 +245,23 @@
     const topLeftBar = document.createElement('div');
     topLeftBar.className = 'top-left-bar';
 
+    const topLeftCol = document.createElement('div');
+    topLeftCol.className = 'top-left-col';
+
+    const topLeftRow = document.createElement('div');
+    topLeftRow.className = 'top-left-row';
+
     const toolsContainer = document.createElement('div');
     toolsContainer.className = 'tools';
 
     if (isSharePreview) {
       document.body.classList.add('share-preview');
-      topLevelButtons.append(indexLink, darkModeBtn);
+      topLevelButtons.append(darkModeBtn, indexLink);
       topLevel.append(topLevelButtons);
     } else {
       document.body.classList.add('mode-book');
       topLevelButtons.append(
         indexLink,
-        darkModeBtn,
         shareBtn,
         publishBtn,
         publishForm,
@@ -244,12 +273,14 @@
       );
       menuWrap.append(menuToggleBtn, topLevelButtons);
       topLevel.append(menuWrap);
-      topLeftBar.append(locationSwitcher, newDrawer, classesDrawer);
+      topLeftRow.append(darkModeBtn, locationSwitcher);
+      topLeftCol.append(topLeftRow, classesDrawer);
+      topLeftBar.append(topLeftCol);
+      bottomNewRow.append(newDrawer);
       toolsContainer.append(
         topLevel,
         undoBtn,
         redoBtn,
-        selectBtn,
         selectionActions
       );
     }
@@ -359,6 +390,8 @@
       publishForm,
       publishSlugInput,
       publishSubmitBtn,
+      publishTimedBtn,
+      publishPrivateBtn,
       authBtn,
       undoBtn,
       redoBtn,
@@ -367,14 +400,16 @@
       selectionActions,
       ctrlBtn,
       shiftBtn,
-      selectBtn,
+      selectAllBtn,
       cutBtn,
       copyBtn,
       deleteBtn,
       groupBtn,
       ungroupBtn,
       seeAllClassBtn,
+      classToggleBtn,
       bottomDock,
+      bottomClassToggleRow,
       bottomDeleteRow,
       bottomNewRow,
       bottomActionRow,
@@ -382,11 +417,11 @@
       menuWrap,
       locationSwitcher,
       locationCol,
-      locationLevelsCol,
       homeBtn,
       storageBtn,
       trashBtn,
       publishedBtn,
+      privateBtn,
       backupsBtn,
       sharesBtn,
       newDrawer,

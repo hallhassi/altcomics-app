@@ -485,18 +485,41 @@
   async function exportPagesToPdf(pages, storage, onProgress) {
     if (!pages.length) return;
 
+    const getEffectivePageNumberEnabled = (pageEl, idx, total) => {
+      const bookEl = pageEl.closest ? pageEl.closest('.book') : null;
+      const usesCascading =
+        Boolean(
+          bookEl &&
+            (bookEl.classList.contains('page-number') ||
+              bookEl.classList.contains('not-page-number') ||
+              bookEl.querySelector('.page-number, .not-page-number'))
+        );
+      if (usesCascading) {
+        let cur = pageEl;
+        while (cur) {
+          if (cur.classList) {
+            if (cur.classList.contains('page-number')) return true;
+            if (cur.classList.contains('not-page-number')) return false;
+          }
+          if (cur.classList && cur.classList.contains('book')) break;
+          cur = cur.parentElement;
+        }
+        return false;
+      }
+      return (
+        idx >= 2 &&
+        idx < total - 2 &&
+        !pageEl.classList.contains('no-page-number') &&
+        pageEl.dataset.noPageNumber !== '1'
+      );
+    };
+
     const jpegPages = [];
     for (let i = 0; i < pages.length; i++) {
       if (onProgress) onProgress(i + 1, pages.length);
       await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 20)));
       const pageEl = pages[i];
-      const pageNum =
-        i >= 2 &&
-        i < pages.length - 2 &&
-        !pageEl.classList.contains('no-page-number') &&
-        pageEl.dataset.noPageNumber !== '1'
-          ? String(i - 1)
-          : '';
+      const pageNum = getEffectivePageNumberEnabled(pageEl, i, pages.length) ? String(i - 1) : '';
       jpegPages.push(await renderPageToJpeg(pageEl, storage, pageNum));
     }
 

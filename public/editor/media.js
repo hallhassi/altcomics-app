@@ -4,6 +4,7 @@
     ui,
     isSharePreview,
     getViewMode,
+    getCustomZoomScale = () => 1,
     getStorageTopLevelItems,
     onAfterExternalMirror,
   }) {
@@ -264,7 +265,9 @@
         baseDevicePixelRatio > 0 && typeof window.devicePixelRatio === 'number'
           ? window.devicePixelRatio / baseDevicePixelRatio
           : 1;
-      return Math.max(vvScale, dprRatio);
+      const customScale =
+        typeof getCustomZoomScale === 'function' ? Number(getCustomZoomScale()) || 1 : 1;
+      return Math.max(vvScale, dprRatio, customScale);
     }
 
     function measureVisibleImageDemand() {
@@ -334,6 +337,11 @@
     function computeDesiredImageTier() {
       if (isSharePreview) return 'full';
       const viewMode = getViewMode();
+      const customScale =
+        typeof getCustomZoomScale === 'function' ? Number(getCustomZoomScale()) || 1 : 1;
+      if (customScale > 1.005) {
+        return 'full';
+      }
       const zoomScale = getViewportZoomScale();
       if ((viewMode === 'page' || viewMode === 'spread') && zoomScale > ZOOM_HIGH_RES_THRESHOLD) {
         return 'full';
@@ -372,9 +380,33 @@
       return 'thumb';
     }
 
+    function hydrateMissingFullResVisibleImages() {
+      const scope =
+        getViewMode() === 'book'
+          ? booksContainer
+          : booksContainer.querySelector(':scope > .book.currentbook') || booksContainer;
+      if (!scope) return;
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const marginX = vw * 0.6;
+      const marginY = vh * 0.8;
+      scope.querySelectorAll('img').forEach((img) => {
+        if (img.dataset.imgTier === 'full' && img.getAttribute('src')) return;
+        const r = img.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+        if (r.right < -marginX || r.left > vw + marginX || r.bottom < -marginY || r.top > vh + marginY) {
+          return;
+        }
+        storage.hydrateImage(img, 'full');
+      });
+    }
+
     function setImageQualityTier(tier) {
       const next = isSharePreview ? 'full' : tier;
-      if (storage.imageTier === next) return;
+      if (storage.imageTier === next) {
+        if (next === 'full') hydrateMissingFullResVisibleImages();
+        return;
+      }
       storage.setImageTier(next);
       storage.hydrateImages(booksContainer);
     }

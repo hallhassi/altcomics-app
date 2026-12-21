@@ -6,12 +6,12 @@
   const STATE_KEY = 'current';
   const OPTIMIZED_KEY = 'optimizedImageIds';
   const THUMB_PREFIX = 'thumb700_';
-  const MICRO_THUMB_PREFIX = 'micro35_';
-  const LEGACY_THUMB_PREFIXES = ['thumb_', 'thumb518_'];
+  const MICRO_THUMB_PREFIX = 'micro70_';
+  const LEGACY_THUMB_PREFIXES = ['thumb_', 'thumb518_', 'micro35_'];
   const THUMB_MAX_HEIGHT = 700;
   const THUMB_MAX_WIDTH = 1400;
-  const MICRO_THUMB_WIDTH = 35;
-  const MICRO_THUMB_MAX_HEIGHT = 200;
+  const MICRO_THUMB_WIDTH = 70;
+  const MICRO_THUMB_MAX_HEIGHT = 400;
   const IMAGE_TIERS = new Set(['micro', 'thumb', 'full']);
   const IMAGE_GC_GRACE_MS = 60000;
 
@@ -403,6 +403,45 @@
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error((data && data.error) || `Publish failed (${res.status})`);
+      }
+      return data;
+    }
+
+    async publishTimedBook({
+      slug,
+      title,
+      bookHtml,
+      classesCss,
+      colorScheme,
+      releaseAt = null,
+      expiresAt = null,
+      privateOnly = false,
+      closedMessage = '',
+    }) {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/timed-publish`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          slug,
+          title,
+          bookHtml,
+          classesCss,
+          colorScheme,
+          releaseAt,
+          expiresAt,
+          privateOnly,
+          closedMessage,
+        }),
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Timed publish failed (${res.status})`);
       }
       return data;
     }
@@ -1138,6 +1177,8 @@
         const cached = this.getCachedUrlForTier(id, targetTier);
         if (cached) {
           applyResolvedSrc(cached, targetTier);
+        } else if (img.dataset.r2Url && this.getCachedR2UrlForTier(img.dataset.r2Url, targetTier)) {
+          applyResolvedSrc(this.getCachedR2UrlForTier(img.dataset.r2Url, targetTier), targetTier);
         } else {
           const expectedTier = targetTier;
           this.getUrlForTier(id, expectedTier).then((url) => {
@@ -1165,9 +1206,62 @@
 
     hydrateImages(root, tierOrUseThumb = false) {
       if (!root) return;
-      root.querySelectorAll('img').forEach((img) => {
-        this.hydrateImage(img, tierOrUseThumb);
+      const effectiveTier =
+        typeof tierOrUseThumb === 'string' && IMAGE_TIERS.has(tierOrUseThumb)
+          ? tierOrUseThumb
+          : tierOrUseThumb === true
+            ? 'thumb'
+            : this.imageTier;
+
+      // When upgrading the main books container to full-res outside Book view,
+      // focus on the active book first so hidden books don't starve the visible page.
+      let scope = root;
+      if (
+        effectiveTier === 'full' &&
+        root.classList &&
+        root.classList.contains('books') &&
+        typeof document !== 'undefined' &&
+        document.body &&
+        !document.body.classList.contains('mode-book') &&
+        !document.body.classList.contains('share-preview')
+      ) {
+        const curBook = root.querySelector(':scope > .book.currentbook');
+        if (curBook) scope = curBook;
+      }
+
+      const imgs = Array.from(scope.querySelectorAll('img'));
+      if (imgs.length <= 1 || typeof window === 'undefined') {
+        imgs.forEach((img) => this.hydrateImage(img, tierOrUseThumb));
+        return;
+      }
+
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const cx = vw / 2;
+      const cy = vh / 2;
+      const scored = imgs.map((img, idx) => {
+        const r = img.getBoundingClientRect();
+        const visible =
+          r.width > 0 &&
+          r.height > 0 &&
+          r.right >= -vw * 0.5 &&
+          r.left <= vw * 1.5 &&
+          r.bottom >= -vh * 0.5 &&
+          r.top <= vh * 1.5;
+        const dist =
+          r.width > 0 && r.height > 0
+            ? Math.hypot((r.left + r.right) / 2 - cx, (r.top + r.bottom) / 2 - cy)
+            : 1e9;
+        return { img, visible, dist, idx };
       });
+      scored.sort((a, b) => {
+        if (a.visible !== b.visible) return a.visible ? -1 : 1;
+        if (a.dist !== b.dist) return a.dist - b.dist;
+        return a.idx - b.idx;
+      });
+      for (const item of scored) {
+        this.hydrateImage(item.img, tierOrUseThumb);
+      }
     }
 
     dehydrateImages(root) {
