@@ -360,6 +360,47 @@
     return auth.currentUser.getIdToken(forceRefresh);
   }
 
+  async function verifyEditAccess() {
+    await ensureInitialized();
+    const user = auth ? auth.currentUser : null;
+    if (!user || !user.emailVerified || !isValidId(user.uid)) {
+      return { allowed: false, reason: 'unauthenticated' };
+    }
+
+    // 1. Prefer Worker /book-statuses (RS256 Firebase JWT + ALLOWED_EMAILS fail-closed check; 0 Firestore reads)
+    try {
+      const res = await workerAuthedFetch('/book-statuses', { method: 'GET' });
+      if (res) {
+        if (res.ok) {
+          return { allowed: true };
+        }
+        if (res.status === 401) {
+          return { allowed: false, reason: 'unauthorized' };
+        }
+        if (res.status === 403) {
+          const payload = await res.json().catch(() => null);
+          if (payload && payload.error === 'Forbidden') {
+            return { allowed: false, reason: 'unauthorized' };
+          }
+        }
+      }
+    } catch (_) {
+      // Worker may be unreachable or CORS-restricted on preview origins; fall back to Firestore rules check
+    }
+
+    // 2. Fallback: Firestore security rules enforce isAllowedOwner() on workspaces/{uid}
+    try {
+      await sdk.fsMod.getDoc(sdk.fsMod.doc(db, 'workspaces', user.uid));
+      return { allowed: true };
+    } catch (err) {
+      const code = err && err.code;
+      if (code === 'permission-denied') {
+        return { allowed: false, reason: 'unauthorized' };
+      }
+      return { allowed: false, reason: 'error' };
+    }
+  }
+
   async function loadWorkspaceFromFirestore(user) {
     const path = `workspaces/${user.uid}`;
     try {
@@ -1197,6 +1238,7 @@
     signOut,
     getCurrentUser,
     getIdToken,
+    verifyEditAccess,
     loadWorkspace,
     saveWorkspace,
     saveRevision,

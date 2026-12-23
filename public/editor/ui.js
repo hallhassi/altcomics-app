@@ -213,6 +213,8 @@
     imageFileInput.multiple = true;
     imageFileInput.style.display = 'none';
 
+    const classesBtn = createDivButton('classestoggle', 'classes');
+
     const spreadBtn = createDivButton('spreadtoggle', 'spread');
     spreadBtn.disabled = true;
 
@@ -228,7 +230,7 @@
 
     const classesBody = document.createElement('div');
     classesBody.className = 'classes-body';
-    classesBody.append(spreadBtn, classesContainer);
+    classesBody.append(classesBtn, spreadBtn, classesContainer);
     classesDrawer.append(classesBody);
 
     const r2Stats = createDivButton('r2', 'stats');
@@ -421,6 +423,7 @@
       newPageBtn,
       newUploadBtn,
       imageFileInput,
+      classesBtn,
       spreadBtn,
       pageNumbersBtn,
       classesContainer,

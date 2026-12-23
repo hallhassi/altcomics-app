@@ -66,6 +66,44 @@
       .site-links a {
         color: inherit;
       }
+      .edit-auth-gate {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        font-family: monospace;
+        font-size: 13px;
+      }
+      .edit-auth-gate[hidden] {
+        display: none;
+      }
+      .edit-auth-gate-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .edit-auth-gate button {
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid currentColor;
+        padding: 6px 14px;
+        cursor: pointer;
+      }
+      .edit-auth-gate button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .edit-auth-gate-msg {
+        margin: 0;
+        opacity: 0.7;
+      }
+      .edit-auth-gate-msg:empty {
+        display: none;
+      }
     </style>
     <script>
       (() => {
@@ -641,34 +679,202 @@
           if (node) node.remove();
         }
 
-        const scripts =
-          mode === 'share'
-            ? [
-                './db.js',
-                './firebase.js',
-                './editor/utils.js',
-                './editor/ui.js',
-                './editor/media.js',
-                './editor/classes.js',
-                './editor.js',
-              ]
-            : [
-                './db.js',
-                './pdf.js',
-                './firebase.js',
-                './editor/utils.js',
-                './editor/ui.js',
-                './editor/media.js',
-                './editor/classes.js',
-                './editor/zoom.js',
-                './editor.js',
-              ];
-        for (const src of scripts) {
-          const s = document.createElement('script');
-          s.src = src;
-          s.async = false;
-          document.body.appendChild(s);
+        const loadScriptsInOrder = (srcs) => {
+          for (const src of srcs) {
+            const s = document.createElement('script');
+            s.src = src;
+            s.async = false;
+            document.body.appendChild(s);
+          }
+        };
+
+        if (mode === 'share') {
+          loadScriptsInOrder([
+            './db.js',
+            './firebase.js',
+            './editor/utils.js',
+            './editor/ui.js',
+            './editor/media.js',
+            './editor/classes.js',
+            './editor.js',
+          ]);
+          return;
         }
+
+        // Edit mode: expose nothing to the public except login until verified.
+        const gate = document.createElement('main');
+        gate.id = 'edit-auth-gate';
+        gate.className = 'edit-auth-gate';
+        gate.hidden = true;
+
+        const gateMsg = document.createElement('p');
+        gateMsg.className = 'edit-auth-gate-msg';
+        gateMsg.setAttribute('aria-live', 'polite');
+
+        const gateActions = document.createElement('div');
+        gateActions.className = 'edit-auth-gate-actions';
+
+        gate.append(gateMsg, gateActions);
+        document.body.appendChild(gate);
+
+        let editorLoaded = false;
+        let authCheckSeq = 0;
+        let unsubAuthGate = null;
+
+        const showGate = (message, buttons) => {
+          if (editorLoaded) return;
+          gateMsg.textContent = message || '';
+          gateActions.replaceChildren();
+          for (const spec of buttons) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = spec.label;
+            btn.addEventListener('click', () => {
+              void spec.onClick(btn);
+            });
+            gateActions.appendChild(btn);
+          }
+          gate.hidden = false;
+        };
+
+        const launchEditor = () => {
+          if (editorLoaded) return;
+          editorLoaded = true;
+          if (typeof unsubAuthGate === 'function') {
+            try {
+              unsubAuthGate();
+            } catch (_) {}
+            unsubAuthGate = null;
+          }
+          gate.remove();
+          loadScriptsInOrder([
+            './db.js',
+            './pdf.js',
+            './editor/utils.js',
+            './editor/ui.js',
+            './editor/media.js',
+            './editor/classes.js',
+            './editor/zoom.js',
+            './editor.js',
+          ]);
+        };
+
+        const startEditAuthGate = async () => {
+          const cloud = window.BookApp && window.BookApp.cloud;
+          if (!cloud || typeof cloud.init !== 'function' || typeof cloud.verifyEditAccess !== 'function') {
+            showGate('sign in unavailable', [
+              {
+                label: 'retry',
+                onClick: () => window.location.reload(),
+              },
+            ]);
+            return;
+          }
+
+          const showSignIn = (msg = '') => {
+            showGate(msg, [
+              {
+                label: 'sign in',
+                onClick: async (btn) => {
+                  btn.disabled = true;
+                  gateMsg.textContent = '';
+                  try {
+                    await cloud.signIn();
+                  } catch (err) {
+                    const code = err && err.code;
+                    if (
+                      code !== 'auth/popup-closed-by-user' &&
+                      code !== 'auth/cancelled-popup-request'
+                    ) {
+                      gateMsg.textContent = 'sign in failed';
+                    }
+                    btn.disabled = false;
+                  }
+                },
+              },
+            ]);
+          };
+
+          const handleUser = async (user) => {
+            if (editorLoaded) return;
+            const seq = ++authCheckSeq;
+            if (!user) {
+              showSignIn();
+              return;
+            }
+            gate.hidden = true;
+            const access = await cloud.verifyEditAccess();
+            if (editorLoaded || seq !== authCheckSeq) return;
+            if (access && access.allowed) {
+              launchEditor();
+              return;
+            }
+            if (access && access.reason === 'unauthorized') {
+              showGate('unauthorized', [
+                {
+                  label: 'sign out',
+                  onClick: async (btn) => {
+                    btn.disabled = true;
+                    try {
+                      await cloud.signOut();
+                    } catch (_) {
+                      btn.disabled = false;
+                    }
+                  },
+                },
+              ]);
+              return;
+            }
+            showGate('unable to verify sign in', [
+              {
+                label: 'retry',
+                onClick: async (btn) => {
+                  btn.disabled = true;
+                  await handleUser(cloud.getCurrentUser());
+                },
+              },
+              {
+                label: 'sign out',
+                onClick: async (btn) => {
+                  btn.disabled = true;
+                  try {
+                    await cloud.signOut();
+                  } catch (_) {
+                    btn.disabled = false;
+                  }
+                },
+              },
+            ]);
+          };
+
+          try {
+            unsubAuthGate = await cloud.init(({ user }) => {
+              void handleUser(user);
+            });
+          } catch (_) {
+            showGate('sign in unavailable', [
+              {
+                label: 'retry',
+                onClick: () => window.location.reload(),
+              },
+            ]);
+          }
+        };
+
+        const fbScript = document.createElement('script');
+        fbScript.src = './firebase.js';
+        fbScript.onload = () => {
+          void startEditAuthGate();
+        };
+        fbScript.onerror = () => {
+          showGate('sign in unavailable', [
+            {
+              label: 'retry',
+              onClick: () => window.location.reload(),
+            },
+          ]);
+        };
+        document.body.appendChild(fbScript);
       })();
     </script>
   </body>

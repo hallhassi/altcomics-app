@@ -43,11 +43,51 @@
       imagesMatch,
       isContentEmpty,
     } = window.BookApp.editorUtils;
-    const { booksContainer, classesContainer, userClassesStyle, spreadBtn } = ui;
+    const { booksContainer, classesContainer, userClassesStyle, classesBtn, spreadBtn } = ui;
 
+    const ALL_CLASSES_MODE = '__all__';
     const SPREAD_CLASS_MODE = '__spread__';
+    const NEW_CLASS_MODE = '__new__';
+    const CLASS_COLOR_PALETTE = [
+      '#ff0000', // red
+      '#00ff00', // green
+      '#0000ff', // blue
+      '#ffff00', // yellow
+      '#00ffff', // cyan
+      '#ff00ff', // magenta
+      '#ff8000', // orange
+      '#8000ff', // violet
+      '#00ff80', // spring green
+      '#ff0080', // rose
+      '#0080ff', // azure
+      '#80ff00', // chartreuse
+    ];
+
     let activeClassName = null;
     let toggleCycle = { cls: null, key: '', step: 0 };
+
+    function getClassColorForIndex(idx) {
+      if (idx < CLASS_COLOR_PALETTE.length) {
+        return CLASS_COLOR_PALETTE[idx];
+      }
+      const hue = Math.round(((idx - CLASS_COLOR_PALETTE.length + 1) * 137.508) % 360);
+      return `hsl(${hue}, 100%, 50%)`;
+    }
+
+    function getSpreadClassColor() {
+      return getClassColorForIndex(0);
+    }
+
+    function getClassColorByName(cls) {
+      if (cls === SPREAD_CLASS_MODE) return getSpreadClassColor();
+      const pill = getClassPillByName(cls);
+      if (pill && pill.dataset && pill.dataset.classColor) {
+        return pill.dataset.classColor;
+      }
+      const pills = getUserClassElements();
+      const idx = pills.findIndex((p) => p.dataset && p.dataset.className === cls);
+      return getClassColorForIndex(idx >= 0 ? idx + 1 : 1);
+    }
 
     function resetToggleCycle() {
       toggleCycle = { cls: null, key: '', step: 0 };
@@ -58,6 +98,10 @@
       div.className = 'newclass';
       div.contentEditable = 'false';
       return div;
+    }
+
+    function getNewClassElement() {
+      return classesContainer.querySelector(':scope > .newclass');
     }
 
     function getUserClassElements() {
@@ -71,13 +115,23 @@
       );
     }
 
+    function isAllClassesMode() {
+      return activeClassName === ALL_CLASSES_MODE;
+    }
+
     function isSpreadClassMode() {
       return activeClassName === SPREAD_CLASS_MODE;
     }
 
+    function isNewClassMode() {
+      return activeClassName === NEW_CLASS_MODE;
+    }
+
     function isClassMode() {
       return (
+        activeClassName === ALL_CLASSES_MODE ||
         activeClassName === SPREAD_CLASS_MODE ||
+        activeClassName === NEW_CLASS_MODE ||
         Boolean(activeClassName && getClassPillByName(activeClassName))
       );
     }
@@ -87,22 +141,38 @@
     }
 
     function getActiveClassEl() {
+      if (activeClassName === ALL_CLASSES_MODE) return classesBtn || null;
       if (activeClassName === SPREAD_CLASS_MODE) return spreadBtn || null;
+      if (activeClassName === NEW_CLASS_MODE) return getNewClassElement();
       return activeClassName ? getClassPillByName(activeClassName) : null;
     }
 
     function setActiveClassMode(classNameOrEl) {
       let nextCls = null;
-      if (classNameOrEl === SPREAD_CLASS_MODE || (spreadBtn && classNameOrEl === spreadBtn)) {
+      if (classNameOrEl === ALL_CLASSES_MODE || (classesBtn && classNameOrEl === classesBtn)) {
+        nextCls = ALL_CLASSES_MODE;
+      } else if (
+        classNameOrEl === SPREAD_CLASS_MODE ||
+        (spreadBtn && classNameOrEl === spreadBtn)
+      ) {
         nextCls = SPREAD_CLASS_MODE;
+      } else if (
+        classNameOrEl === NEW_CLASS_MODE ||
+        (classNameOrEl &&
+          classNameOrEl.classList &&
+          classNameOrEl.classList.contains('newclass'))
+      ) {
+        nextCls = NEW_CLASS_MODE;
       } else if (typeof classNameOrEl === 'string') {
         nextCls = classNameOrEl;
       } else if (classNameOrEl && classNameOrEl.dataset) {
         nextCls = classNameOrEl.dataset.className || null;
       }
       const resolved =
-        nextCls === SPREAD_CLASS_MODE
-          ? SPREAD_CLASS_MODE
+        nextCls === ALL_CLASSES_MODE ||
+        nextCls === SPREAD_CLASS_MODE ||
+        nextCls === NEW_CLASS_MODE
+          ? nextCls
           : nextCls && getClassPillByName(nextCls)
             ? nextCls
             : null;
@@ -124,13 +194,20 @@
     function getCycleableClasses() {
       if (isOverlayOpen()) return [];
       const list = [];
+      if (classesBtn) {
+        list.push(ALL_CLASSES_MODE);
+      }
       if (spreadBtn) {
         list.push(SPREAD_CLASS_MODE);
       }
-      for (const el of getVisibleUserClassElements()) {
+      for (const el of getUserClassElements()) {
         if (el.dataset && el.dataset.className) {
           list.push(el.dataset.className);
         }
+      }
+      ensureNewClass();
+      if (getNewClassElement()) {
+        list.push(NEW_CLASS_MODE);
       }
       return list;
     }
@@ -284,10 +361,16 @@
           }
           return;
         }
-        if (e.key === 'Enter' || e.key === 'Escape') {
+        if (e.key === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
-          finishEditingClass(el);
+          finishEditingClass(el, { cancel: false });
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          finishEditingClass(el, { cancel: true });
           return;
         }
         if (e.key === 'Backspace' && e.target === keyInput && !keyInput.value && !valInput.value) {
@@ -318,6 +401,7 @@
           ? el.dataset.cssText.trim()
           : readEditableCssText(el);
       el.dataset.cssText = full;
+      el.dataset.editOriginalCss = full;
       const { selectorPrefix, pairs } = parseClassEditableParts(full);
       el.dataset.editSelector = selectorPrefix;
       el.contentEditable = 'false';
@@ -582,29 +666,84 @@
       return getUserClassElements().filter((el) => !el.classList.contains('class-out-of-scope'));
     }
 
+    function isSpreadAppliedToElement(el) {
+      if (!el) return false;
+      const lvl = getNodeLevel(el);
+      if (lvl === 0) {
+        return getBookPages(el).some(isPageSpreadApplied);
+      }
+      if (lvl === 1) {
+        return getRealPages(el).some(isPageSpreadApplied);
+      }
+      if (lvl === 2) {
+        return isPageSpreadApplied(el);
+      }
+      if (lvl === 3) {
+        return Boolean(
+          el.tagName === 'IMG' &&
+            (el.classList.contains('spread-left') || el.classList.contains('spread-right'))
+        );
+      }
+      return false;
+    }
+
+    function isSpreadAppliedToScope(scopeEls) {
+      if (!scopeEls || scopeEls.length === 0) return false;
+      return scopeEls.some((el) => isSpreadAppliedToElement(el));
+    }
+
+    function countClassPopularity(cls, targetInfo, allBooks) {
+      if (!cls || !allBooks || allBooks.length === 0) return 0;
+      let count = 0;
+      for (const bookEl of allBooks) {
+        const leaves = [];
+        collectEffectiveLeaves(bookEl, cls, targetInfo, leaves);
+        for (const leaf of leaves) {
+          if (leaf.cur) count++;
+        }
+      }
+      return count;
+    }
+
     function syncClassGroupsUI() {
       const writableEl = getWritableEl();
       const isEditingInDrawer = Boolean(writableEl && classesContainer.contains(writableEl));
 
       classesContainer.querySelectorAll(':scope > .class-group-header').forEach((h) => h.remove());
+      if (spreadBtn) {
+        const spreadColor = getSpreadClassColor();
+        spreadBtn.dataset.classColor = spreadColor;
+        if (spreadBtn.style && typeof spreadBtn.style.setProperty === 'function') {
+          spreadBtn.style.setProperty('--class-color', spreadColor);
+        }
+      }
+
       const pills = getUserClassElements();
       if (pills.length === 0) {
         ensureNewClass();
         return;
       }
 
+      const allBooks =
+        typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+
       if (!isEditingInDrawer) {
         const pillMeta = pills.map((pill, idx) => {
+          const cls = pill.dataset.className;
           const fullCss = getUserClassFullCss(pill);
+          const targetInfo = getClassTargetInfo(fullCss);
           const displayLabel = shortenClassCss(fullCss) || fullCss;
+          const popularity = countClassPopularity(cls, targetInfo, allBooks);
           return {
             pill,
             idx,
+            popularity,
             displayLabel: String(displayLabel || '').trim(),
             fullCss: String(fullCss || '').trim(),
           };
         });
         pillMeta.sort((a, b) => {
+          if (b.popularity !== a.popularity) return b.popularity - a.popularity;
           const cmp = a.displayLabel.localeCompare(b.displayLabel, undefined, {
             sensitivity: 'base',
             numeric: true,
@@ -617,20 +756,39 @@
           if (fullCmp !== 0) return fullCmp;
           return a.idx - b.idx;
         });
-        const newCls = classesContainer.querySelector(':scope > .newclass');
+        const newCls = getNewClassElement();
         for (const item of pillMeta) {
           if (newCls) newCls.before(item.pill);
           else classesContainer.appendChild(item.pill);
         }
       }
 
+      const orderedPills = getUserClassElements();
+      orderedPills.forEach((pill, i) => {
+        const color = getClassColorForIndex(i + 1);
+        pill.dataset.classColor = color;
+        if (pill.style && typeof pill.style.setProperty === 'function') {
+          pill.style.setProperty('--class-color', color);
+        }
+      });
+
       ensureNewClass();
     }
 
     function syncUserClassUnusedState() {
+      syncClassGroupsUI();
+
       const scopeEls = getClassScopeElements();
       const selectedSet = new Set(getSelectedEls());
       const writableEl = getWritableEl();
+      const inClassMode = isClassMode();
+
+      if (spreadBtn) {
+        const spreadApplies = isSpreadAppliedToScope(scopeEls);
+        spreadBtn.classList.toggle('class-unapplied', !spreadApplies);
+        const showSpread = inClassMode || spreadApplies;
+        spreadBtn.classList.toggle('class-out-of-scope', !showSpread);
+      }
 
       for (const el of getUserClassElements()) {
         const cls = el.dataset.className;
@@ -646,14 +804,25 @@
         const isSelected = selectedSet.has(el);
         const isActive = Boolean(activeClassName && cls === activeClassName);
         const appliesToCurrent = isClassAppliedToScope(cls, targetInfo, scopeEls);
-        const inScope = isEditing || isSelected || isActive || appliesToCurrent;
+        el.classList.toggle('class-unapplied', !appliesToCurrent);
+        const inScope = inClassMode || isEditing || isSelected || isActive || appliesToCurrent;
         el.classList.toggle('class-out-of-scope', !inScope);
       }
-
-      syncClassGroupsUI();
     }
 
-    function markAppliedCascadeInBook(bookEl, cls, targetInfo) {
+    function addRingColor(colorMap, el, color) {
+      if (!el || !color) return;
+      let list = colorMap.get(el);
+      if (!list) {
+        list = [];
+        colorMap.set(el, list);
+      }
+      if (!list.includes(color)) {
+        list.push(color);
+      }
+    }
+
+    function markAppliedCascadeInBook(bookEl, cls, targetInfo, color, colorMap) {
       if (!bookEl || !cls) return;
       const notCls = getNotClassName(cls);
       const maxLevel = targetInfo ? targetInfo.maxLevel : 3;
@@ -661,7 +830,7 @@
 
       const bookOn = bookEl.classList.contains(cls);
       if (bookOn && viewLevel <= 0) {
-        bookEl.classList.add('class-mode-applied');
+        addRingColor(colorMap, bookEl, color);
         return;
       }
       if (maxLevel < 1) return;
@@ -674,7 +843,7 @@
         else if (sig.classList.contains(notCls)) sigOn = false;
 
         if (isGrouped && sigOn && viewLevel <= 1) {
-          sig.classList.add('class-mode-applied');
+          addRingColor(colorMap, sig, color);
           continue;
         }
         if (maxLevel < 2) continue;
@@ -686,7 +855,7 @@
           else if (page.classList.contains(notCls)) pageOn = false;
 
           if (pageOn && viewLevel <= 2) {
-            page.classList.add('class-mode-applied');
+            addRingColor(colorMap, page, color);
             continue;
           }
           if (maxLevel < 3) continue;
@@ -699,7 +868,7 @@
             if (child.classList.contains(cls)) childOn = true;
             else if (child.classList.contains(notCls)) childOn = false;
             if (childOn) {
-              child.classList.add('class-mode-applied');
+              addRingColor(colorMap, child, color);
             }
           }
         }
@@ -710,12 +879,12 @@
       return Boolean(page && page.querySelector(':scope > img.spread-left, :scope > img.spread-right'));
     }
 
-    function markAppliedSpreadInBook(bookEl) {
+    function markAppliedSpreadInBook(bookEl, color, colorMap) {
       if (!bookEl) return;
       const viewLevel = getCurrentViewLevel();
       const allPages = getBookPages(bookEl);
       if (allPages.length > 0 && allPages.every(isPageSpreadApplied) && viewLevel <= 0) {
-        bookEl.classList.add('class-mode-applied');
+        addRingColor(colorMap, bookEl, color);
         return;
       }
 
@@ -728,37 +897,119 @@
           pages.length > 0 &&
           pages.every(isPageSpreadApplied)
         ) {
-          sig.classList.add('class-mode-applied');
+          addRingColor(colorMap, sig, color);
           continue;
         }
         for (const page of pages) {
           if (isPageSpreadApplied(page)) {
-            page.classList.add('class-mode-applied');
+            addRingColor(colorMap, page, color);
+          }
+        }
+      }
+    }
+
+    function buildRingShadow(colors, stepPx) {
+      if (!colors || colors.length === 0) return 'none';
+      return colors
+        .map((c, idx) => `0 0 0 ${(idx + 1) * stepPx}px ${c}`)
+        .join(', ');
+    }
+
+    function clearAppliedClassHighlights() {
+      booksContainer
+        .querySelectorAll('.class-match-highlight, .class-mode-applied, [data-class-spread-join]')
+        .forEach((el) => {
+          el.classList.remove('class-match-highlight', 'class-mode-applied');
+          if (el.dataset && el.dataset.classSpreadJoin) {
+            delete el.dataset.classSpreadJoin;
+          }
+          if (el.style && typeof el.style.removeProperty === 'function') {
+            el.style.removeProperty('--class-ring-outer');
+            el.style.removeProperty('--class-ring-inner');
+            el.style.removeProperty('--class-ring-compact');
+          }
+        });
+    }
+
+    function applyColorMapHighlights(colorMap, roots) {
+      for (const [el, colors] of colorMap.entries()) {
+        if (!el || !colors || colors.length === 0) continue;
+        el.classList.add('class-mode-applied');
+        if (el.style && typeof el.style.setProperty === 'function') {
+          el.style.setProperty('--class-ring-outer', buildRingShadow(colors, 2));
+          el.style.setProperty('--class-ring-inner', buildRingShadow(colors, 1.5));
+          el.style.setProperty('--class-ring-compact', buildRingShadow(colors, 1));
+        }
+      }
+
+      if (typeof isSpreadMode === 'function' && isSpreadMode()) {
+        for (const bookEl of roots) {
+          const spreads = getVisualSpreads(bookEl);
+          for (const pair of spreads) {
+            if (pair.length < 2) continue;
+            const [left, right] = pair;
+            const leftColors = colorMap.get(left);
+            const rightColors = colorMap.get(right);
+            if (
+              leftColors &&
+              rightColors &&
+              leftColors.length === rightColors.length &&
+              leftColors.every((c, idx) => c === rightColors[idx])
+            ) {
+              if (left.dataset) left.dataset.classSpreadJoin = 'left';
+              if (right.dataset) right.dataset.classSpreadJoin = 'right';
+            }
           }
         }
       }
     }
 
     function syncClassMatchHighlights() {
-      booksContainer.querySelectorAll('.class-match-highlight, .class-mode-applied').forEach((el) => {
-        el.classList.remove('class-match-highlight', 'class-mode-applied');
-      });
+      clearAppliedClassHighlights();
       if (isOverlayOpen()) return;
 
+      const roots = isBookMode() ? getVisibleBooks() : [getCurrentBook()].filter(Boolean);
+      const colorMap = new Map();
       const activeCls = getActiveClassName();
-      if (activeCls === SPREAD_CLASS_MODE) {
-        const roots = isBookMode() ? getVisibleBooks() : [getCurrentBook()].filter(Boolean);
+
+      if (activeCls === ALL_CLASSES_MODE) {
+        const spreadColor = getSpreadClassColor();
         for (const bookEl of roots) {
-          markAppliedSpreadInBook(bookEl);
+          markAppliedSpreadInBook(bookEl, spreadColor, colorMap);
         }
+        for (const pill of getUserClassElements()) {
+          const cls = pill.dataset && pill.dataset.className;
+          if (!cls) continue;
+          const targetInfo = getClassTargetInfo(getUserClassFullCss(pill));
+          const color = getClassColorByName(cls);
+          for (const bookEl of roots) {
+            markAppliedCascadeInBook(bookEl, cls, targetInfo, color, colorMap);
+          }
+        }
+        applyColorMapHighlights(colorMap, roots);
         return;
       }
+
+      if (activeCls === SPREAD_CLASS_MODE) {
+        const spreadColor = getSpreadClassColor();
+        for (const bookEl of roots) {
+          markAppliedSpreadInBook(bookEl, spreadColor, colorMap);
+        }
+        applyColorMapHighlights(colorMap, roots);
+        return;
+      }
+
+      if (activeCls === NEW_CLASS_MODE) {
+        return;
+      }
+
       if (activeCls) {
         const targetInfo = getClassTargetInfoForName(activeCls);
-        const roots = isBookMode() ? getVisibleBooks() : [getCurrentBook()].filter(Boolean);
+        const color = getClassColorByName(activeCls);
         for (const bookEl of roots) {
-          markAppliedCascadeInBook(bookEl, activeCls, targetInfo);
+          markAppliedCascadeInBook(bookEl, activeCls, targetInfo, color, colorMap);
         }
+        applyColorMapHighlights(colorMap, roots);
         return;
       }
 
@@ -772,10 +1023,11 @@
       ) {
         const cls = writableEl.dataset.className;
         const targetInfo = getClassTargetInfoForName(cls);
-        const roots = isBookMode() ? getVisibleBooks() : [getCurrentBook()].filter(Boolean);
+        const color = getClassColorByName(cls);
         for (const bookEl of roots) {
-          markAppliedCascadeInBook(bookEl, cls, targetInfo);
+          markAppliedCascadeInBook(bookEl, cls, targetInfo, color, colorMap);
         }
+        applyColorMapHighlights(colorMap, roots);
       }
     }
 
@@ -801,7 +1053,9 @@
       userClassesStyle.textContent = rules.join('\n\n');
       if (
         activeClassName &&
+        activeClassName !== ALL_CLASSES_MODE &&
         activeClassName !== SPREAD_CLASS_MODE &&
+        activeClassName !== NEW_CLASS_MODE &&
         !getClassPillByName(activeClassName)
       ) {
         activeClassName = null;
@@ -881,6 +1135,11 @@
     }
 
     function canToggleActiveClass() {
+      if (activeClassName === ALL_CLASSES_MODE) return false;
+      if (activeClassName === NEW_CLASS_MODE) {
+        ensureNewClass();
+        return Boolean(getNewClassElement());
+      }
       if (activeClassName === SPREAD_CLASS_MODE) {
         return typeof canToggleSpread === 'function' ? Boolean(canToggleSpread()) : false;
       }
@@ -904,6 +1163,14 @@
     function toggleActiveClassOnElements(rawTargets = null) {
       const cls = getActiveClassName();
       if (!cls || isOverlayOpen()) return false;
+      if (cls === ALL_CLASSES_MODE) return false;
+      if (cls === NEW_CLASS_MODE) {
+        ensureNewClass();
+        const newEl = getNewClassElement();
+        if (!newEl) return false;
+        setWritable(newEl, 'end');
+        return true;
+      }
       if (cls === SPREAD_CLASS_MODE) {
         if (typeof canToggleSpread === 'function' && !canToggleSpread()) return false;
         if (typeof toggleSpread === 'function') {
@@ -923,9 +1190,6 @@
       const targets = expandClassTargets(source, targetInfo);
       if (targets.length === 0) return false;
 
-      const cycleKey = makeTargetListKey(cls, targets);
-      const sameCycle = toggleCycle.cls === cls && toggleCycle.key === cycleKey;
-
       const states = targets.map((el) => ({
         el,
         effective: getEffectiveClassState(el, cls),
@@ -934,33 +1198,7 @@
 
       const anyHasMarks = states.some((s) => s.hasMarks);
       const allUniformOn = !anyHasMarks && states.every((s) => s.effective);
-      const allUniformOff = !anyHasMarks && states.every((s) => !s.effective);
-      const isPartial = !allUniformOn && !allUniformOff;
-
-      let nextStep = 0;
-      let action = 'on';
-
-      if (isPartial) {
-        if (targets.length > 1) {
-          action = 'apply-all';
-          nextStep = 0;
-        } else if (sameCycle && toggleCycle.step === 1) {
-          action = 'apply-all';
-          nextStep = 2;
-        } else if (sameCycle && toggleCycle.step === 2) {
-          action = 'remove-all';
-          nextStep = 0;
-        } else {
-          action = 'invert';
-          nextStep = 1;
-        }
-      } else if (allUniformOn) {
-        action = 'remove-all';
-        nextStep = 0;
-      } else {
-        action = 'apply-all';
-        nextStep = 0;
-      }
+      const action = allUniformOn ? 'remove-all' : 'apply-all';
 
       recordChange(() => {
         const affectedBooks = new Set();
@@ -968,11 +1206,7 @@
           const b = el.classList.contains('book') ? el : el.closest('.book');
           if (b) affectedBooks.add(b);
         }
-        if (action === 'invert') {
-          for (const item of states) {
-            invertSubtreeLeaves(item.el, cls, targetInfo);
-          }
-        } else if (action === 'apply-all') {
+        if (action === 'apply-all') {
           for (const el of targets) {
             clearDescendantClassMarks(el, cls);
             setDirectClassState(el, cls, true);
@@ -990,20 +1224,29 @@
         syncClassMatchHighlights();
       });
 
-      if (nextStep > 0) {
-        toggleCycle = { cls, key: cycleKey, step: nextStep };
-      } else {
-        resetToggleCycle();
-      }
+      resetToggleCycle();
       return true;
     }
 
     function syncClassSelectionUI() {
       const pills = getUserClassElements();
       const selectedEls = getSelectedEls();
+      const newClsEl = getNewClassElement();
+
+      if (classesBtn) {
+        classesBtn.classList.toggle('class-mode-open', isClassMode());
+        classesBtn.classList.toggle('class-mode-active', activeClassName === ALL_CLASSES_MODE);
+        if (typeof classesBtn.setAttribute === 'function') {
+          classesBtn.setAttribute('aria-pressed', isClassMode() ? 'true' : 'false');
+        }
+      }
 
       if (spreadBtn) {
         spreadBtn.classList.toggle('class-mode-active', activeClassName === SPREAD_CLASS_MODE);
+      }
+
+      if (newClsEl) {
+        newClsEl.classList.toggle('class-mode-active', activeClassName === NEW_CLASS_MODE);
       }
 
       for (const pill of pills) {
@@ -1044,7 +1287,10 @@
 
     let finishingClassEl = null;
 
-    function finishEditingClass(activeClass, { applyToCurrentIfNoSelection = false } = {}) {
+    function finishEditingClass(
+      activeClass,
+      { applyToCurrentIfNoSelection = false, cancel = false } = {}
+    ) {
       if (!activeClass || finishingClassEl === activeClass) return false;
       const isNew = activeClass.classList.contains('newclass');
       const isCurrentlyEditable =
@@ -1055,8 +1301,35 @@
       if (!isNew && !isCurrentlyEditable) return false;
       finishingClassEl = activeClass;
       try {
+        if (cancel) {
+          const originalCss =
+            typeof activeClass.dataset.editOriginalCss === 'string'
+              ? activeClass.dataset.editOriginalCss
+              : typeof activeClass.dataset.cssText === 'string'
+                ? activeClass.dataset.cssText.trim()
+                : '';
+          setWritable(null);
+          if (isNew) {
+            activeClass.textContent = '';
+            activeClass.contentEditable = 'false';
+          } else {
+            activeClass.dataset.cssText = originalCss;
+            delete activeClass.dataset.editOriginalCss;
+            activeClass.contentEditable = 'false';
+            collapseUserClassEl(activeClass);
+            syncUserClassStyles();
+          }
+          if (document.activeElement && activeClass.contains(document.activeElement)) {
+            document.activeElement.blur();
+          }
+          activeClass.blur();
+          const sel = window.getSelection();
+          if (sel) sel.removeAllRanges();
+          return false;
+        }
         let fullCss = isNew ? readEditableCssText(activeClass) : readUserClassEditorCss(activeClass);
         const empty = isNew ? isContentEmpty(activeClass) || !fullCss : !fullCss;
+        delete activeClass.dataset.editOriginalCss;
         setWritable(null);
         if (isNew) {
           let classTargets = getSelectedClassTargets();
@@ -1638,11 +1911,17 @@
     }
 
     return {
+      ALL_CLASSES_MODE,
       SPREAD_CLASS_MODE,
+      NEW_CLASS_MODE,
+      getClassColorForIndex,
+      getClassColorByName,
       createNewClassDiv,
       getUserClassElements,
       getClassPillByName,
+      isAllClassesMode,
       isSpreadClassMode,
+      isNewClassMode,
       isClassMode,
       getActiveClassName,
       getActiveClassEl,

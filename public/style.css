@@ -276,6 +276,7 @@ body.trash-open .location-option.emptytrash {
 .tool-btn,
 .new-toggle,
 .new-option,
+.classestoggle,
 .spreadtoggle,
 .pagenumbers,
 .mod-btn {
@@ -305,6 +306,7 @@ body.trash-open .location-option.emptytrash {
 .tools > .tool-btn,
 .tools .selection-actions > *,
 .new-option,
+.classes-body > .classestoggle,
 .classes-body > .spreadtoggle,
 .classes-body > .pagenumbers {
   width: 100%;
@@ -364,6 +366,7 @@ body.trash-open .location-option.emptytrash {
   display: none;
 }
 
+.classes-body > .classestoggle,
 .classes-body > .spreadtoggle,
 .classes-body > .pagenumbers {
   flex-shrink: 0;
@@ -595,7 +598,6 @@ body.has-ungroupable-selection .ungroupbtn {
 .tool-btn.disabled,
 .mod-btn.disabled,
 .new-option.disabled,
-.spreadtoggle.disabled,
 .pagenumbers.disabled,
 .toplevelbuttons [role="button"].disabled,
 .emptytrash.disabled,
@@ -1121,10 +1123,15 @@ body.mode-book .books {
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-y: none;
+  scroll-snap-type: x mandatory;
   touch-action: pan-x;
   -webkit-overflow-scrolling: touch;
   gap: calc(var(--outer-pad-x, 40px) * 2 + 24px);
   padding: 36px calc(50vw - 40px) calc(var(--bottom-dock-height, 0px) + 148px) calc(50vw - 40px);
+}
+
+body.mode-book .books.wheel-scrolling {
+  scroll-snap-type: none;
 }
 
 body.mode-book .book,
@@ -1149,6 +1156,8 @@ body.mode-book .book {
   box-sizing: border-box;
   border: none;
   outline: none;
+  scroll-snap-align: center;
+  scroll-snap-stop: normal;
   cursor: pointer;
 }
 
@@ -1386,6 +1395,18 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="right"]
   left: 0;
 }
 
+/* Outer-level current outline drawn on the unified ::before outer padding ring */
+body.mode-book .book.currentbook:not(.selected):not(.droppable):not(:has(.signature:not(.ungrouped).currentsignature, .page.currentpage, .page.currentspread, .selected))::before,
+body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped).currentsignature:not(.selected):not(.droppable):not(:has(> .page.currentpage, > .page.currentspread, > .page.selected))::before,
+body.mode-page .book.currentbook:not(:has(.currentsubpage)) .page.currentpage:not(.selected):not(.droppable)::before,
+body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="solo"].currentspread:not(.selected):not(.droppable)::before,
+body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="left"].currentspread:not(.selected):not(.droppable):has(+ .page[data-spread-pos="right"].currentspread)::before,
+body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="left"].currentspread + .page[data-spread-pos="right"].currentspread:not(.selected):not(.droppable)::before,
+body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="left"].currentspread:not(.selected):not(.droppable):not(:has(+ .page[data-spread-pos="right"].currentspread))::before,
+body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="left"]:not(.currentspread) + .page[data-spread-pos="right"].currentspread:not(.selected):not(.droppable)::before {
+  border: 1.5px dotted CanvasText;
+}
+
 /* Outer-level selection & drop borders drawn on the unified ::before outer padding ring */
 body.mode-book .book:is(.selected, .droppable)::before,
 body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped):is(.selected, .droppable)::before,
@@ -1419,6 +1440,7 @@ body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="ri
 }
 
 body.mode-layout .book.currentbook > .signature > .page.currentpage:not(.selected):not(.droppable)::before,
+body.mode-layout .book.currentbook > .signature > .page.currentspread:not(.selected):not(.droppable)::before,
 body.mode-layout .book.currentbook > .signature > .page.droppable:not(.selected)::before,
 body.mode-layout .book.currentbook > .signature > .page.selected::before,
 body.mode-book .book > .signature > .page.currentpage:not(.selected):not(.droppable)::before,
@@ -1436,12 +1458,12 @@ body:is(.mode-layout, .mode-book) .book > .signature > .page:is(.currentpage, .c
 /* Remove dotted center divider when both pages of a 2-page spread are highlighted together */
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable):has(+ .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable))::before,
 body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable):has(+ .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable))::before {
-  border-right-width: 0;
+  border-right-width: 0 !important;
 }
 
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable) + .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable)::before,
 body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable) + .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable)::before {
-  border-left-width: 0;
+  border-left-width: 0 !important;
 }
 
 /* Before-first insertion bar (when navigated above index 0) */
@@ -1453,6 +1475,8 @@ body.before-first.mode-page .book.currentbook .currentsubpage {
   outline: none !important;
 }
 
+body.before-first.mode-book .book.currentbook::before,
+body.before-first.mode-layout .book.currentbook > .signature:not(.ungrouped).currentsignature::before,
 body.before-first.mode-layout .book.currentbook > .signature.ungrouped > .page.currentpage::before,
 body.before-first.mode-layout .book.currentbook > .signature.ungrouped > .page.currentspread::before,
 body.before-first.mode-spread .book.currentbook .page.currentpage::before,
@@ -1564,8 +1588,23 @@ body.before-first.mode-page .before-first-anchor {
   user-select: none;
 }
 
-.userclass.class-out-of-scope {
+.userclass.class-out-of-scope,
+.spreadtoggle.class-out-of-scope {
   display: none;
+}
+
+.userclass {
+  color: var(--class-color, inherit);
+}
+
+.spreadtoggle {
+  color: var(--class-color, inherit);
+}
+
+.userclass.class-unapplied,
+.spreadtoggle.class-unapplied {
+  color: #888;
+  opacity: 0.72;
 }
 
 .userclass.unused {
@@ -1617,69 +1656,75 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   text-decoration: underline;
 }
 
-.userclass.class-mode-active,
-.spreadtoggle.class-mode-active {
-  color: #e00;
+.classestoggle.class-mode-open {
+  text-decoration: underline;
+}
+
+.classestoggle.class-mode-active,
+.newclass.class-mode-active {
+  color: CanvasText;
   opacity: 1;
   text-decoration: underline;
-  outline: 1px solid #e00;
+  outline: 1px solid CanvasText;
   outline-offset: -0.5px;
   position: relative;
   z-index: 1;
 }
 
-/* Class Mode: outer elements use the unified padded ::before ring; inner subelements use concentric outward red dotted outlines */
+.userclass.class-mode-active,
+.spreadtoggle.class-mode-active {
+  opacity: 1;
+  text-decoration: underline;
+  outline: 1px solid var(--class-color, #ff0000);
+  outline-offset: -0.5px;
+  position: relative;
+  z-index: 1;
+}
+
+.userclass.class-mode-active:not(.class-unapplied),
+.spreadtoggle.class-mode-active:not(.class-unapplied) {
+  color: var(--class-color, #ff0000);
+}
+
+/* Class Mode: color-coded concentric 1px offset rings via box-shadow (preserves dotted current/selection outline) */
 body.class-mode.mode-book .book.class-mode-applied::before,
 body.class-mode.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped).class-mode-applied::before,
 body.class-mode.mode-page .book.currentbook .page.class-mode-applied::before,
 body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="solo"].class-mode-applied::before,
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"].class-mode-applied:has(+ .page[data-spread-pos="right"].class-mode-applied)::before,
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"].class-mode-applied + .page[data-spread-pos="right"].class-mode-applied::before {
-  border: 2px dotted #e00;
+body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="left"].class-mode-applied::before,
+body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="right"].class-mode-applied::before {
+  box-shadow: var(--class-ring-outer, none);
 }
 
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"].class-mode-applied:has(+ .page[data-spread-pos="right"].class-mode-applied)::before {
-  border-right-width: 0;
+body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="left"].class-mode-applied::before {
+  clip-path: inset(-32px 0 -32px -32px);
 }
 
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"].class-mode-applied + .page[data-spread-pos="right"].class-mode-applied::before {
-  border-left-width: 0;
+body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="right"].class-mode-applied::before {
+  clip-path: inset(-32px -32px -32px 0);
 }
 
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"].class-mode-applied:not(:has(+ .page[data-spread-pos="right"].class-mode-applied)),
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:not(.class-mode-applied) + .page[data-spread-pos="right"].class-mode-applied {
-  outline: 2px dotted #e00;
-  outline-color: #e00 !important;
-  outline-offset: 5px;
+body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:not([data-class-spread-join]).class-mode-applied,
+body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="right"]:not([data-class-spread-join]).class-mode-applied {
+  box-shadow: var(--class-ring-inner, none);
+  z-index: 4;
 }
 
-body.class-mode.mode-book .book > .signature:not(.ungrouped).class-mode-applied {
-  outline: 1.5px dotted #e00;
-  outline-offset: 1.5px;
-}
-
-body.class-mode.mode-layout .book.currentbook > .signature > .page.class-mode-applied {
-  outline: 1.5px dotted #e00;
-  outline-offset: 2px;
-}
-
+body.class-mode.mode-book .book > .signature:not(.ungrouped).class-mode-applied,
+body.class-mode.mode-layout .book.currentbook > .signature > .page.class-mode-applied,
 body.class-mode.mode-book .book > .signature > .page.class-mode-applied {
-  outline: 1.5px dotted #e00;
-  outline-offset: 1px;
+  box-shadow: var(--class-ring-compact, none);
 }
 
 body.class-mode .book .page > :is(img, p).class-mode-applied,
 body.class-mode:is(.mode-spread, .mode-page) .book.currentbook .page > :is(img, p).class-mode-applied {
-  outline: 2px dotted #e00;
-  outline-color: #e00 !important;
-  outline-offset: 2px;
+  box-shadow: var(--class-ring-inner, none);
   z-index: 5;
 }
 
 body.class-mode.mode-book .book .page > :is(img, p).class-mode-applied,
 body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
-  outline: 1px dotted #e00;
-  outline-offset: 0.5px;
+  box-shadow: var(--class-ring-compact, none);
 }
 
 .r2 {
