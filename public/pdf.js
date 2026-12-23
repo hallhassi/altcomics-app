@@ -16,7 +16,12 @@
 
   async function loadDrawableImage(imgEl, storage) {
     const localUrl = imgEl.dataset.imgId ? await storage.getBlobUrl(imgEl.dataset.imgId) : null;
-    const remoteUrl = imgEl.dataset.r2Url || imgEl.currentSrc || imgEl.getAttribute('src');
+    const remoteUrl =
+      imgEl.dataset.r2Url ||
+      imgEl.dataset.extFull ||
+      imgEl.currentSrc ||
+      imgEl.getAttribute('src') ||
+      imgEl.dataset.extThumb;
     const url = localUrl || remoteUrl;
     if (!url) return null;
 

@@ -2,7 +2,7 @@
   "entities": {
     "Workspace": {
       "title": "Workspace",
-      "description": "A signed-in user's private book editor workspace containing books HTML, user CSS classes HTML, and theme preference.",
+      "description": "A signed-in user's private book editor workspace metadata, ordered book IDs, and theme preference (with optional legacy inline HTML fields for backward-compatible migration).",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -14,23 +14,31 @@
         },
         "booksHtml": {
           "type": "string",
-          "description": "Dehydrated HTML of the user's books container (image blob URLs stripped; remote URLs preserved).",
+          "description": "Legacy dehydrated HTML of the user's books container (empty string when splitVersion >= 2).",
           "maxLength": 500000
         },
         "classesHtml": {
           "type": "string",
-          "description": "Clean HTML of the user's custom CSS class pills.",
+          "description": "Legacy clean HTML of the user's custom CSS class pills (empty string when splitVersion >= 2).",
           "maxLength": 50000
         },
         "storageHtml": {
           "type": "string",
-          "description": "Dehydrated HTML of the user's image storage tray.",
+          "description": "Legacy dehydrated HTML of the user's image storage tray (empty string when splitVersion >= 2).",
           "maxLength": 320000
         },
         "trashHtml": {
           "type": "string",
-          "description": "Dehydrated HTML of the user's trashed images.",
+          "description": "Legacy dehydrated HTML of the user's trashed images (empty string when splitVersion >= 2).",
           "maxLength": 150000
+        },
+        "bookIds": {
+          "type": "array",
+          "description": "Ordered list of book document IDs stored in /workspaces/{userId}/books/{bookId} (max 500)."
+        },
+        "splitVersion": {
+          "type": "integer",
+          "description": "Workspace storage layout version (2 = split per-book and per-section documents)."
         },
         "colorScheme": {
           "type": "string",
@@ -51,9 +59,69 @@
       },
       "required": ["ownerId", "booksHtml", "classesHtml", "colorScheme", "createdAt", "updatedAt"]
     },
+    "WorkspaceBook": {
+      "title": "WorkspaceBook",
+      "description": "A single book document stored under a user's workspace so editing one book only writes that book.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "html": {
+          "type": "string",
+          "description": "Dehydrated outerHTML of a single book element.",
+          "maxLength": 400000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the book document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest book update."
+        }
+      },
+      "required": ["ownerId", "html", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSection": {
+      "title": "WorkspaceSection",
+      "description": "An isolated workspace section document (storage, trash, or classes) updated independently of books.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "html": {
+          "type": "string",
+          "description": "Dehydrated HTML for the section (storage, trash, or classes).",
+          "maxLength": 350000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the section document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest section update."
+        }
+      },
+      "required": ["ownerId", "html", "createdAt", "updatedAt"]
+    },
     "SharedBook": {
       "title": "SharedBook",
-      "description": "A read-only shareable snapshot of a single book and its compiled user CSS classes, accessible by unguessable shareId.",
+      "description": "A read-only shareable snapshot of a single book or group and its compiled user CSS classes, accessible by unguessable shareId.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -161,7 +229,15 @@
   "firestore": {
     "/workspaces/{userId}": {
       "schema": { "$ref": "#/entities/Workspace" },
-      "description": "Private per-user editor workspace keyed by Firebase Auth UID."
+      "description": "Private per-user editor workspace metadata keyed by Firebase Auth UID."
+    },
+    "/workspaces/{userId}/books/{bookId}": {
+      "schema": { "$ref": "#/entities/WorkspaceBook" },
+      "description": "Per-book dehydrated HTML documents owned by the parent workspace user."
+    },
+    "/workspaces/{userId}/sections/{sectionId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSection" },
+      "description": "Independent workspace section documents (storage, trash, classes) owned by the parent workspace user."
     },
     "/workspaces/{userId}/revisions/{revisionId}": {
       "schema": { "$ref": "#/entities/WorkspaceRevision" },

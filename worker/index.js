@@ -1353,7 +1353,15 @@ async function saveIndexHtmlToGitHub(env, html) {
 }
 
 const PRIVATE_BOOKS_PREFIX = '_private_books/';
+const WORKSPACE_PREFIX = '_workspace/';
+const SITE_MANIFEST_KEY = '_site_manifest.json';
 const MAX_CLOSED_MESSAGE_CHARS = 500;
+const MAX_WORKSPACE_BOOKS_CHARS = 2_000_000;
+const MAX_WORKSPACE_CLASSES_CHARS = 200_000;
+const MAX_WORKSPACE_STORAGE_CHARS = 1_500_000;
+const MAX_WORKSPACE_TRASH_CHARS = 500_000;
+const MAX_WORKSPACE_REVISIONS = 25;
+const VALID_WORKSPACE_REVISION_REASONS = new Set(['auto', 'manual', 'pre-restore', 'pre-sync']);
 
 async function getPrivateBookCryptoKey(env) {
   const secret = (env.PRIVATE_BOOK_SECRET || env.GITHUB_TOKEN || '').trim();
@@ -1399,6 +1407,119 @@ async function readPrivateBook(env, slug) {
   return decryptPrivateBookPayload(env, buf);
 }
 
+function buildManifestEntryFromRecord(slug, record) {
+  const releaseMs = record.releaseAt ? Date.parse(record.releaseAt) : NaN;
+  const expiresMs = record.expiresAt ? Date.parse(record.expiresAt) : NaN;
+  const hasWindow = Number.isFinite(releaseMs) && Number.isFinite(expiresMs) && expiresMs > releaseMs;
+  const privateOnly = Boolean(record.privateOnly);
+  const status =
+    record.status === 'staged' || record.status === 'published' || record.status === 'private'
+      ? record.status
+      : privateOnly
+        ? 'private'
+        : hasWindow
+          ? 'staged'
+          : 'published';
+  const countdown =
+    typeof record.countdown === 'boolean'
+      ? record.countdown
+      : !privateOnly && status !== 'private' && hasWindow;
+  const permanent = Boolean(record.permanent);
+  return {
+    slug: record.slug || slug,
+    title: record.title || slug,
+    status,
+    countdown,
+    permanent,
+    privateOnly,
+    releaseAt: hasWindow ? new Date(releaseMs).toISOString() : null,
+    expiresAt: hasWindow ? new Date(expiresMs).toISOString() : null,
+    closedMessage: typeof record.closedMessage === 'string' ? record.closedMessage : '',
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  };
+}
+
+async function readSiteManifest(env) {
+  try {
+    const obj = await env.IMAGES_BUCKET.get(SITE_MANIFEST_KEY);
+    if (obj) {
+      const parsed = await obj.json();
+      if (parsed && typeof parsed === 'object' && parsed.books && typeof parsed.books === 'object') {
+        if (!Array.isArray(parsed.hiddenStaticSlugs)) parsed.hiddenStaticSlugs = [];
+        return parsed;
+      }
+    }
+  } catch {}
+
+  const manifest = { books: {}, hiddenStaticSlugs: [], updatedAt: new Date().toISOString() };
+  try {
+    const listed = await env.IMAGES_BUCKET.list({ prefix: PRIVATE_BOOKS_PREFIX, limit: 200 });
+    for (const obj of listed.objects || []) {
+      const key = obj && typeof obj.key === 'string' ? obj.key : '';
+      if (!key.endsWith('.enc')) continue;
+      const slug = normalizePublishSlug(key.slice(PRIVATE_BOOKS_PREFIX.length, -'.enc'.length));
+      if (!slug) continue;
+      try {
+        const rec = await readPrivateBook(env, slug);
+        if (rec) {
+          manifest.books[slug] = buildManifestEntryFromRecord(slug, rec);
+        }
+      } catch {}
+    }
+    await saveSiteManifest(env, manifest);
+  } catch {}
+  return manifest;
+}
+
+async function saveSiteManifest(env, manifest) {
+  manifest.updatedAt = new Date().toISOString();
+  await env.IMAGES_BUCKET.put(SITE_MANIFEST_KEY, JSON.stringify(manifest), {
+    httpMetadata: {
+      contentType: 'application/json',
+      cacheControl: 'private, no-store',
+    },
+  });
+}
+
+function evaluateBookAccess(record, nowMs) {
+  const releaseMs = record.releaseAt ? Date.parse(record.releaseAt) : NaN;
+  const expiresMs = record.expiresAt ? Date.parse(record.expiresAt) : NaN;
+  const hasWindow = Number.isFinite(releaseMs) && Number.isFinite(expiresMs) && expiresMs > releaseMs;
+  const privateOnly = Boolean(record.privateOnly) || record.status === 'private';
+  const permanent = Boolean(record.permanent);
+  const status =
+    record.status === 'staged' || record.status === 'published' || record.status === 'private'
+      ? record.status
+      : privateOnly
+        ? 'private'
+        : hasWindow
+          ? 'staged'
+          : 'published';
+
+  if (privateOnly || status === 'private') {
+    return { effectiveStatus: 'closed', isPublic: false, isOpenWindow: false, releaseMs, expiresMs, hasWindow };
+  }
+
+  if (hasWindow) {
+    if (nowMs < releaseMs) {
+      return { effectiveStatus: 'scheduled', isPublic: false, isOpenWindow: false, releaseMs, expiresMs, hasWindow };
+    }
+    if (nowMs < expiresMs) {
+      return { effectiveStatus: 'open', isPublic: true, isOpenWindow: true, releaseMs, expiresMs, hasWindow };
+    }
+    if (permanent) {
+      return { effectiveStatus: 'permanent', isPublic: true, isOpenWindow: false, releaseMs, expiresMs, hasWindow };
+    }
+    return { effectiveStatus: 'closed', isPublic: false, isOpenWindow: false, releaseMs, expiresMs, hasWindow };
+  }
+
+  if (status === 'published') {
+    return { effectiveStatus: 'permanent', isPublic: true, isOpenWindow: false, releaseMs, expiresMs, hasWindow };
+  }
+
+  return { effectiveStatus: 'closed', isPublic: false, isOpenWindow: false, releaseMs, expiresMs, hasWindow };
+}
+
 function noStoreJsonResponse(body, status, corsHeaders) {
   return new Response(JSON.stringify(body), {
     status,
@@ -1426,7 +1547,111 @@ export default {
 
     const url = new URL(request.url);
 
-    // GET /public-book/<slug> -> time-gated public access; owner can always preview/view when signed in
+    // GET /site-index -> resolves active 24h release, synchronous countdown queue, or classic index issues
+    if (request.method === 'GET' && url.pathname === '/site-index') {
+      try {
+        const manifest = await readSiteManifest(env);
+        const nowMs = Date.now();
+        const entries = Object.values(manifest.books || {});
+
+        // 1. Check for any book currently in its 24h live index window (earliest release first)
+        const openEntries = entries
+          .map((e) => ({ entry: e, evalRes: evaluateBookAccess(e, nowMs) }))
+          .filter(({ evalRes }) => evalRes.isOpenWindow)
+          .sort((a, b) => a.evalRes.releaseMs - b.evalRes.releaseMs);
+
+        if (openEntries.length > 0) {
+          const active = openEntries[0].entry;
+          const record = await readPrivateBook(env, active.slug);
+          if (record && typeof record.bookHtml === 'string' && record.bookHtml.trim()) {
+            return noStoreJsonResponse(
+              {
+                mode: 'book',
+                slug: active.slug,
+                title: record.title || active.title || active.slug,
+                releaseAt: active.releaseAt,
+                expiresAt: active.expiresAt,
+                countdown: Boolean(active.countdown),
+                permanent: Boolean(active.permanent),
+                colorScheme: record.colorScheme === 'dark' ? 'dark' : 'light',
+                classesCss: typeof record.classesCss === 'string' ? record.classesCss : '',
+                bookHtml: stripScriptTags(record.bookHtml),
+                serverNow: new Date(nowMs).toISOString(),
+              },
+              200,
+              corsHeaders
+            );
+          }
+        }
+
+        // 2. Otherwise, check upcoming books with countdown enabled (earliest first -> synchronous queue)
+        const countdownQueue = entries
+          .map((e) => ({ entry: e, evalRes: evaluateBookAccess(e, nowMs) }))
+          .filter(
+            ({ entry, evalRes }) =>
+              evalRes.effectiveStatus === 'scheduled' &&
+              Boolean(entry.countdown) &&
+              Number.isFinite(evalRes.releaseMs) &&
+              nowMs < evalRes.releaseMs
+          )
+          .sort((a, b) => a.evalRes.releaseMs - b.evalRes.releaseMs);
+
+        if (countdownQueue.length > 0) {
+          const next = countdownQueue[0].entry;
+          return noStoreJsonResponse(
+            {
+              mode: 'countdown',
+              slug: next.slug,
+              title: next.title || next.slug,
+              releaseAt: next.releaseAt,
+              expiresAt: next.expiresAt,
+              countdown: true,
+              permanent: Boolean(next.permanent),
+              serverNow: new Date(nowMs).toISOString(),
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        // 3. Otherwise, revert to classic index with all permanently public issues
+        const issues = [];
+        const hiddenSlugs = new Set(Array.isArray(manifest.hiddenStaticSlugs) ? manifest.hiddenStaticSlugs : []);
+        for (const entry of entries) {
+          const evalRes = evaluateBookAccess(entry, nowMs);
+          if (evalRes.effectiveStatus === 'permanent') {
+            issues.push({
+              slug: entry.slug,
+              title: entry.title || entry.slug,
+              source: 'worker',
+            });
+          } else if (entry.status === 'private' || entry.privateOnly || evalRes.effectiveStatus === 'closed') {
+            hiddenSlugs.add(entry.slug);
+          }
+        }
+
+        issues.sort((a, b) => String(b.title || b.slug).localeCompare(String(a.title || a.slug), undefined, { numeric: true }));
+
+        return noStoreJsonResponse(
+          {
+            mode: 'index',
+            issues,
+            hiddenSlugs: Array.from(hiddenSlugs),
+            serverNow: new Date(nowMs).toISOString(),
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to resolve site index' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    // GET /public-book/<slug> -> time-gated or permanent public access; owner can always preview/view when signed in
     if (request.method === 'GET' && url.pathname.startsWith('/public-book/')) {
       let rawSlug;
       try {
@@ -1457,16 +1682,8 @@ export default {
         }
 
         const nowMs = Date.now();
-        const releaseMs = record.releaseAt ? Date.parse(record.releaseAt) : NaN;
-        const expiresMs = record.expiresAt ? Date.parse(record.expiresAt) : NaN;
-        const privateOnly = Boolean(record.privateOnly) || !Number.isFinite(releaseMs) || !Number.isFinite(expiresMs);
-
-        let status = 'closed';
-        if (!privateOnly) {
-          if (nowMs < releaseMs) status = 'scheduled';
-          else if (nowMs < expiresMs) status = 'open';
-          else status = 'closed';
-        }
+        const evalRes = evaluateBookAccess(record, nowMs);
+        const status = evalRes.effectiveStatus;
 
         const baseMeta = {
           status,
@@ -1474,11 +1691,13 @@ export default {
           title: record.title || slug,
           releaseAt: record.releaseAt || null,
           expiresAt: record.expiresAt || null,
+          countdown: Boolean(record.countdown),
+          permanent: Boolean(record.permanent),
           serverNow: new Date(nowMs).toISOString(),
           closedMessage: record.closedMessage || '',
         };
 
-        if (status === 'open' || isOwner) {
+        if (evalRes.isPublic || isOwner) {
           return noStoreJsonResponse(
             {
               ...baseMeta,
@@ -1528,6 +1747,230 @@ export default {
       } catch (err) {
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'Unable to load usage' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    // GET /workspace -> loads encrypted single-file workspace snapshot from R2
+    if (request.method === 'GET' && url.pathname === '/workspace') {
+      try {
+        const key = `${WORKSPACE_PREFIX}${uid}/workspace.enc`;
+        const obj = await env.IMAGES_BUCKET.get(key);
+        if (!obj) {
+          return noStoreJsonResponse({ exists: false, data: null }, 200, corsHeaders);
+        }
+        const buf = await obj.arrayBuffer();
+        const data = await decryptPrivateBookPayload(env, buf);
+        if (!data || typeof data !== 'object') {
+          return noStoreJsonResponse({ exists: false, data: null }, 200, corsHeaders);
+        }
+        return noStoreJsonResponse({ exists: true, data }, 200, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to load workspace' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    // POST /workspace -> saves encrypted single-file workspace snapshot to R2 (1 Class A op regardless of size)
+    if (request.method === 'POST' && url.pathname === '/workspace') {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return noStoreJsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+
+      const booksHtml =
+        typeof body?.booksHtml === 'string' ? body.booksHtml.slice(0, MAX_WORKSPACE_BOOKS_CHARS) : '';
+      const classesHtml =
+        typeof body?.classesHtml === 'string' ? body.classesHtml.slice(0, MAX_WORKSPACE_CLASSES_CHARS) : '';
+      const storageHtml =
+        typeof body?.storageHtml === 'string' ? body.storageHtml.slice(0, MAX_WORKSPACE_STORAGE_CHARS) : '';
+      const trashHtml =
+        typeof body?.trashHtml === 'string' ? body.trashHtml.slice(0, MAX_WORKSPACE_TRASH_CHARS) : '';
+      const colorScheme = body?.colorScheme === 'dark' ? 'dark' : 'light';
+      const nowMs = Date.now();
+
+      const record = {
+        ownerId: uid,
+        booksHtml,
+        classesHtml,
+        storageHtml,
+        trashHtml,
+        colorScheme,
+        updatedAtMs: nowMs,
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+
+      try {
+        const encrypted = await encryptPrivateBookPayload(env, record);
+        const key = `${WORKSPACE_PREFIX}${uid}/workspace.enc`;
+        await env.IMAGES_BUCKET.put(key, encrypted, {
+          httpMetadata: {
+            contentType: 'application/octet-stream',
+            cacheControl: 'private, no-store',
+          },
+          customMetadata: {
+            ownerId: uid,
+            type: 'workspace',
+          },
+        });
+        bucketUsageCache.bytes = null;
+        return noStoreJsonResponse({ saved: true, updatedAtMs: nowMs }, 200, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to save workspace' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    // GET /workspace/revisions -> lists encrypted backup snapshots from R2
+    if (request.method === 'GET' && url.pathname === '/workspace/revisions') {
+      try {
+        const rawLimit = Number(url.searchParams.get('limit') || MAX_WORKSPACE_REVISIONS);
+        const maxCount = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : MAX_WORKSPACE_REVISIONS));
+        const revPrefix = `${WORKSPACE_PREFIX}${uid}/revisions/`;
+        const listed = await env.IMAGES_BUCKET.list({ prefix: revPrefix, limit: 100 });
+        const keys = (listed.objects || [])
+          .map((o) => (o && typeof o.key === 'string' ? o.key : ''))
+          .filter((k) => k.startsWith(revPrefix) && k.endsWith('.enc'))
+          .sort();
+
+        const selectedKeys = keys.slice(0, maxCount);
+        const revisions = [];
+        for (const k of selectedKeys) {
+          try {
+            const obj = await env.IMAGES_BUCKET.get(k);
+            if (!obj) continue;
+            const data = await decryptPrivateBookPayload(env, await obj.arrayBuffer());
+            if (!data || typeof data !== 'object') continue;
+            const id = k.slice(revPrefix.length, -'.enc'.length);
+            revisions.push({
+              id,
+              booksHtml: typeof data.booksHtml === 'string' ? data.booksHtml : '',
+              classesHtml: typeof data.classesHtml === 'string' ? data.classesHtml : '',
+              storageHtml: typeof data.storageHtml === 'string' ? data.storageHtml : '',
+              trashHtml: typeof data.trashHtml === 'string' ? data.trashHtml : '',
+              colorScheme: data.colorScheme === 'dark' ? 'dark' : 'light',
+              reason: VALID_WORKSPACE_REVISION_REASONS.has(data.reason) ? data.reason : 'auto',
+              bookCount: Number.isFinite(Number(data.bookCount)) ? Math.max(0, Math.floor(Number(data.bookCount))) : 0,
+              imageCount: Number.isFinite(Number(data.imageCount)) ? Math.max(0, Math.floor(Number(data.imageCount))) : 0,
+              createdAtMs: Number.isFinite(Number(data.createdAtMs)) ? Number(data.createdAtMs) : 0,
+            });
+          } catch (_) {}
+        }
+        revisions.sort((a, b) => {
+          if (b.createdAtMs !== a.createdAtMs) return b.createdAtMs - a.createdAtMs;
+          return a.id.localeCompare(b.id);
+        });
+        return noStoreJsonResponse({ revisions }, 200, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to list revisions' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    // POST /workspace/revisions -> writes encrypted backup snapshot to R2 and prunes old revisions (free deletes)
+    if (request.method === 'POST' && url.pathname === '/workspace/revisions') {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return noStoreJsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+
+      const nowMs = Date.now();
+      const revTs = String(Math.max(0, 9999999999999 - nowMs)).padStart(13, '0');
+      const randBytes = crypto.getRandomValues(new Uint8Array(6));
+      const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+      let rand = '';
+      for (let i = 0; i < randBytes.length; i++) rand += chars[randBytes[i] % chars.length];
+      const revId = `rev_${revTs}_${rand}`;
+
+      const record = {
+        id: revId,
+        ownerId: uid,
+        booksHtml:
+          typeof body?.booksHtml === 'string' ? body.booksHtml.slice(0, MAX_WORKSPACE_BOOKS_CHARS) : '',
+        classesHtml:
+          typeof body?.classesHtml === 'string' ? body.classesHtml.slice(0, MAX_WORKSPACE_CLASSES_CHARS) : '',
+        storageHtml:
+          typeof body?.storageHtml === 'string' ? body.storageHtml.slice(0, MAX_WORKSPACE_STORAGE_CHARS) : '',
+        trashHtml:
+          typeof body?.trashHtml === 'string' ? body.trashHtml.slice(0, MAX_WORKSPACE_TRASH_CHARS) : '',
+        colorScheme: body?.colorScheme === 'dark' ? 'dark' : 'light',
+        reason: VALID_WORKSPACE_REVISION_REASONS.has(body?.reason) ? body.reason : 'auto',
+        bookCount: Number.isFinite(Number(body?.bookCount)) ? Math.max(0, Math.min(500, Math.floor(Number(body.bookCount)))) : 0,
+        imageCount: Number.isFinite(Number(body?.imageCount)) ? Math.max(0, Math.min(5000, Math.floor(Number(body.imageCount)))) : 0,
+        createdAtMs: nowMs,
+      };
+
+      try {
+        const revPrefix = `${WORKSPACE_PREFIX}${uid}/revisions/`;
+        const encrypted = await encryptPrivateBookPayload(env, record);
+        await env.IMAGES_BUCKET.put(`${revPrefix}${revId}.enc`, encrypted, {
+          httpMetadata: {
+            contentType: 'application/octet-stream',
+            cacheControl: 'private, no-store',
+          },
+          customMetadata: {
+            ownerId: uid,
+            type: 'workspace-revision',
+          },
+        });
+
+        // Prune older revisions beyond MAX_WORKSPACE_REVISIONS (R2 deletes are free)
+        try {
+          const listed = await env.IMAGES_BUCKET.list({ prefix: revPrefix, limit: 100 });
+          const keys = (listed.objects || [])
+            .map((o) => (o && typeof o.key === 'string' ? o.key : ''))
+            .filter((k) => k.startsWith(revPrefix) && k.endsWith('.enc'))
+            .sort();
+          if (keys.length > MAX_WORKSPACE_REVISIONS) {
+            const toDelete = keys.slice(MAX_WORKSPACE_REVISIONS);
+            await Promise.all(toDelete.map((k) => env.IMAGES_BUCKET.delete(k).catch(() => {})));
+          }
+        } catch (_) {}
+
+        bucketUsageCache.bytes = null;
+        return noStoreJsonResponse({ id: revId, createdAtMs: nowMs }, 201, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to save revision' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    // DELETE /workspace/revisions/<revId> -> deletes a single backup revision from R2 (free on R2)
+    if (request.method === 'DELETE' && url.pathname.startsWith('/workspace/revisions/')) {
+      let revId;
+      try {
+        revId = decodeURIComponent(url.pathname.slice('/workspace/revisions/'.length));
+      } catch {
+        return noStoreJsonResponse({ error: 'Invalid revision ID' }, 400, corsHeaders);
+      }
+      if (!UID_RE.test(revId)) {
+        return noStoreJsonResponse({ error: 'Invalid revision ID' }, 400, corsHeaders);
+      }
+      try {
+        await env.IMAGES_BUCKET.delete(`${WORKSPACE_PREFIX}${uid}/revisions/${revId}.enc`);
+        bucketUsageCache.bytes = null;
+        return noStoreJsonResponse({ deleted: revId }, 200, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to delete revision' },
           502,
           corsHeaders
         );
@@ -1841,7 +2284,7 @@ export default {
       }
     }
 
-    // POST /timed-publish -> stores AES-256-GCM encrypted timed or private book in R2
+    // POST /timed-publish -> stores AES-256-GCM encrypted staged, published, or private book in R2 and updates site manifest
     if (request.method === 'POST' && url.pathname === '/timed-publish') {
       if (!hasAllowedEmailsConfigured(env)) {
         return jsonResponse(
@@ -1875,7 +2318,9 @@ export default {
         body && typeof body.title === 'string' && body.title.trim()
           ? body.title.trim().slice(0, 120)
           : slug;
-      const privateOnly = Boolean(body && body.privateOnly);
+      const rawStatus = body && typeof body.status === 'string' ? body.status.trim().toLowerCase() : '';
+      const privateOnly = Boolean(body && body.privateOnly) || rawStatus === 'private';
+      const permanent = Boolean(body && body.permanent);
       const closedMessage =
         body && typeof body.closedMessage === 'string'
           ? body.closedMessage.trim().slice(0, MAX_CLOSED_MESSAGE_CHARS)
@@ -1883,9 +2328,9 @@ export default {
 
       let releaseAt = null;
       let expiresAt = null;
-      if (!privateOnly) {
-        const relRaw = body && typeof body.releaseAt === 'string' ? body.releaseAt.trim() : '';
-        const expRaw = body && typeof body.expiresAt === 'string' ? body.expiresAt.trim() : '';
+      const relRaw = body && typeof body.releaseAt === 'string' ? body.releaseAt.trim() : '';
+      const expRaw = body && typeof body.expiresAt === 'string' ? body.expiresAt.trim() : '';
+      if (relRaw && expRaw) {
         const relMs = Date.parse(relRaw);
         const expMs = Date.parse(expRaw);
         if (!Number.isFinite(relMs) || !Number.isFinite(expMs) || expMs <= relMs) {
@@ -1895,6 +2340,26 @@ export default {
         expiresAt = new Date(expMs).toISOString();
       }
 
+      const status =
+        rawStatus === 'staged' || rawStatus === 'published' || rawStatus === 'private'
+          ? rawStatus
+          : privateOnly
+            ? 'private'
+            : releaseAt && expiresAt
+              ? 'staged'
+              : 'published';
+
+      if (status === 'staged' && (!releaseAt || !expiresAt)) {
+        return jsonResponse({ error: 'Staged books require a valid releaseAt / expiresAt window' }, 400, corsHeaders);
+      }
+
+      const countdown =
+        status === 'private'
+          ? false
+          : typeof (body && body.countdown) === 'boolean'
+            ? Boolean(body.countdown)
+            : Boolean(releaseAt && expiresAt);
+
       if (!bookHtml || bookHtml.length > MAX_PUBLISH_HTML_BYTES) {
         return jsonResponse({ error: 'Book HTML is empty or exceeds size limit' }, 413, corsHeaders);
       }
@@ -1902,19 +2367,29 @@ export default {
         return jsonResponse({ error: 'Styles exceed size limit' }, 413, corsHeaders);
       }
 
+      const previousSlug =
+        body && typeof body.previousSlug === 'string'
+          ? normalizePublishSlug(body.previousSlug)
+          : null;
+
       try {
-        const encrypted = await encryptPrivateBookPayload(env, {
+        const updatedAt = new Date().toISOString();
+        const payloadObj = {
           slug,
           title,
           colorScheme,
           classesCss,
           bookHtml,
+          status,
+          countdown,
+          permanent: status === 'published' && !releaseAt ? true : permanent,
           privateOnly,
           releaseAt,
           expiresAt,
           closedMessage,
-          updatedAt: new Date().toISOString(),
-        });
+          updatedAt,
+        };
+        const encrypted = await encryptPrivateBookPayload(env, payloadObj);
 
         const key = `${PRIVATE_BOOKS_PREFIX}${slug}.enc`;
         await env.IMAGES_BUCKET.put(key, encrypted, {
@@ -1923,6 +2398,15 @@ export default {
             cacheControl: 'private, no-store',
           },
         });
+
+        const manifest = await readSiteManifest(env);
+        if (previousSlug && previousSlug !== slug) {
+          await env.IMAGES_BUCKET.delete(`${PRIVATE_BOOKS_PREFIX}${previousSlug}.enc`).catch(() => {});
+          delete manifest.books[previousSlug];
+        }
+        manifest.books[slug] = buildManifestEntryFromRecord(slug, payloadObj);
+        manifest.hiddenStaticSlugs = (manifest.hiddenStaticSlugs || []).filter((s) => s !== slug);
+        await saveSiteManifest(env, manifest);
         bucketUsageCache.bytes = null;
 
         const siteBaseUrl = (env.SITE_BASE_URL || 'https://altcomics.org')
@@ -1931,14 +2415,17 @@ export default {
           .replace(/\/+$/, '');
 
         const publishedUrl =
-          !privateOnly && slug.toLowerCase() === '261225'
+          !privateOnly && releaseAt && expiresAt
             ? `${siteBaseUrl}/`
-            : `${siteBaseUrl}/${slug}.html`;
+            : `${siteBaseUrl}/?book=${encodeURIComponent(slug)}`;
 
         return noStoreJsonResponse(
           {
             slug,
-            privateOnly,
+            status: payloadObj.status,
+            countdown: payloadObj.countdown,
+            permanent: payloadObj.permanent,
+            privateOnly: payloadObj.privateOnly,
             releaseAt,
             expiresAt,
             url: publishedUrl,
@@ -1947,10 +2434,81 @@ export default {
           corsHeaders
         );
       } catch (err) {
-        const status = err && typeof err.status === 'number' && err.status >= 400 ? err.status : 502;
+        const statusCode = err && typeof err.status === 'number' && err.status >= 400 ? err.status : 502;
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'Timed publish failed' },
-          status >= 500 ? 502 : status,
+          statusCode >= 500 ? 502 : statusCode,
+          corsHeaders
+        );
+      }
+    }
+
+    // POST /book-unpublish -> removes a book from R2 & manifest (and hides static slug if applicable)
+    if (request.method === 'POST' && url.pathname === '/book-unpublish') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+
+      const slug = normalizePublishSlug(body && body.slug);
+      if (!slug) {
+        return jsonResponse({ error: 'Invalid slug' }, 400, corsHeaders);
+      }
+
+      try {
+        await env.IMAGES_BUCKET.delete(`${PRIVATE_BOOKS_PREFIX}${slug}.enc`).catch(() => {});
+        const manifest = await readSiteManifest(env);
+        delete manifest.books[slug];
+        if (!Array.isArray(manifest.hiddenStaticSlugs)) manifest.hiddenStaticSlugs = [];
+        if (!manifest.hiddenStaticSlugs.includes(slug)) {
+          manifest.hiddenStaticSlugs.push(slug);
+        }
+        await saveSiteManifest(env, manifest);
+        bucketUsageCache.bytes = null;
+        return noStoreJsonResponse({ unpublished: slug }, 200, corsHeaders);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unpublish failed' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
+    // GET /book-statuses -> returns manifest book statuses for admin editor sync
+    if (request.method === 'GET' && url.pathname === '/book-statuses') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+      try {
+        const manifest = await readSiteManifest(env);
+        return noStoreJsonResponse(
+          {
+            books: manifest.books || {},
+            hiddenStaticSlugs: manifest.hiddenStaticSlugs || [],
+            serverNow: new Date().toISOString(),
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to load book statuses' },
+          502,
           corsHeaders
         );
       }

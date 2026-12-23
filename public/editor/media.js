@@ -34,14 +34,23 @@
                     clearTimeout(pendingUnload);
                     trayUnloadTimers.delete(img);
                   }
-                  if (img.dataset.r2Url || img.dataset.imgId) {
+                  if (
+                    img.dataset.r2Url ||
+                    img.dataset.imgId ||
+                    img.dataset.extThumb ||
+                    img.dataset.extFull
+                  ) {
                     storage.hydrateImage(img, true);
                   } else if (img.dataset.lazySrc && img.getAttribute('src') !== img.dataset.lazySrc) {
                     img.src = img.dataset.lazySrc;
                   }
                 } else if (
                   !pendingUnload &&
-                  (img.dataset.r2Url || img.dataset.imgId || img.dataset.lazySrc)
+                  (img.dataset.r2Url ||
+                    img.dataset.imgId ||
+                    img.dataset.extThumb ||
+                    img.dataset.extFull ||
+                    img.dataset.lazySrc)
                 ) {
                   const timer = setTimeout(() => {
                     trayUnloadTimers.delete(img);
@@ -84,7 +93,12 @@
         observeTrayImage(img);
         const r = img.getBoundingClientRect();
         if (r.width > 0 && r.height > 0 && r.bottom >= -margin && r.top <= vh + margin) {
-          if (img.dataset.r2Url || img.dataset.imgId) {
+          if (
+            img.dataset.r2Url ||
+            img.dataset.imgId ||
+            img.dataset.extThumb ||
+            img.dataset.extFull
+          ) {
             storage.hydrateImage(img, true);
           } else if (img.dataset.lazySrc && img.getAttribute('src') !== img.dataset.lazySrc) {
             img.src = img.dataset.lazySrc;
@@ -101,7 +115,13 @@
           clearTimeout(pendingUnload);
           trayUnloadTimers.delete(img);
         }
-        if (img.dataset.r2Url || img.dataset.imgId || img.dataset.lazySrc) {
+        if (
+          img.dataset.r2Url ||
+          img.dataset.imgId ||
+          img.dataset.extThumb ||
+          img.dataset.extFull ||
+          img.dataset.lazySrc
+        ) {
           if (img.hasAttribute('src')) img.removeAttribute('src');
         }
       });
@@ -163,11 +183,13 @@
           img.dataset.r2Url = normalized;
         }
       });
-      inertDiv.querySelectorAll('img:not([data-r2-url])').forEach((img) => {
-        const rawSrc = img.getAttribute('src') || '';
-        const recoveredR2 = extractRawR2UrlFromSrc(rawSrc);
-        if (recoveredR2) img.dataset.r2Url = recoveredR2;
-      });
+      inertDiv
+        .querySelectorAll('img:not([data-r2-url]):not([data-ext-full]):not([data-ext-thumb]):not([data-ext-source])')
+        .forEach((img) => {
+          const rawSrc = img.getAttribute('src') || '';
+          const recoveredR2 = extractRawR2UrlFromSrc(rawSrc);
+          if (recoveredR2) img.dataset.r2Url = recoveredR2;
+        });
       inertDiv.querySelectorAll('img[data-r2-url]:not([data-r2-key])').forEach((img) => {
         const derivedKey = deriveR2KeyFromUrl(img.dataset.r2Url);
         if (derivedKey) img.dataset.r2Key = derivedKey;
@@ -177,7 +199,12 @@
         inertDiv.querySelectorAll('img').forEach((img) => {
           img.decoding = 'async';
           img.loading = 'lazy';
-          if (img.dataset.r2Url || img.dataset.imgId) {
+          if (
+            img.dataset.r2Url ||
+            img.dataset.imgId ||
+            img.dataset.extThumb ||
+            img.dataset.extFull
+          ) {
             img.removeAttribute('src');
           } else {
             const rawSrc = img.getAttribute('src') || '';
@@ -215,6 +242,17 @@
             img.removeAttribute('src');
           }
         });
+        inertDiv.querySelectorAll('img[data-ext-full], img[data-ext-thumb]').forEach((img) => {
+          if (img.dataset.imgId || img.dataset.r2Url) return;
+          const extUrl =
+            targetTier === 'full'
+              ? img.dataset.extFull || img.dataset.extThumb
+              : img.dataset.extThumb || img.dataset.extFull;
+          if (extUrl) {
+            img.dataset.imgTier = targetTier;
+            img.setAttribute('src', extUrl);
+          }
+        });
       }
       const frag = document.createDocumentFragment();
       while (inertDiv.firstChild) {
@@ -229,6 +267,16 @@
         const img = e.target;
         if (!(img instanceof HTMLImageElement)) return;
         const currentSrc = img.getAttribute('src') || '';
+        if (img.dataset.extFull || img.dataset.extThumb) {
+          if (img.dataset.extFallbackTried === '1') return;
+          const altUrl =
+            currentSrc === img.dataset.extThumb ? img.dataset.extFull : img.dataset.extThumb;
+          if (altUrl && altUrl !== currentSrc) {
+            img.dataset.extFallbackTried = '1';
+            img.src = altUrl;
+          }
+          return;
+        }
         const rawUrl = img.dataset.r2Url || extractRawR2UrlFromSrc(currentSrc);
         if (!rawUrl) return;
         if (!img.dataset.r2Url) img.dataset.r2Url = rawUrl;
@@ -458,9 +506,24 @@
       if (entry.r2Url) img.dataset.r2Url = entry.r2Url;
       if (entry.r2Key) img.dataset.r2Key = entry.r2Key;
       if (entry.imgId) img.dataset.imgId = entry.imgId;
+      if (entry.extThumb) img.dataset.extThumb = entry.extThumb;
+      if (entry.extFull) img.dataset.extFull = entry.extFull;
+      if (entry.extSource) {
+        img.dataset.extSource = entry.extSource;
+      } else if (entry.extThumb || entry.extFull) {
+        img.dataset.extSource = 'kevin';
+      }
+
+      const isExtGallery = Boolean(entry.extThumb || entry.extFull);
 
       if (useThumb) {
-        if (!entry.r2Url && !entry.imgId && entry.src && !String(entry.src).startsWith('blob:')) {
+        if (
+          !entry.r2Url &&
+          !entry.imgId &&
+          !isExtGallery &&
+          entry.src &&
+          !String(entry.src).startsWith('blob:')
+        ) {
           img.dataset.lazySrc = entry.src;
         }
         observeTrayImage(img);
@@ -479,7 +542,7 @@
         } else {
           storage.hydrateImage(img, false);
         }
-      } else if (entry.r2Url) {
+      } else if (entry.r2Url || isExtGallery) {
         storage.hydrateImage(img, false);
       } else if (entry.src) {
         img.src = entry.src;
@@ -496,9 +559,17 @@
           imgId: img.dataset.imgId || null,
           r2Url: img.dataset.r2Url || null,
           r2Key: img.dataset.r2Key || null,
+          extThumb: img.dataset.extThumb || null,
+          extFull: img.dataset.extFull || null,
+          extSource: img.dataset.extSource || null,
           src: img.dataset.imgId
             ? null
-            : img.dataset.r2Url || img.dataset.lazySrc || img.getAttribute('src') || img.src || '',
+            : img.dataset.extFull ||
+              img.dataset.r2Url ||
+              img.dataset.lazySrc ||
+              img.getAttribute('src') ||
+              img.src ||
+              '',
           alt: img.alt || '',
           filename: img.dataset.filename || '',
         },
@@ -535,6 +606,17 @@
           if (img.dataset.r2Key && !existing.dataset.r2Key) {
             existing.dataset.r2Key = img.dataset.r2Key;
             storageIdx.add(existing);
+          }
+          if (img.dataset.extFull && !existing.dataset.extFull) {
+            existing.dataset.extFull = img.dataset.extFull;
+            storageIdx.add(existing);
+          }
+          if (img.dataset.extThumb && !existing.dataset.extThumb) {
+            existing.dataset.extThumb = img.dataset.extThumb;
+            storageIdx.add(existing);
+          }
+          if (img.dataset.extSource && !existing.dataset.extSource) {
+            existing.dataset.extSource = img.dataset.extSource;
           }
           if (!existing.dataset.shelf || removedFromBooks) {
             existing.dataset.shelf = imgShelf;

@@ -189,4 +189,33 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     auth: { uid: 'attackerUid', email_verified: true },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 15,
+    name: 'Invalid Workspace Section ID',
+    operation: 'create',
+    path: '/workspaces/userA/sections/arbitrary',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      ownerId: 'userA',
+      html: '<div>bad</div>',
+      createdAt: 'SERVER_TIMESTAMP',
+      updatedAt: 'SERVER_TIMESTAMP',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 16,
+    name: 'Oversized Split Book Shadow Payload',
+    operation: 'create',
+    path: '/workspaces/userA/books/book_1',
+    auth: { uid: 'userA', email_verified: true },
+    payload: {
+      ownerId: 'userA',
+      html: 'x'.repeat(400001),
+      extra: true,
+      createdAt: 'SERVER_TIMESTAMP',
+      updatedAt: 'SERVER_TIMESTAMP',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

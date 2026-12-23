@@ -172,12 +172,12 @@
     const locationCol = document.createElement('div');
     locationCol.className = 'location-col';
 
-    const homeBtn = createDivButton('location-option homebutton', 'unpublished', { 'aria-pressed': 'true' });
-    const publishedBtn = createDivButton('location-option publishedbutton', 'published', { 'aria-pressed': 'false' });
-    const privateBtn = createDivButton('location-option privatebutton', 'private', { 'aria-pressed': 'false' });
     const storageBtn = createDivButton('location-option storagebutton', 'storage', { 'aria-pressed': 'false' });
+    const kevinBtn = createDivButton('location-option kevinbutton', 'kevin', { 'aria-pressed': 'false' });
     const trashBtn = createDivButton('location-option trashbutton', 'trash', { 'aria-pressed': 'false' });
-    locationCol.append(homeBtn, publishedBtn, privateBtn, storageBtn, trashBtn);
+    const emptyTrashBtn = createDivButton('location-option emptytrash', 'empty trash');
+    emptyTrashBtn.disabled = true;
+    locationCol.append(storageBtn, kevinBtn, trashBtn, emptyTrashBtn);
     locationSwitcher.append(locationCol);
 
     const backupsBtn = createDivButton('backupsbutton', 'backups', { 'aria-pressed': 'false' });
@@ -259,8 +259,6 @@
       topLevelButtons.append(
         indexLink,
         shareBtn,
-        publishBtn,
-        publishForm,
         sharesBtn,
         backupsBtn,
         pdfBtn,
@@ -292,10 +290,6 @@
 
     const trashContainer = document.createElement('div');
     trashContainer.className = 'trash';
-
-    const emptyTrashBtn = createDivButton('emptytrash', 'empty trash');
-    emptyTrashBtn.disabled = true;
-    trashContainer.appendChild(emptyTrashBtn);
 
     const backupsContainer = document.createElement('div');
     backupsContainer.className = 'backups';
@@ -413,11 +407,9 @@
       menuWrap,
       locationSwitcher,
       locationCol,
-      homeBtn,
       storageBtn,
+      kevinBtn,
       trashBtn,
-      publishedBtn,
-      privateBtn,
       backupsBtn,
       sharesBtn,
       newDrawer,

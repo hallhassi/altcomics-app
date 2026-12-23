@@ -13,9 +13,11 @@
     <link rel="stylesheet" href="./style.css" />
     <style id="user-classes-style"></style>
     <style>
+      html[data-app-mode] #site-toplevel,
       html[data-app-mode] #timed-countdown,
       html[data-app-mode] #timed-notice,
-      html[data-app-mode] #timed-books {
+      html[data-app-mode] #timed-books,
+      html[data-app-mode] #site-index {
         display: none !important;
       }
       .timed-notice {
@@ -37,6 +39,33 @@
       .timed-countdown:empty {
         display: none;
       }
+      .site-index {
+        padding: 44px 20px 24px;
+        line-height: 1.5;
+      }
+      .site-index[hidden] {
+        display: none;
+      }
+      .site-index h1,
+      .site-index h2 {
+        font-size: 1em;
+        font-weight: normal;
+        margin: 0 0 4px;
+      }
+      .site-index h2 {
+        margin-top: 16px;
+      }
+      .site-issues,
+      .site-links {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+      }
+      .site-issues a,
+      .site-links a {
+        color: inherit;
+      }
     </style>
     <script>
       (() => {
@@ -51,7 +80,8 @@
         const host = location.hostname;
         const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
         const isShare = params.has('share');
-        const isEdit = !isShare && (params.has('edit') || (isDevHost && !params.has('home')));
+        const isEdit =
+          !isShare && (params.has('edit') || (isDevHost && !params.has('home') && !params.has('book')));
         const mode = isShare ? 'share' : isEdit ? 'edit' : 'site';
         window.__ALTCOMICS_MODE__ = mode;
         if (mode !== 'site') {
@@ -61,26 +91,68 @@
     </script>
   </head>
   <body>
+    <div id="site-toplevel" class="toplevel site-toplevel" hidden>
+      <div class="toplevelbuttons">
+        <button type="button" class="darkmode" aria-label="Dark mode" title="Dark">☾</button>
+        <a id="site-index-link" class="indexlink" href="./" hidden>index</a>
+      </div>
+    </div>
     <div id="timed-countdown" class="timed-countdown" aria-live="polite"></div>
     <div id="timed-notice" class="timed-notice" hidden></div>
     <div class="books" id="timed-books"></div>
+    <main id="site-index" class="site-index" hidden>
+      <h1>altcomics</h1>
+      <h2>issues</h2>
+      <div id="site-issues" class="site-issues"></div>
+      <h2>links</h2>
+      <div class="site-links">
+        <a href="https://altcomics.tumblr.com">tumblr</a>
+        <a href="https://instagram.com/altcomics2">instagram</a>
+      </div>
+    </main>
     <script>
       (() => {
         const mode = window.__ALTCOMICS_MODE__;
         if (mode === 'site') {
-          document.body.classList.add('share-preview');
+          const params = new URLSearchParams(location.search);
+          const requestedBookSlug = (params.get('book') || '').trim();
 
-          const SLUG = '261225';
-          const DEFAULT_RELEASE_MS = Date.parse('2026-12-25T00:00:01-06:00');
-          const DEFAULT_EXPIRE_MS = Date.parse('2026-12-26T00:00:01-06:00');
-          const DEFAULT_CLOSED_MSG =
-            '261225 was released on christmas day (dec 25, 2026) at 12:00:01 am chicago time and remained available to the public for 24 hours. it is now private.';
+          const FALLBACK_SLUG = '261225';
+          const FALLBACK_RELEASE_MS = Date.parse('2026-12-25T00:00:01-06:00');
+          const FALLBACK_EXPIRE_MS = Date.parse('2026-12-26T00:00:01-06:00');
+          const DEFAULT_CLOSED_MSG = 'this book is private.';
 
           const meta = document.querySelector('meta[name="color-scheme"]');
+          const siteToplevelEl = document.getElementById('site-toplevel');
+          const darkModeBtn = siteToplevelEl.querySelector('.darkmode');
+          const indexLinkEl = document.getElementById('site-index-link');
           const countdownEl = document.getElementById('timed-countdown');
           const noticeEl = document.getElementById('timed-notice');
           const booksEl = document.getElementById('timed-books');
+          const siteIndexEl = document.getElementById('site-index');
+          const siteIssuesEl = document.getElementById('site-issues');
           const styleEl = document.getElementById('user-classes-style');
+
+          const syncDarkModeBtn = () => {
+            if (!meta || !darkModeBtn) return;
+            const isDark = meta.content.trim().toLowerCase() === 'dark';
+            darkModeBtn.textContent = isDark ? '☀︎' : '☾';
+            darkModeBtn.setAttribute('aria-label', isDark ? 'Light mode' : 'Dark mode');
+            darkModeBtn.title = isDark ? 'Light' : 'Dark';
+          };
+          syncDarkModeBtn();
+          if (darkModeBtn) {
+            darkModeBtn.addEventListener('click', () => {
+              if (!meta) return;
+              const isDark = meta.content.trim().toLowerCase() === 'dark';
+              const next = isDark ? 'light' : 'dark';
+              meta.content = next;
+              try {
+                localStorage.setItem('altcomics-color-scheme', next);
+              } catch (_) {}
+              syncDarkModeBtn();
+            });
+          }
 
           document.addEventListener(
             'error',
@@ -108,6 +180,25 @@
             return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
           };
 
+          const formatReleaseNotice = (title, releaseAt) => {
+            const label = title || 'this book';
+            const ms = Date.parse(releaseAt || '');
+            if (Number.isFinite(ms)) {
+              try {
+                const dateStr = new Intl.DateTimeFormat('en-US', {
+                  timeZone: 'America/Chicago',
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                })
+                  .format(new Date(ms))
+                  .toLowerCase();
+                return `${label} releases ${dateStr} at 12:00:01 am chicago time and will be available for 24 hours.`;
+              } catch (_) {}
+            }
+            return `${label} releases at 12:00:01 am chicago time and will be available for 24 hours.`;
+          };
+
           const isSafeUrl = (val) => {
             const trimmed = String(val || '').trim();
             if (!trimmed) return true;
@@ -130,6 +221,43 @@
                 }
               }
             });
+            const restoreSignatureGroups = (root) => {
+              const book = root.querySelector('.book');
+              if (!book || book.querySelector(':scope > .signature')) return;
+              const pages = Array.from(book.querySelectorAll(':scope > .page:not(.ghost)'));
+              if (!pages.some((p) => p.dataset.signatureStart === '1')) return;
+              const sigs = [];
+              let currentSig = null;
+              for (const p of pages) {
+                const startsSig = p.dataset.signatureStart === '1';
+                if (!currentSig || startsSig) {
+                  currentSig = doc.createElement('div');
+                  const extra = [];
+                  if (startsSig && p.dataset.signatureStartSpread === '1') {
+                    extra.push('start-spread');
+                  } else if (!startsSig && sigs.length === 0 && book.classList.contains('start-spread')) {
+                    extra.push('start-spread');
+                  }
+                  if (startsSig && p.dataset.signatureClass) {
+                    extra.push(
+                      ...p.dataset.signatureClass
+                        .split(/\s+/)
+                        .map((c) => c.trim())
+                        .filter(Boolean)
+                    );
+                  }
+                  currentSig.className = ['signature', ...extra].join(' ');
+                  sigs.push(currentSig);
+                }
+                delete p.dataset.signatureStart;
+                delete p.dataset.signatureStartSpread;
+                delete p.dataset.signatureClass;
+                currentSig.appendChild(p);
+              }
+              book.classList.remove('start-spread');
+              book.append(...sigs);
+            };
+            restoreSignatureGroups(doc.body);
             const frag = document.createDocumentFragment();
             while (doc.body.firstChild) {
               frag.appendChild(document.adoptNode(doc.body.firstChild));
@@ -137,65 +265,11 @@
             return frag;
           };
 
-          const showNotice = (lines) => {
-            booksEl.replaceChildren();
-            noticeEl.replaceChildren();
-            for (const line of lines) {
-              const p = document.createElement('p');
-              p.textContent = line;
-              noticeEl.appendChild(p);
-            }
-            noticeEl.hidden = false;
-          };
-
-          let releaseMs = DEFAULT_RELEASE_MS;
-          let expireMs = DEFAULT_EXPIRE_MS;
-          let lastClosedMsg = DEFAULT_CLOSED_MSG;
-          let activeIsOwner = false;
-          let loadedBookRendered = false;
-          let refetchTriggeredForOpen = false;
-          let timerId = null;
-
-          const syncCountdown = () => {
-            const now = Date.now();
-            if (now < releaseMs) {
-              countdownEl.textContent = formatRemaining(releaseMs - now);
-            } else if (now < expireMs) {
-              countdownEl.textContent = formatRemaining(expireMs - now);
-              if (!loadedBookRendered && !refetchTriggeredForOpen) {
-                refetchTriggeredForOpen = true;
-                void loadTimedBook();
-              }
-            } else {
-              countdownEl.textContent = '';
-              if (!activeIsOwner && loadedBookRendered) {
-                loadedBookRendered = false;
-                styleEl.textContent = '';
-                showNotice([lastClosedMsg]);
-              }
-              if (timerId !== null) {
-                clearInterval(timerId);
-                timerId = null;
-              }
-            }
-          };
-
-          const renderBookPayload = (data) => {
-            noticeEl.hidden = true;
-            noticeEl.replaceChildren();
-            if (data.title) document.title = `${data.title} - altcomics`;
-            let hasSavedScheme = false;
-            try {
-              const saved = localStorage.getItem('altcomics-color-scheme');
-              hasSavedScheme = saved === 'dark' || saved === 'light';
-            } catch (_) {}
-            if (!hasSavedScheme && meta && (data.colorScheme === 'dark' || data.colorScheme === 'light')) {
-              meta.content = data.colorScheme;
-            }
-            styleEl.textContent = typeof data.classesCss === 'string' ? data.classesCss : '';
-            booksEl.replaceChildren(sanitizeBookFragment(data.bookHtml || ''));
-            loadedBookRendered = true;
-          };
+          const getWorkerUrl = () =>
+            (
+              (window.BookApp && window.BookApp.r2WorkerUrl) ||
+              'https://altcomics-r2-worker.blaiselarmee.workers.dev'
+            ).replace(/\/+$/, '');
 
           const getOptionalOwnerToken = async () => {
             const cloud = window.BookApp && window.BookApp.cloud;
@@ -209,114 +283,363 @@
             }
           };
 
-          async function loadTimedBook() {
-            const workerUrl =
-              (window.BookApp && window.BookApp.r2WorkerUrl) ||
-              'https://altcomics-r2-worker.blaiselarmee.workers.dev';
+          let activeTimerId = null;
+          let transitionTimeoutId = null;
+
+          const clearTimers = () => {
+            if (activeTimerId !== null) {
+              clearInterval(activeTimerId);
+              activeTimerId = null;
+            }
+            if (transitionTimeoutId !== null) {
+              clearTimeout(transitionTimeoutId);
+              transitionTimeoutId = null;
+            }
+          };
+
+          const scheduleRefreshAt = (targetMs, callback) => {
+            if (!Number.isFinite(targetMs)) return;
+            const delay = Math.max(250, targetMs - Date.now() + 500);
+            if (delay > 2_000_000_000) return;
+            transitionTimeoutId = setTimeout(() => {
+              transitionTimeoutId = null;
+              callback();
+            }, delay);
+          };
+
+          const showNotice = (lines, { showTopBar = false, showIndexLink = false } = {}) => {
+            siteIndexEl.hidden = true;
+            booksEl.replaceChildren();
+            styleEl.textContent = '';
+            document.body.classList.add('share-preview');
+            siteToplevelEl.hidden = !showTopBar;
+            siteToplevelEl.classList.toggle('site-toplevel', false);
+            indexLinkEl.hidden = !showIndexLink;
+            noticeEl.replaceChildren();
+            for (const line of lines) {
+              const p = document.createElement('p');
+              p.textContent = line;
+              noticeEl.appendChild(p);
+            }
+            noticeEl.hidden = false;
+          };
+
+          const renderBookPayload = (data, { showTopBar = false, showIndexLink = false } = {}) => {
+            siteIndexEl.hidden = true;
+            noticeEl.hidden = true;
+            noticeEl.replaceChildren();
+            document.body.classList.add('share-preview');
+            siteToplevelEl.hidden = !showTopBar;
+            siteToplevelEl.classList.toggle('site-toplevel', false);
+            indexLinkEl.hidden = !showIndexLink;
+            if (data.title || data.slug) document.title = `${data.title || data.slug} - altcomics`;
+            let hasSavedScheme = false;
+            try {
+              const saved = localStorage.getItem('altcomics-color-scheme');
+              hasSavedScheme = saved === 'dark' || saved === 'light';
+            } catch (_) {}
+            if (!hasSavedScheme && meta && (data.colorScheme === 'dark' || data.colorScheme === 'light')) {
+              meta.content = data.colorScheme;
+              syncDarkModeBtn();
+            }
+            styleEl.textContent = typeof data.classesCss === 'string' ? data.classesCss : '';
+            booksEl.replaceChildren(sanitizeBookFragment(data.bookHtml || ''));
+          };
+
+          const startCountdownTick = (targetMs, onFinish) => {
+            const update = () => {
+              const rem = targetMs - Date.now();
+              if (rem <= 0) {
+                countdownEl.textContent = '';
+                clearTimers();
+                onFinish();
+                return false;
+              }
+              countdownEl.textContent = formatRemaining(rem);
+              return true;
+            };
+            if (update()) {
+              activeTimerId = setInterval(update, 1000);
+            }
+          };
+
+          let cachedStaticBooks = null;
+          const loadStaticBooksList = async () => {
+            if (cachedStaticBooks) return cachedStaticBooks;
+            try {
+              const res = await fetch('./published-books.json', { cache: 'no-store' });
+              if (res.ok) {
+                const payload = await res.json();
+                const list = payload && Array.isArray(payload.books) ? payload.books : [];
+                cachedStaticBooks = list
+                  .filter((b) => b && b.slug)
+                  .map((b) => ({
+                    slug: String(b.slug).trim(),
+                    title: String(b.title || b.slug).trim(),
+                    href: `./${encodeURIComponent(String(b.slug).trim())}.html`,
+                  }));
+                return cachedStaticBooks;
+              }
+            } catch (_) {}
+            cachedStaticBooks = [{ slug: '260918', title: '260918', href: '260918.html' }];
+            return cachedStaticBooks;
+          };
+
+          const renderClassicIndex = async (workerIssues = [], hiddenSlugs = []) => {
+            clearTimers();
+            countdownEl.textContent = '';
+            noticeEl.hidden = true;
+            noticeEl.replaceChildren();
+            booksEl.replaceChildren();
+            styleEl.textContent = '';
+            document.title = 'altcomics';
+            document.body.classList.remove('share-preview');
+            siteToplevelEl.classList.add('site-toplevel');
+            siteToplevelEl.hidden = false;
+            indexLinkEl.hidden = true;
+
+            const hidden = new Set(Array.isArray(hiddenSlugs) ? hiddenSlugs : []);
+            const bySlug = new Map();
+
+            const staticBooks = await loadStaticBooksList();
+            for (const b of staticBooks) {
+              if (!b.slug || hidden.has(b.slug)) continue;
+              bySlug.set(b.slug, { slug: b.slug, title: b.title || b.slug, href: b.href });
+            }
+
+            for (const item of Array.isArray(workerIssues) ? workerIssues : []) {
+              if (!item || !item.slug) continue;
+              const slug = String(item.slug).trim();
+              if (!slug) continue;
+              bySlug.set(slug, {
+                slug,
+                title: String(item.title || slug).trim(),
+                href: `./?book=${encodeURIComponent(slug)}`,
+              });
+            }
+
+            const sorted = Array.from(bySlug.values()).sort((a, b) =>
+              String(b.title || b.slug).localeCompare(String(a.title || a.slug), undefined, { numeric: true })
+            );
+
+            siteIssuesEl.replaceChildren();
+            for (const issue of sorted) {
+              const a = document.createElement('a');
+              a.href = issue.href;
+              a.textContent = issue.title || issue.slug;
+              siteIssuesEl.appendChild(a);
+            }
+            siteIndexEl.hidden = false;
+          };
+
+          const loadRequestedBook = async (slug) => {
+            clearTimers();
+            countdownEl.textContent = '';
             const headers = {};
             const token = await getOptionalOwnerToken();
             if (token) headers.Authorization = `Bearer ${token}`;
 
             try {
-              const res = await fetch(`${workerUrl.replace(/\/+$/, '')}/public-book/${encodeURIComponent(SLUG)}`, {
+              const res = await fetch(`${getWorkerUrl()}/public-book/${encodeURIComponent(slug)}`, {
                 method: 'GET',
                 headers,
                 cache: 'no-store',
               });
               const data = await res.json().catch(() => null);
               if (!res.ok || !data) {
-                const now = Date.now();
-                if (now < releaseMs) {
-                  showNotice([
-                    '261225 releases dec 25 at 12:00:01 am chicago time and will be available for 24 hours.',
-                  ]);
-                } else if (now >= expireMs) {
-                  showNotice([lastClosedMsg]);
-                } else {
-                  showNotice(['261225 is not yet published.']);
+                showNotice([`${slug} is not available.`], { showTopBar: true, showIndexLink: true });
+                return;
+              }
+              const releaseMs = Date.parse(data.releaseAt || '');
+              const expireMs = Date.parse(data.expiresAt || '');
+              const isOwner = Boolean(data.isOwner);
+              const canView =
+                (data.status === 'open' || data.status === 'permanent' || isOwner) &&
+                typeof data.bookHtml === 'string' &&
+                data.bookHtml.trim();
+
+              if (canView) {
+                renderBookPayload(data, { showTopBar: true, showIndexLink: true });
+                if (data.status === 'open' && Number.isFinite(expireMs) && Date.now() < expireMs) {
+                  if (data.countdown) {
+                    startCountdownTick(expireMs, () => void loadRequestedBook(slug));
+                  } else {
+                    scheduleRefreshAt(expireMs, () => void loadRequestedBook(slug));
+                  }
+                }
+              } else if (data.status === 'scheduled') {
+                showNotice([formatReleaseNotice(data.title || slug, data.releaseAt)], {
+                  showTopBar: true,
+                  showIndexLink: true,
+                });
+                if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
+                  if (data.countdown !== false) {
+                    startCountdownTick(releaseMs, () => void loadRequestedBook(slug));
+                  } else {
+                    scheduleRefreshAt(releaseMs, () => void loadRequestedBook(slug));
+                  }
+                }
+              } else {
+                const msg =
+                  typeof data.closedMessage === 'string' && data.closedMessage.trim()
+                    ? data.closedMessage.trim()
+                    : DEFAULT_CLOSED_MSG;
+                showNotice([msg], { showTopBar: true, showIndexLink: true });
+              }
+            } catch (_) {
+              showNotice([`unable to load ${slug} right now.`], { showTopBar: true, showIndexLink: true });
+            }
+          };
+
+          const loadFallbackIndex = async () => {
+            const now = Date.now();
+            if (now >= FALLBACK_EXPIRE_MS) {
+              await renderClassicIndex([], []);
+              return;
+            }
+            const headers = {};
+            const token = await getOptionalOwnerToken();
+            if (token) headers.Authorization = `Bearer ${token}`;
+            try {
+              const res = await fetch(`${getWorkerUrl()}/public-book/${encodeURIComponent(FALLBACK_SLUG)}`, {
+                method: 'GET',
+                headers,
+                cache: 'no-store',
+              });
+              const data = await res.json().catch(() => null);
+              const releaseMs =
+                data && Number.isFinite(Date.parse(data.releaseAt || ''))
+                  ? Date.parse(data.releaseAt)
+                  : FALLBACK_RELEASE_MS;
+              const expireMs =
+                data && Number.isFinite(Date.parse(data.expiresAt || ''))
+                  ? Date.parse(data.expiresAt)
+                  : FALLBACK_EXPIRE_MS;
+              if (
+                res.ok &&
+                data &&
+                (data.status === 'open' || data.isOwner) &&
+                typeof data.bookHtml === 'string' &&
+                data.bookHtml.trim()
+              ) {
+                renderBookPayload(data, { showTopBar: false, showIndexLink: false });
+                if (Date.now() < expireMs) {
+                  startCountdownTick(expireMs, () => void loadSiteIndex());
+                }
+                return;
+              }
+              if (Date.now() < releaseMs) {
+                showNotice([formatReleaseNotice(FALLBACK_SLUG, new Date(releaseMs).toISOString())], {
+                  showTopBar: false,
+                  showIndexLink: false,
+                });
+                startCountdownTick(releaseMs, () => void loadSiteIndex());
+                return;
+              }
+            } catch (_) {}
+            await renderClassicIndex([], []);
+          };
+
+          const loadSiteIndex = async () => {
+            clearTimers();
+            countdownEl.textContent = '';
+            try {
+              const res = await fetch(`${getWorkerUrl()}/site-index`, {
+                method: 'GET',
+                cache: 'no-store',
+              });
+              if (!res.ok) {
+                await loadFallbackIndex();
+                return;
+              }
+              const data = await res.json().catch(() => null);
+              if (!data || !data.mode) {
+                await loadFallbackIndex();
+                return;
+              }
+
+              if (data.mode === 'book' && typeof data.bookHtml === 'string' && data.bookHtml.trim()) {
+                renderBookPayload(data, { showTopBar: false, showIndexLink: false });
+                const expireMs = Date.parse(data.expiresAt || '');
+                if (Number.isFinite(expireMs) && Date.now() < expireMs) {
+                  if (data.countdown) {
+                    startCountdownTick(expireMs, () => void loadSiteIndex());
+                  } else {
+                    scheduleRefreshAt(expireMs, () => void loadSiteIndex());
+                  }
                 }
                 return;
               }
 
-              if (data.releaseAt && Number.isFinite(Date.parse(data.releaseAt))) {
-                releaseMs = Date.parse(data.releaseAt);
+              if (data.mode === 'countdown') {
+                const title = data.title || data.slug || 'altcomics';
+                document.title = `${title} - altcomics`;
+                showNotice([formatReleaseNotice(title, data.releaseAt)], {
+                  showTopBar: false,
+                  showIndexLink: false,
+                });
+                const releaseMs = Date.parse(data.releaseAt || '');
+                if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
+                  startCountdownTick(releaseMs, () => void loadSiteIndex());
+                } else {
+                  scheduleRefreshAt(Date.now() + 1000, () => void loadSiteIndex());
+                }
+                return;
               }
-              if (data.expiresAt && Number.isFinite(Date.parse(data.expiresAt))) {
-                expireMs = Date.parse(data.expiresAt);
-              }
-              if (typeof data.closedMessage === 'string' && data.closedMessage.trim()) {
-                lastClosedMsg = data.closedMessage.trim();
-              }
-              activeIsOwner = Boolean(data.isOwner);
 
-              if ((data.status === 'open' || activeIsOwner) && typeof data.bookHtml === 'string' && data.bookHtml.trim()) {
-                renderBookPayload(data);
-              } else if (data.status === 'scheduled') {
-                loadedBookRendered = false;
-                showNotice([
-                  '261225 releases dec 25 at 12:00:01 am chicago time and will be available for 24 hours.',
-                ]);
-              } else {
-                loadedBookRendered = false;
-                showNotice([lastClosedMsg]);
-              }
+              await renderClassicIndex(data.issues || [], data.hiddenSlugs || []);
             } catch (_) {
-              const now = Date.now();
-              if (now < releaseMs) {
-                showNotice([
-                  '261225 releases dec 25 at 12:00:01 am chicago time and will be available for 24 hours.',
-                ]);
-              } else if (now >= expireMs) {
-                showNotice([lastClosedMsg]);
-              } else {
-                showNotice(['unable to load 261225 right now.']);
-              }
+              await loadFallbackIndex();
             }
-            syncCountdown();
-          }
+          };
 
-          syncCountdown();
-          if (Date.now() < expireMs) {
-            timerId = setInterval(syncCountdown, 1000);
-          }
+          const startSite = () => {
+            const run = () => {
+              if (requestedBookSlug) {
+                void loadRequestedBook(requestedBookSlug);
+              } else {
+                void loadSiteIndex();
+              }
+            };
 
-          const startTimedLoad = () => {
             const cloud = window.BookApp && window.BookApp.cloud;
-            if (cloud && typeof cloud.init === 'function') {
+            if (requestedBookSlug && cloud && typeof cloud.init === 'function') {
               let initialFired = false;
               cloud.init(() => {
                 if (!initialFired) {
                   initialFired = true;
-                  void loadTimedBook();
-                } else if (!loadedBookRendered) {
-                  void loadTimedBook();
+                  run();
+                } else {
+                  run();
                 }
               });
               setTimeout(() => {
                 if (!initialFired) {
                   initialFired = true;
-                  void loadTimedBook();
+                  run();
                 }
               }, 900);
             } else {
-              void loadTimedBook();
+              run();
             }
           };
 
-          const fbScript = document.createElement('script');
-          fbScript.src = './firebase.js';
-          fbScript.onload = startTimedLoad;
-          fbScript.onerror = startTimedLoad;
-          document.body.appendChild(fbScript);
+          if (requestedBookSlug) {
+            const fbScript = document.createElement('script');
+            fbScript.src = './firebase.js';
+            fbScript.onload = startSite;
+            fbScript.onerror = startSite;
+            document.body.appendChild(fbScript);
+          } else {
+            startSite();
+          }
           return;
         }
 
-        const countdownNode = document.getElementById('timed-countdown');
-        if (countdownNode) countdownNode.remove();
-        const noticeNode = document.getElementById('timed-notice');
-        if (noticeNode) noticeNode.remove();
-        const booksNode = document.getElementById('timed-books');
-        if (booksNode) booksNode.remove();
+        for (const id of ['site-toplevel', 'timed-countdown', 'timed-notice', 'timed-books', 'site-index']) {
+          const node = document.getElementById(id);
+          if (node) node.remove();
+        }
 
         const scripts =
           mode === 'share'

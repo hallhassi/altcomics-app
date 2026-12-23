@@ -55,6 +55,109 @@
     });
   }
 
+  function isSafeHttpUrl(raw) {
+    if (!raw || typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function extractExternalGalleryImagesFromDataTransfer(dt) {
+    if (!dt || typeof dt.getData !== 'function') return [];
+    const html = dt.getData('text/html') || '';
+    if (!html) return [];
+    if (
+      !html.includes('data-external-gallery') &&
+      !html.includes('data-thumb-src') &&
+      !html.includes('data-full-src') &&
+      !html.includes('data-ext-thumb') &&
+      !html.includes('data-ext-full')
+    ) {
+      return [];
+    }
+
+    const temp = inertUtilDoc.createElement('div');
+    temp.innerHTML = html;
+
+    const containers = Array.from(temp.querySelectorAll('[data-external-gallery]'));
+    const imgEntries = [];
+    const seen = new Set();
+
+    const collectImg = (img, fallbackSource) => {
+      if (!img || img.tagName !== 'IMG' || seen.has(img)) return;
+      seen.add(img);
+      const rawFull = (
+        img.getAttribute('data-full-src') ||
+        img.getAttribute('data-ext-full') ||
+        img.getAttribute('src') ||
+        ''
+      ).trim();
+      const rawThumb = (
+        img.getAttribute('data-thumb-src') ||
+        img.getAttribute('data-ext-thumb') ||
+        ''
+      ).trim();
+
+      const fullValid = isSafeHttpUrl(rawFull);
+      const thumbValid = isSafeHttpUrl(rawThumb);
+      if (!fullValid && !thumbValid) return;
+
+      const extFull = fullValid ? rawFull : rawThumb;
+      const extThumb = thumbValid ? rawThumb : extFull;
+      const rawSource = (
+        img.getAttribute('data-ext-source') ||
+        fallbackSource ||
+        'kevin'
+      ).trim();
+      const extSource = rawSource || 'kevin';
+      const alt = (img.getAttribute('alt') || '').trim();
+      const filename = (
+        img.getAttribute('data-filename') ||
+        alt ||
+        extractFilenameFromUrl(extFull) ||
+        ''
+      ).trim();
+
+      imgEntries.push({
+        kind: 'img',
+        type: 'ext-gallery',
+        extThumb,
+        extFull,
+        extSource,
+        src: extFull,
+        alt,
+        filename,
+        mirrorToR2: false,
+      });
+    };
+
+    for (const container of containers) {
+      const containerSource = (container.getAttribute('data-external-gallery') || '').trim() || 'kevin';
+      if (container.tagName === 'IMG') {
+        collectImg(container, containerSource);
+      } else {
+        container.querySelectorAll('img').forEach((img) => collectImg(img, containerSource));
+      }
+    }
+
+    temp
+      .querySelectorAll('img[data-thumb-src][data-full-src], img[data-ext-thumb][data-ext-full]')
+      .forEach((img) => {
+        const parentGallery = img.closest ? img.closest('[data-external-gallery]') : null;
+        const source =
+          (parentGallery && (parentGallery.getAttribute('data-external-gallery') || '').trim()) ||
+          'kevin';
+        collectImg(img, source);
+      });
+
+    return imgEntries;
+  }
+
   function extractImageUrlsFromDataTransfer(dt) {
     if (!dt) return [];
 
@@ -201,7 +304,9 @@
     if (clip.type === 'multi' && Array.isArray(clip.items)) {
       const plain = clip.items
         .map((item) => {
-          if (item.type === 'img' && (item.r2Url || item.src)) return item.r2Url || item.src;
+          if (item.type === 'img' && (item.extFull || item.r2Url || item.src)) {
+            return item.extFull || item.r2Url || item.src;
+          }
           if (item.type === 'input' && item.text) return item.text;
           if (item.type === 'class' && item.css) return item.css;
           return '';
@@ -209,8 +314,8 @@
         .filter(Boolean)
         .join('\n');
       dt.setData('text/plain', plain);
-    } else if (clip.type === 'img' && (clip.r2Url || clip.src)) {
-      dt.setData('text/plain', clip.r2Url || clip.src);
+    } else if (clip.type === 'img' && (clip.extFull || clip.r2Url || clip.src)) {
+      dt.setData('text/plain', clip.extFull || clip.r2Url || clip.src);
     } else if (clip.type === 'input' && clip.text) {
       dt.setData('text/plain', clip.text);
     } else if (clip.type === 'class' && clip.css) {
@@ -260,6 +365,58 @@
     return '';
   }
 
+  function isExternalGalleryImg(img) {
+    if (!img || img.tagName !== 'IMG') return false;
+    const ds = img.dataset || {};
+    return Boolean(ds.extSource || ds.extFull || ds.extThumb);
+  }
+
+  function isExternalGalleryStorageItem(el) {
+    if (!el) return false;
+    if (el.tagName === 'IMG') return isExternalGalleryImg(el);
+    if (el.classList && el.classList.contains('storage-group')) {
+      if (el.dataset && el.dataset.extSource) return true;
+      const imgs = el.querySelectorAll ? Array.from(el.querySelectorAll('img')) : [];
+      return imgs.length > 0 && imgs.some((img) => isExternalGalleryImg(img));
+    }
+    return false;
+  }
+
+  function resolveImgExtKey(img) {
+    if (!img) return '';
+    const ds = img.dataset || {};
+    if (typeof ds.extFull === 'string' && ds.extFull.trim()) return ds.extFull.trim();
+    if (typeof ds.extThumb === 'string' && ds.extThumb.trim()) return ds.extThumb.trim();
+    return '';
+  }
+
+  function resolveImgR2Key(img) {
+    if (!img) return '';
+    const ds = img.dataset || {};
+    if (ds.extFull || ds.extThumb || ds.extSource) return '';
+    if (typeof ds.r2Key === 'string' && ds.r2Key.trim()) {
+      return ds.r2Key.trim().replace(/^\/+/, '');
+    }
+    const rawFromR2Url =
+      typeof ds.r2Url === 'string' && ds.r2Url.trim()
+        ? extractRawR2UrlFromSrc(ds.r2Url) || ds.r2Url.trim()
+        : '';
+    if (rawFromR2Url) {
+      const derived = deriveR2KeyFromUrl(rawFromR2Url);
+      if (derived) return derived;
+    }
+    const rawAttrSrc =
+      (typeof ds.lazySrc === 'string' && ds.lazySrc) ||
+      (typeof img.getAttribute === 'function' ? img.getAttribute('src') : '') ||
+      (typeof img.src === 'string' ? img.src : '') ||
+      '';
+    if (rawAttrSrc && !rawAttrSrc.startsWith('blob:') && !rawAttrSrc.startsWith('data:')) {
+      const normalized = extractRawR2UrlFromSrc(rawAttrSrc);
+      if (normalized) return deriveR2KeyFromUrl(normalized);
+    }
+    return '';
+  }
+
   function extractFilenameFromUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
     const trimmed = rawUrl.trim();
@@ -287,21 +444,32 @@
     if (explicit) return explicit;
     const alt = (img.alt || '').trim();
     if (alt) return alt;
-    return extractFilenameFromUrl(img.dataset.r2Url || img.getAttribute('src') || img.src || '');
+    return extractFilenameFromUrl(
+      img.dataset.extFull || img.dataset.r2Url || img.getAttribute('src') || img.src || ''
+    );
   }
 
   function imagesMatch(a, b) {
     if (!a || !b) return false;
     if (a === b) return true;
-    if (a.dataset.r2Key && b.dataset.r2Key && a.dataset.r2Key === b.dataset.r2Key) return true;
+    const extA = resolveImgExtKey(a);
+    const extB = resolveImgExtKey(b);
+    if (extA && extB && extA === extB) return true;
+    if (a.dataset.extThumb && b.dataset.extThumb && a.dataset.extThumb === b.dataset.extThumb) {
+      return true;
+    }
+    const keyA = resolveImgR2Key(a);
+    const keyB = resolveImgR2Key(b);
+    if (keyA && keyB && keyA === keyB) return true;
     if (a.dataset.r2Url && b.dataset.r2Url && a.dataset.r2Url === b.dataset.r2Url) return true;
     if (a.dataset.imgId && b.dataset.imgId && a.dataset.imgId === b.dataset.imgId) return true;
-    const srcA = a.dataset.r2Url || a.dataset.lazySrc || a.getAttribute('src') || '';
-    const srcB = b.dataset.r2Url || b.dataset.lazySrc || b.getAttribute('src') || '';
+    const srcA = a.dataset.extFull || a.dataset.r2Url || a.dataset.lazySrc || a.getAttribute('src') || '';
+    const srcB = b.dataset.extFull || b.dataset.r2Url || b.dataset.lazySrc || b.getAttribute('src') || '';
     return Boolean(srcA && srcB && !srcA.startsWith('blob:') && srcA === srcB);
   }
 
   function buildImgLookupIndex(container) {
+    const byExtKey = new Map();
     const byR2Key = new Map();
     const byR2Url = new Map();
     const byImgId = new Map();
@@ -309,10 +477,14 @@
     const imgs = container ? Array.from(container.querySelectorAll('img')) : [];
     const add = (img) => {
       if (!img || img.tagName !== 'IMG') return;
-      if (img.dataset.r2Key) byR2Key.set(img.dataset.r2Key, img);
+      if (img.dataset.extFull) byExtKey.set(img.dataset.extFull, img);
+      if (img.dataset.extThumb) byExtKey.set(img.dataset.extThumb, img);
+      const r2Key = resolveImgR2Key(img);
+      if (r2Key) byR2Key.set(r2Key, img);
       if (img.dataset.r2Url) byR2Url.set(img.dataset.r2Url, img);
       if (img.dataset.imgId) byImgId.set(img.dataset.imgId, img);
-      const src = img.dataset.r2Url || img.dataset.lazySrc || img.getAttribute('src') || '';
+      const src =
+        img.dataset.extFull || img.dataset.r2Url || img.dataset.lazySrc || img.getAttribute('src') || '';
       if (src && !src.startsWith('blob:')) bySrc.set(src, img);
     };
     imgs.forEach(add);
@@ -320,10 +492,14 @@
       find(probe) {
         if (!probe) return null;
         const ds = probe.dataset || {};
-        if (ds.r2Key && byR2Key.has(ds.r2Key)) return byR2Key.get(ds.r2Key);
+        if (ds.extFull && byExtKey.has(ds.extFull)) return byExtKey.get(ds.extFull);
+        if (ds.extThumb && byExtKey.has(ds.extThumb)) return byExtKey.get(ds.extThumb);
+        const probeKey = resolveImgR2Key(probe);
+        if (probeKey && byR2Key.has(probeKey)) return byR2Key.get(probeKey);
         if (ds.r2Url && byR2Url.has(ds.r2Url)) return byR2Url.get(ds.r2Url);
         if (ds.imgId && byImgId.has(ds.imgId)) return byImgId.get(ds.imgId);
         const src =
+          ds.extFull ||
           ds.r2Url ||
           ds.lazySrc ||
           (typeof probe.getAttribute === 'function' ? probe.getAttribute('src') : '') ||
@@ -441,12 +617,13 @@
     '  line-height: 1;\n' +
     '}';
 
-  const TARGET_TYPE_ORDER = ['book', 'group', 'spread', 'page', 'img', 'p'];
+  const TARGET_TYPE_ORDER = ['book', 'group', 'spread', 'page', 'child'];
   const TARGET_TYPE_LEVEL = {
     book: 0,
     group: 1,
     spread: 2,
     page: 2,
+    child: 3,
     img: 3,
     p: 3,
   };
@@ -639,14 +816,15 @@
       targetType = 'page';
       level = 2;
       domBase = '.page:not(.ghost)';
-    } else if (tokenLower === 'img') {
-      targetType = 'img';
+    } else if (
+      tokenLower === 'img' ||
+      tokenLower === 'p' ||
+      tokenLower === 'child' ||
+      tokenLower === '*'
+    ) {
+      targetType = 'child';
       level = 3;
-      domBase = 'img';
-    } else if (tokenLower === 'p') {
-      targetType = 'p';
-      level = 3;
-      domBase = 'p';
+      domBase = ':is(img, p)';
     }
 
     return {
@@ -661,8 +839,18 @@
   }
 
   function getClassTargetInfo(rawCss) {
-    const { blocks } = parseClassRuleBlocks(rawCss);
+    const raw = String(rawCss || '').trim();
+    if (!raw || !raw.includes('{')) {
+      return {
+        targets: ['child'],
+        groupLabel: 'child',
+        minLevel: 3,
+        maxLevel: 3,
+      };
+    }
+    const { topDecls, blocks } = parseClassRuleBlocks(raw);
     const found = new Set();
+    if (topDecls.length > 0) found.add('child');
     for (const block of blocks) {
       for (const sel of block.selectors) {
         const parsed = parseSingleTargetSelector(sel);
@@ -674,9 +862,9 @@
     const targets = TARGET_TYPE_ORDER.filter((t) => found.has(t));
     if (targets.length === 0) {
       return {
-        targets: [],
-        groupLabel: 'other',
-        minLevel: 0,
+        targets: ['child'],
+        groupLabel: 'child',
+        minLevel: 3,
         maxLevel: 3,
       };
     }
@@ -689,13 +877,157 @@
     };
   }
 
-  function compileCascadingSelectorsForTarget(cls, parsed) {
+  const NORMAL_PAGE_CONTAINER_COND =
+    ':not(.start-spread):not(:has(> .page:first-child > img.spread-left))';
+  const SPREAD_PAGE_CONTAINER_COND =
+    ':is(.start-spread, :has(> .page:first-child > img.spread-left))';
+
+  function splitCssValueTokens(rawVal) {
+    const tokens = [];
+    let cur = '';
+    let paren = 0;
+    for (let i = 0; i < rawVal.length; i++) {
+      const ch = rawVal[i];
+      if (ch === '(') {
+        paren++;
+        cur += ch;
+      } else if (ch === ')') {
+        if (paren > 0) paren--;
+        cur += ch;
+      } else if (/\s/.test(ch) && paren === 0) {
+        if (cur) {
+          tokens.push(cur);
+          cur = '';
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) tokens.push(cur);
+    return tokens;
+  }
+
+  function parseMirroredMarginValue(rawVal) {
+    let val = String(rawVal || '').trim();
+    if (!val) return null;
+    let important = '';
+    const impMatch = val.match(/\s*!important\s*$/i);
+    if (impMatch) {
+      important = ' !important';
+      val = val.slice(0, impMatch.index).trim();
+    }
+    const tokens = splitCssValueTokens(val);
+    if (tokens.length === 0) return null;
+    if (tokens.length === 1) {
+      return {
+        rightDecl: `margin: ${tokens[0]}${important};`,
+        leftDecl: null,
+      };
+    }
+    if (tokens.length === 2) {
+      return {
+        rightDecl: `margin: ${tokens[0]} ${tokens[1]}${important};`,
+        leftDecl: null,
+      };
+    }
+    if (tokens.length === 3) {
+      return {
+        rightDecl: `margin: ${tokens[0]} ${tokens[1]} ${tokens[2]}${important};`,
+        leftDecl: null,
+      };
+    }
+    const [top, outer, bottom, inner] = tokens;
+    const rightDecl = `margin: ${top} ${outer} ${bottom} ${inner}${important};`;
+    const leftDecl =
+      outer === inner ? null : `margin: ${top} ${inner} ${bottom} ${outer}${important};`;
+    return { rightDecl, leftDecl };
+  }
+
+  function expandClassDeclarations(rawBody) {
+    const cleaned = normalizeCssDeclarations(rawBody);
+    if (!cleaned) return { baseBody: '', leftBody: '' };
+
+    const parts = [];
+    let cur = '';
+    let paren = 0;
+    let quote = '';
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (quote) {
+        cur += ch;
+        if (ch === quote && cleaned[i - 1] !== '\\') quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+      } else if (ch === '(') {
+        paren++;
+        cur += ch;
+      } else if (ch === ')') {
+        if (paren > 0) paren--;
+        cur += ch;
+      } else if ((ch === ';' || ch === '\n') && paren === 0) {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) parts.push(cur.trim());
+
+    const baseDecls = [];
+    const leftDecls = [];
+
+    for (const part of parts) {
+      const colonIdx = part.indexOf(':');
+      if (colonIdx === -1) {
+        baseDecls.push(part);
+        continue;
+      }
+      const prop = part.slice(0, colonIdx).trim();
+      const val = part.slice(colonIdx + 1).trim();
+      if (prop.toLowerCase() === 'm') {
+        const expanded = parseMirroredMarginValue(val);
+        if (expanded) {
+          baseDecls.push(expanded.rightDecl);
+          if (expanded.leftDecl) leftDecls.push(expanded.leftDecl);
+        }
+      } else {
+        baseDecls.push(`${prop}: ${val};`);
+      }
+    }
+
+    return {
+      baseBody: baseDecls.join('\n'),
+      leftBody: leftDecls.join('\n'),
+    };
+  }
+
+  function compileLeftPageSelectorsForBareClass(cls) {
+    return [
+      `:where(:is(.signature, .book)${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)).${cls}`,
+      `:where(:is(.signature, .book)${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)) .${cls}`,
+      `:where(:is(.signature, .book)${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)).${cls}`,
+      `:where(:is(.signature, .book)${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)) .${cls}`,
+    ];
+  }
+
+  function compileCascadingSelectorsForTarget(cls, parsed, { leftPageOnly = false } = {}) {
     const notCls = getNotClassName(cls);
     const { special, raw, level, domBase, pseudoEl, rest } = parsed;
     if (special) {
-      if (raw.includes('&')) return [raw.replace(/&/g, `.${cls}`)];
-      if (raw.startsWith(':')) return [`.${cls}${raw}`];
-      return [`.${cls} ${raw}`];
+      let baseList;
+      if (raw.includes('&')) baseList = [raw.replace(/&/g, `.${cls}`)];
+      else if (raw.startsWith(':')) baseList = [`.${cls}${raw}`];
+      else baseList = [`.${cls} ${raw}`];
+      if (!leftPageOnly) return baseList;
+      const out = [];
+      for (const s of baseList) {
+        out.push(
+          `:where(:is(.signature, .book)${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)) ${s}`,
+          `:where(:is(.signature, .book)${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)) ${s}`
+        );
+      }
+      return out;
     }
 
     const tail = `${pseudoEl}${rest}`;
@@ -705,37 +1037,102 @@
     const cls4 = `${cls}.${cls}.${cls}.${cls}`;
 
     if (level === 0) {
-      return [`:where(${domBase}).${cls}${tail}`];
+      return leftPageOnly ? [] : [`:where(${domBase}).${cls}${tail}`];
     }
     if (level === 1) {
-      return [
-        `:where(.book).${cls} > ${notSelf}`,
-        `:where(${domBase}).${cls2}${tail}`,
-      ];
+      return leftPageOnly
+        ? []
+        : [
+            `:where(.book).${cls} > ${notSelf}`,
+            `:where(${domBase}).${cls2}${tail}`,
+          ];
     }
     if (level === 2) {
+      if (!leftPageOnly) {
+        return [
+          `:where(.book).${cls} > :where(.signature:not(.${notCls})) > ${notSelf}`,
+          `:where(.book).${cls} > ${notSelf}`,
+          `:where(.signature).${cls2} > ${notSelf}`,
+          `:where(${domBase}).${cls3}${tail}`,
+        ];
+      }
+      const variants = [
+        { cond: NORMAL_PAGE_CONTAINER_COND, nth: ':nth-child(even)' },
+        { cond: SPREAD_PAGE_CONTAINER_COND, nth: ':nth-child(odd)' },
+      ];
+      const out = [];
+      for (const { cond, nth } of variants) {
+        const leftNotSelf = `:where(${domBase}:not(.${notCls})${nth})${tail}`;
+        out.push(
+          `:where(.book).${cls} > :where(.signature:not(.${notCls})${cond}) > ${leftNotSelf}`,
+          `:where(.book${cond}).${cls} > ${leftNotSelf}`,
+          `:where(.signature${cond}).${cls2} > ${leftNotSelf}`,
+          `:where(:is(.signature, .book)${cond}) > :where(${domBase}${nth}).${cls3}${tail}`
+        );
+      }
+      return out;
+    }
+    // Level 3 (page children: img/p, disregarding element type): deeper application has higher specificity
+    if (
+      parsed.targetType === 'child' ||
+      parsed.targetType === 'img' ||
+      parsed.targetType === 'p'
+    ) {
+      if (!leftPageOnly) {
+        return [
+          `:where(.book).${cls} > :where(.signature:not(.${notCls})) > :where(.page:not(.${notCls})) > ${notSelf}`,
+          `:where(.book).${cls} > :where(.page:not(.${notCls})) > ${notSelf}`,
+          `:where(.signature).${cls2} > :where(.page:not(.${notCls})) > ${notSelf}`,
+          `:where(.page).${cls3} > ${notSelf}`,
+          `:where(${domBase}).${cls4}${tail}`,
+        ];
+      }
+      const variants = [
+        { cond: NORMAL_PAGE_CONTAINER_COND, nth: ':nth-child(even)' },
+        { cond: SPREAD_PAGE_CONTAINER_COND, nth: ':nth-child(odd)' },
+      ];
+      const out = [];
+      for (const { cond, nth } of variants) {
+        out.push(
+          `:where(.book).${cls} > :where(.signature:not(.${notCls})${cond}) > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
+          `:where(.book${cond}).${cls} > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
+          `:where(.signature${cond}).${cls2} > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
+          `:where(:is(.signature, .book)${cond}) > :where(.page${nth}).${cls3} > ${notSelf}`,
+          `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) > :where(${domBase}).${cls4}${tail}`
+        );
+      }
+      return out;
+    }
+    if (!leftPageOnly) {
       return [
-        `:where(.book).${cls} > :where(.signature:not(.${notCls})) > ${notSelf}`,
-        `:where(.book).${cls} > ${notSelf}`,
-        `:where(.signature).${cls2} > ${notSelf}`,
-        `:where(${domBase}).${cls3}${tail}`,
+        `.${cls} ${raw}`,
+        `${domBase}.${cls}${tail}`,
       ];
     }
-    // Level 3 (img, p, or custom subpage selector): deeper application has higher specificity
-    if (parsed.targetType === 'img' || parsed.targetType === 'p') {
-      return [
-        `:where(.book).${cls} > :where(.signature:not(.${notCls})) > :where(.page:not(.${notCls})) > ${notSelf}`,
-        `:where(.book).${cls} > :where(.page:not(.${notCls})) > ${notSelf}`,
-        `:where(.signature).${cls2} > :where(.page:not(.${notCls})) > ${notSelf}`,
-        `:where(.page).${cls3} > ${notSelf}`,
-        `:where(${domBase}).${cls4}${tail}`,
-      ];
-    }
-    return [
-      `.${cls} ${raw}`,
-      `${domBase}.${cls}${tail}`,
+    const variants = [
+      { cond: NORMAL_PAGE_CONTAINER_COND, nth: ':nth-child(even)' },
+      { cond: SPREAD_PAGE_CONTAINER_COND, nth: ':nth-child(odd)' },
     ];
+    const out = [];
+    for (const { cond, nth } of variants) {
+      out.push(
+        `:where(:is(.signature, .book)${cond}) > :where(.page${nth}).${cls} ${raw}`,
+        `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) .${cls} ${raw}`,
+        `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) ${domBase}.${cls}${tail}`
+      );
+    }
+    return out;
   }
+
+  const DEFAULT_CHILD_TARGET_PARSED = {
+    raw: 'child',
+    targetType: 'child',
+    level: 3,
+    domBase: ':is(img, p)',
+    pseudoEl: '',
+    rest: '',
+    special: false,
+  };
 
   function compileUserClassCss(cls, rawCss) {
     const raw = String(rawCss || '')
@@ -745,15 +1142,31 @@
       .trim();
     if (!cls || !raw) return '';
     if (!raw.includes('{')) {
-      return `.${cls} {\n${normalizeCssDeclarations(raw)}\n}`;
+      const { baseBody, leftBody } = expandClassDeclarations(raw);
+      const rules = [];
+      if (baseBody) {
+        const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED);
+        rules.push(`${baseSels.join(',\n')} {\n${baseBody}\n}`);
+      }
+      if (leftBody) {
+        const leftSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
+          leftPageOnly: true,
+        });
+        rules.push(`${leftSels.join(',\n')} {\n${leftBody}\n}`);
+      }
+      return rules.join('\n');
     }
 
     const { topDecls, blocks } = parseClassRuleBlocks(raw);
     const outRules = [];
 
     for (const block of blocks) {
+      const { baseBody, leftBody } = expandClassDeclarations(block.body);
       const scoped = [];
       const seen = new Set();
+      const leftScoped = [];
+      const leftSeen = new Set();
+
       for (const sel of block.selectors) {
         const parsed = parseSingleTargetSelector(sel);
         if (!parsed) continue;
@@ -763,14 +1176,39 @@
             scoped.push(compiledSel);
           }
         }
+        if (leftBody) {
+          for (const leftSel of compileCascadingSelectorsForTarget(cls, parsed, { leftPageOnly: true })) {
+            if (leftSel && !leftSeen.has(leftSel)) {
+              leftSeen.add(leftSel);
+              leftScoped.push(leftSel);
+            }
+          }
+        }
       }
-      if (scoped.length > 0 && block.body) {
-        outRules.push(`${scoped.join(',\n')} {\n${block.body}\n}`);
+      if (scoped.length > 0 && baseBody) {
+        outRules.push(`${scoped.join(',\n')} {\n${baseBody}\n}`);
+      }
+      if (leftScoped.length > 0 && leftBody) {
+        outRules.push(`${leftScoped.join(',\n')} {\n${leftBody}\n}`);
       }
     }
 
     if (topDecls.length > 0) {
-      outRules.unshift(`.${cls} {\n${topDecls.join('\n')}\n}`);
+      const { baseBody, leftBody } = expandClassDeclarations(topDecls.join('\n'));
+      const topRules = [];
+      if (baseBody) {
+        const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED);
+        topRules.push(`${baseSels.join(',\n')} {\n${baseBody}\n}`);
+      }
+      if (leftBody) {
+        const leftSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
+          leftPageOnly: true,
+        });
+        topRules.push(`${leftSels.join(',\n')} {\n${leftBody}\n}`);
+      }
+      if (topRules.length > 0) {
+        outRules.unshift(...topRules);
+      }
     }
     return outRules.join('\n');
   }
@@ -941,6 +1379,8 @@
     isImageFile,
     isTextFile,
     readFileAsText,
+    isSafeHttpUrl,
+    extractExternalGalleryImagesFromDataTransfer,
     extractImageUrlsFromDataTransfer,
     getPageInsertionRef,
     isContentEmpty,
@@ -951,6 +1391,10 @@
     writeClipToDataTransfer,
     deriveR2KeyFromUrl,
     extractRawR2UrlFromSrc,
+    isExternalGalleryImg,
+    isExternalGalleryStorageItem,
+    resolveImgExtKey,
+    resolveImgR2Key,
     extractFilenameFromUrl,
     getImgFilename,
     imagesMatch,

@@ -20,6 +20,7 @@
     isGroupedSignature,
     getVisualSpreads,
     getEffectiveToggleTargets,
+    getCurrentScopeElements,
     setSelected,
     setWritable,
     recordChange,
@@ -31,9 +32,9 @@
       INPUT_SELECTOR,
       PAGE_NUMBER_CLASS,
       PAGE_NUMBER_DEFAULT_CSS,
-      TARGET_TYPE_ORDER,
       getNotClassName,
       readEditableCssText,
+      parseClassRuleBlocks,
       getClassTargetInfo,
       compileUserClassCss,
       parseClassEditableParts,
@@ -364,6 +365,9 @@
       if (targetType === 'page' || targetType === 'spread') {
         return Boolean(el.classList && el.classList.contains('page') && !el.classList.contains('ghost'));
       }
+      if (targetType === 'child') {
+        return el.tagName === 'IMG' || Boolean(el.matches && el.matches(INPUT_SELECTOR));
+      }
       if (targetType === 'img') return el.tagName === 'IMG';
       if (targetType === 'p') return Boolean(el.matches && el.matches(INPUT_SELECTOR));
       return true;
@@ -441,7 +445,10 @@
       }
       if (lvl === 2) {
         if (maxLevel < 3) return [];
-        const wantAll = !targetInfo || targetInfo.targets.length === 0;
+        const wantAll =
+          !targetInfo ||
+          targetInfo.targets.length === 0 ||
+          targetInfo.targets.includes('child');
         const wantImg = wantAll || targetInfo.targets.includes('img');
         const wantP = wantAll || targetInfo.targets.includes('p');
         return Array.from(el.children).filter(
@@ -498,20 +505,6 @@
       }
     }
 
-    function setDirectClassStateWithParent(el, cls, wantOn, parentEffectiveOn) {
-      if (!el || !cls) return;
-      const notCls = getNotClassName(cls);
-      if (wantOn) {
-        el.classList.remove(notCls);
-        if (!parentEffectiveOn) el.classList.add(cls);
-        else el.classList.remove(cls);
-      } else {
-        el.classList.remove(cls);
-        if (parentEffectiveOn) el.classList.add(notCls);
-        else el.classList.remove(notCls);
-      }
-    }
-
     function clearDescendantClassMarks(el, cls) {
       if (!el || !cls) return;
       const notCls = getNotClassName(cls);
@@ -521,80 +514,29 @@
       });
     }
 
-    function isSubtreeCompletelyOff(el, cls, targetInfo) {
-      if (getEffectiveClassState(el, cls)) return false;
-      const subs = getDirectSubunits(el, targetInfo);
+    function collectEffectiveLeaves(node, cls, targetInfo, out) {
+      const subs = getDirectSubunits(node, targetInfo);
+      if (subs.length === 0) {
+        out.push({ el: node, cur: getEffectiveClassState(node, cls) });
+        return;
+      }
       for (const sub of subs) {
-        if (!isSubtreeCompletelyOff(sub, cls, targetInfo)) return false;
-      }
-      return true;
-    }
-
-    function isSubtreeCompletelyOn(el, cls, targetInfo) {
-      if (!getEffectiveClassState(el, cls)) return false;
-      const subs = getDirectSubunits(el, targetInfo);
-      for (const sub of subs) {
-        if (!isSubtreeCompletelyOn(sub, cls, targetInfo)) return false;
-      }
-      return true;
-    }
-
-    function normalizeAfterToggleOff(el, cls, targetInfo) {
-      const parent = getParentUnit(el);
-      if (!parent) return;
-      if (!getEffectiveClassState(parent, cls)) return;
-      const subs = getDirectSubunits(parent, targetInfo);
-      if (subs.length === 0) return;
-      if (subs.every((sub) => isSubtreeCompletelyOff(sub, cls, targetInfo))) {
-        clearDescendantClassMarks(parent, cls);
-        setDirectClassState(parent, cls, false);
-        normalizeAfterToggleOff(parent, cls, targetInfo);
+        collectEffectiveLeaves(sub, cls, targetInfo, out);
       }
     }
 
-    function normalizeAfterToggleOn(el, cls, targetInfo) {
-      const parent = getParentUnit(el);
-      if (!parent) return;
-      const notCls = getNotClassName(cls);
-      if (!parent.classList.contains(notCls)) return;
-      const subs = getDirectSubunits(parent, targetInfo);
-      if (subs.length === 0) return;
-      if (subs.every((sub) => isSubtreeCompletelyOn(sub, cls, targetInfo))) {
-        clearDescendantClassMarks(parent, cls);
-        setDirectClassState(parent, cls, true);
-        normalizeAfterToggleOn(parent, cls, targetInfo);
-      }
-    }
-
-    function invertChildrenKeepingSelf(el, cls, targetInfo) {
-      const selfEffective = getEffectiveClassState(el, cls);
-      const invertSubtree = (node, parentEffectiveOn) => {
-        const subs = getDirectSubunits(node, targetInfo);
-        const childStates = subs.map((sub) => ({
-          sub,
-          cur: getEffectiveClassState(sub, cls),
-          hasMarks: hasDescendantClassMarks(sub, cls, targetInfo),
-        }));
-        for (const item of childStates) {
-          const want = !item.cur;
-          setDirectClassStateWithParent(item.sub, cls, want, parentEffectiveOn);
-          if (item.hasMarks) {
-            invertSubtree(item.sub, want);
-          }
+    function invertSubtreeLeaves(el, cls, targetInfo) {
+      if (!el || !cls) return;
+      const leaves = [];
+      collectEffectiveLeaves(el, cls, targetInfo, leaves);
+      clearDescendantClassMarks(el, cls);
+      setDirectClassState(el, cls, false);
+      for (const leaf of leaves) {
+        if (leaf.el === el) {
+          setDirectClassState(el, cls, !leaf.cur);
+        } else if (!leaf.cur) {
+          leaf.el.classList.add(cls);
         }
-      };
-      invertSubtree(el, selfEffective);
-    }
-
-    function invertNodeAndChildren(el, cls, targetInfo) {
-      const parentEffectiveOn = getInheritedClassState(el, cls);
-      const cur = getEffectiveClassState(el, cls);
-      const hasMarks = hasDescendantClassMarks(el, cls, targetInfo);
-      if (hasMarks) {
-        invertChildrenKeepingSelf(el, cls, targetInfo);
-      } else {
-        setDirectClassStateWithParent(el, cls, !cur, parentEffectiveOn);
-        if (cur) normalizeAfterToggleOff(el, cls, targetInfo);
       }
     }
 
@@ -606,45 +548,38 @@
       return 2;
     }
 
-    function getClassScopeRoots() {
-      if (isBookMode() || isOverlayOpen()) {
-        return getVisibleBooks();
+    function getClassScopeElements() {
+      if (isOverlayOpen()) return [];
+      if (typeof getCurrentScopeElements === 'function') {
+        const els = getCurrentScopeElements();
+        if (Array.isArray(els) && els.length > 0) return els.filter(Boolean);
       }
       const curBook = getCurrentBook();
       return curBook ? [curBook] : [];
     }
 
-    function isClassUsedInRoots(cls, roots) {
-      if (!cls || !roots || roots.length === 0) return false;
-      const notCls = getNotClassName(cls);
-      const sel = `.${CSS.escape(cls)}, .${CSS.escape(notCls)}`;
-      return roots.some(
-        (root) =>
-          root &&
-          (root.classList.contains(cls) ||
-            root.classList.contains(notCls) ||
-            Boolean(root.querySelector(sel)))
-      );
+    function doesClassApplyToElement(el, cls, targetInfo) {
+      if (!el || !cls) return false;
+      const lvl = getNodeLevel(el);
+      if (lvl === -1) return false;
+      const maxLevel = targetInfo ? targetInfo.maxLevel : 3;
+      if (maxLevel < lvl) return false;
+      if (lvl === maxLevel) {
+        if (!nodeMatchesClassTarget(el, targetInfo)) return false;
+        return getEffectiveClassState(el, cls);
+      }
+      const leaves = [];
+      collectEffectiveLeaves(el, cls, targetInfo, leaves);
+      return leaves.some((leaf) => leaf.cur);
+    }
+
+    function isClassAppliedToScope(cls, targetInfo, scopeEls) {
+      if (!cls || !scopeEls || scopeEls.length === 0) return false;
+      return scopeEls.some((el) => doesClassApplyToElement(el, cls, targetInfo));
     }
 
     function getVisibleUserClassElements() {
       return getUserClassElements().filter((el) => !el.classList.contains('class-out-of-scope'));
-    }
-
-    function getGroupSortRank(groupLabel) {
-      const parts = String(groupLabel || '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (parts.length === 1) {
-        const idx = TARGET_TYPE_ORDER.indexOf(parts[0]);
-        if (idx !== -1) return idx;
-      }
-      if (parts.length > 1) {
-        const firstIdx = TARGET_TYPE_ORDER.indexOf(parts[0]);
-        return 100 + (firstIdx === -1 ? 50 : firstIdx) * 10 + parts.length;
-      }
-      return 999;
     }
 
     function syncClassGroupsUI() {
@@ -658,23 +593,28 @@
         return;
       }
 
-      // Compute group labels
-      const pillMeta = pills.map((pill, idx) => {
-        const fullCss = getUserClassFullCss(pill);
-        const info = getClassTargetInfo(fullCss);
-        return {
-          pill,
-          idx,
-          groupLabel: info.groupLabel,
-          rank: getGroupSortRank(info.groupLabel),
-          visible: !pill.classList.contains('class-out-of-scope'),
-        };
-      });
-
       if (!isEditingInDrawer) {
+        const pillMeta = pills.map((pill, idx) => {
+          const fullCss = getUserClassFullCss(pill);
+          const displayLabel = shortenClassCss(fullCss) || fullCss;
+          return {
+            pill,
+            idx,
+            displayLabel: String(displayLabel || '').trim(),
+            fullCss: String(fullCss || '').trim(),
+          };
+        });
         pillMeta.sort((a, b) => {
-          if (a.rank !== b.rank) return a.rank - b.rank;
-          if (a.groupLabel !== b.groupLabel) return a.groupLabel.localeCompare(b.groupLabel);
+          const cmp = a.displayLabel.localeCompare(b.displayLabel, undefined, {
+            sensitivity: 'base',
+            numeric: true,
+          });
+          if (cmp !== 0) return cmp;
+          const fullCmp = a.fullCss.localeCompare(b.fullCss, undefined, {
+            sensitivity: 'base',
+            numeric: true,
+          });
+          if (fullCmp !== 0) return fullCmp;
           return a.idx - b.idx;
         });
         const newCls = classesContainer.querySelector(':scope > .newclass');
@@ -684,29 +624,13 @@
         }
       }
 
-      const orderedPills = getUserClassElements();
-      let lastGroup = null;
-      for (const pill of orderedPills) {
-        if (pill.classList.contains('class-out-of-scope')) continue;
-        const info = getClassTargetInfo(getUserClassFullCss(pill));
-        const label = info.groupLabel || 'other';
-        if (label !== lastGroup) {
-          const header = document.createElement('div');
-          header.className = 'class-group-header';
-          header.dataset.group = label;
-          header.textContent = `${label}:`;
-          pill.before(header);
-          lastGroup = label;
-        }
-      }
       ensureNewClass();
     }
 
     function syncUserClassUnusedState() {
-      const scopeRoots = getClassScopeRoots();
+      const scopeEls = getClassScopeElements();
       const selectedSet = new Set(getSelectedEls());
       const writableEl = getWritableEl();
-      const viewLevel = getCurrentViewLevel();
 
       for (const el of getUserClassElements()) {
         const cls = el.dataset.className;
@@ -721,10 +645,8 @@
         const isEditing = el === writableEl || el.classList.contains('writeable');
         const isSelected = selectedSet.has(el);
         const isActive = Boolean(activeClassName && cls === activeClassName);
-        const levelInScope = targetInfo.maxLevel >= viewLevel;
-        const domInScope =
-          cls === PAGE_NUMBER_CLASS || !isUsedAnywhere || isClassUsedInRoots(cls, scopeRoots);
-        const inScope = isEditing || isSelected || isActive || (levelInScope && domInScope);
+        const appliesToCurrent = isClassAppliedToScope(cls, targetInfo, scopeEls);
+        const inScope = isEditing || isSelected || isActive || appliesToCurrent;
         el.classList.toggle('class-out-of-scope', !inScope);
       }
 
@@ -735,10 +657,12 @@
       if (!bookEl || !cls) return;
       const notCls = getNotClassName(cls);
       const maxLevel = targetInfo ? targetInfo.maxLevel : 3;
+      const viewLevel = getCurrentViewLevel();
 
       const bookOn = bookEl.classList.contains(cls);
-      if (bookOn) {
+      if (bookOn && viewLevel <= 0) {
         bookEl.classList.add('class-mode-applied');
+        return;
       }
       if (maxLevel < 1) return;
 
@@ -749,8 +673,9 @@
         if (sig.classList.contains(cls)) sigOn = true;
         else if (sig.classList.contains(notCls)) sigOn = false;
 
-        if (isGrouped && sigOn) {
+        if (isGrouped && sigOn && viewLevel <= 1) {
           sig.classList.add('class-mode-applied');
+          continue;
         }
         if (maxLevel < 2) continue;
 
@@ -760,8 +685,9 @@
           if (page.classList.contains(cls)) pageOn = true;
           else if (page.classList.contains(notCls)) pageOn = false;
 
-          if (pageOn) {
+          if (pageOn && viewLevel <= 2) {
             page.classList.add('class-mode-applied');
+            continue;
           }
           if (maxLevel < 3) continue;
 
@@ -786,22 +712,24 @@
 
     function markAppliedSpreadInBook(bookEl) {
       if (!bookEl) return;
+      const viewLevel = getCurrentViewLevel();
       const allPages = getBookPages(bookEl);
-      const imgPages = allPages.filter((p) => Boolean(p.querySelector(':scope > img')));
-      const bookCheckPages = imgPages.length > 0 ? imgPages : allPages;
-      if (bookCheckPages.length > 0 && bookCheckPages.every(isPageSpreadApplied)) {
+      if (allPages.length > 0 && allPages.every(isPageSpreadApplied) && viewLevel <= 0) {
         bookEl.classList.add('class-mode-applied');
+        return;
       }
 
       const sigs = getRealSignatures(bookEl).filter((s) => !s.classList.contains('pending-new-sig'));
       for (const sig of sigs) {
         const pages = getRealPages(sig);
-        if (isGroupedSignature(sig)) {
-          const sigImgPages = pages.filter((p) => Boolean(p.querySelector(':scope > img')));
-          const sigCheckPages = sigImgPages.length > 0 ? sigImgPages : pages;
-          if (sigCheckPages.length > 0 && sigCheckPages.every(isPageSpreadApplied)) {
-            sig.classList.add('class-mode-applied');
-          }
+        if (
+          isGroupedSignature(sig) &&
+          viewLevel <= 1 &&
+          pages.length > 0 &&
+          pages.every(isPageSpreadApplied)
+        ) {
+          sig.classList.add('class-mode-applied');
+          continue;
         }
         for (const page of pages) {
           if (isPageSpreadApplied(page)) {
@@ -1035,30 +963,28 @@
       }
 
       recordChange(() => {
+        const affectedBooks = new Set();
+        for (const el of targets) {
+          const b = el.classList.contains('book') ? el : el.closest('.book');
+          if (b) affectedBooks.add(b);
+        }
         if (action === 'invert') {
-          if (targets.length === 1 && states[0].hasMarks) {
-            invertChildrenKeepingSelf(targets[0], cls, targetInfo);
-          } else {
-            for (const item of states) {
-              invertNodeAndChildren(item.el, cls, targetInfo);
-            }
+          for (const item of states) {
+            invertSubtreeLeaves(item.el, cls, targetInfo);
           }
         } else if (action === 'apply-all') {
           for (const el of targets) {
             clearDescendantClassMarks(el, cls);
             setDirectClassState(el, cls, true);
           }
-          for (const el of targets) {
-            normalizeAfterToggleOn(el, cls, targetInfo);
-          }
         } else {
           for (const el of targets) {
             clearDescendantClassMarks(el, cls);
             setDirectClassState(el, cls, false);
           }
-          for (const el of targets) {
-            normalizeAfterToggleOff(el, cls, targetInfo);
-          }
+        }
+        for (const bookEl of affectedBooks) {
+          hoistClassInBook(bookEl, cls, targetInfo);
         }
         syncUserClassUnusedState();
         syncClassMatchHighlights();
@@ -1108,27 +1034,12 @@
         pill.dataset.className = className;
         pill.contentEditable = 'false';
         pill.dataset.cssText = (css || '').trim();
-        const info = getClassTargetInfo(pill.dataset.cssText);
-        pill.textContent = shortenClassCss(pill.dataset.cssText, info.groupLabel);
+        pill.textContent = shortenClassCss(pill.dataset.cssText);
         const newCls = classesContainer.querySelector(':scope > .newclass');
         if (newCls) newCls.before(pill);
         else classesContainer.appendChild(pill);
       }
       return pill;
-    }
-
-    function inferDefaultTargetForNewClass(targets) {
-      const found = new Set();
-      for (const t of targets || []) {
-        if (!t) continue;
-        if (t.tagName === 'IMG') found.add('img');
-        else if (t.matches && t.matches(INPUT_SELECTOR)) found.add('p');
-        else if (t.classList.contains('page') && !t.classList.contains('ghost')) found.add('page');
-        else if (isGroupedSignature(t)) found.add('group');
-        else if (t.classList.contains('book')) found.add('book');
-      }
-      const ordered = TARGET_TYPE_ORDER.filter((k) => found.has(k));
-      return ordered.length > 0 ? ordered.join(', ') : 'img';
     }
 
     let finishingClassEl = null;
@@ -1157,22 +1068,41 @@
             classTargets = getEffectiveToggleTargets();
           }
           if (!empty && fullCss) {
-            if (!fullCss.includes('{')) {
-              const targetSel = inferDefaultTargetForNewClass(classTargets);
-              fullCss = `${targetSel} {\n${fullCss}\n}`;
-            }
             let createdName = null;
             recordChange(() => {
-              const className = generateUserClassName();
+              const newKey = getCanonicalClassCssKey(fullCss);
+              const existingMatch = newKey
+                ? getUserClassElements().find(
+                    (p) =>
+                      p !== activeClass &&
+                      p.dataset.className &&
+                      getCanonicalClassCssKey(getUserClassFullCss(p)) === newKey
+                  )
+                : null;
+              const className = existingMatch
+                ? existingMatch.dataset.className
+                : generateUserClassName();
               createdName = className;
-              activeClass.classList.remove('newclass');
-              activeClass.classList.add('userclass');
-              activeClass.dataset.className = className;
-              activeClass.dataset.cssText = fullCss;
-              collapseUserClassEl(activeClass);
+              if (existingMatch) {
+                activeClass.textContent = '';
+              } else {
+                activeClass.classList.remove('newclass');
+                activeClass.classList.add('userclass');
+                activeClass.dataset.className = className;
+                activeClass.dataset.cssText = fullCss;
+                collapseUserClassEl(activeClass);
+              }
               const targetInfo = getClassTargetInfo(fullCss);
               const validTargets = expandClassTargets(classTargets, targetInfo);
-              for (const ct of validTargets) setDirectClassState(ct, className, true);
+              const affectedBooks = new Set();
+              for (const ct of validTargets) {
+                setDirectClassState(ct, className, true);
+                const b = ct.classList.contains('book') ? ct : ct.closest('.book');
+                if (b) affectedBooks.add(b);
+              }
+              for (const b of affectedBooks) {
+                hoistClassInBook(b, className, targetInfo);
+              }
               ensureNewClass();
               syncUserClassStyles();
             });
@@ -1185,10 +1115,20 @@
             activeClass.contentEditable = 'false';
           }
         } else if (!empty && fullCss) {
+          const editedCls = activeClass.dataset.className;
           recordChange(() => {
             activeClass.dataset.cssText = fullCss;
             activeClass.contentEditable = 'false';
             collapseUserClassEl(activeClass);
+            if (editedCls) {
+              const editedTargetInfo = getClassTargetInfo(fullCss);
+              const allBooks =
+                typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+              for (const b of allBooks) {
+                hoistClassInBook(b, editedCls, editedTargetInfo);
+              }
+              collapseDuplicateClasses(allBooks);
+            }
             syncUserClassStyles();
           });
         } else {
@@ -1230,155 +1170,249 @@
       return PAGE_NUMBER_CLASS;
     }
 
-    function hoistClassInBook(bookEl, cls, targetInfo) {
-      if (!bookEl || !cls || !targetInfo || targetInfo.targets.length === 0) return false;
-      const notCls = getNotClassName(cls);
-      const maxLevel = targetInfo.maxLevel;
-      let changed = false;
+    function getPageEditableChildren(page) {
+      if (!page || page.classList.contains('ghost')) return [];
+      return Array.from(page.children).filter(
+        (c) => c.tagName === 'IMG' || Boolean(c.matches && c.matches(INPUT_SELECTOR))
+      );
+    }
 
-      const getMatchingPageChildren = (page) => {
-        const wantImg = targetInfo.targets.includes('img');
-        const wantP = targetInfo.targets.includes('p');
-        return Array.from(page.children).filter(
-          (c) => (wantImg && c.tagName === 'IMG') || (wantP && c.matches && c.matches(INPUT_SELECTOR))
-        );
+    function hoistClassInBook(bookEl, cls, targetInfo) {
+      if (!bookEl || !cls) return false;
+      const notCls = getNotClassName(cls);
+      const maxLevel = targetInfo ? targetInfo.maxLevel : 3;
+
+      const beforeSnapshot = new Set();
+      let beforeHadNot = false;
+      const captureMarked = (node) => {
+        if (node.classList.contains(cls)) beforeSnapshot.add(node);
+        if (node.classList.contains(notCls)) beforeHadNot = true;
+      };
+      captureMarked(bookEl);
+      bookEl
+        .querySelectorAll(`.${CSS.escape(cls)}, .${CSS.escape(notCls)}`)
+        .forEach((n) => captureMarked(n));
+
+      const clearAllMarksInBook = () => {
+        bookEl.classList.remove(cls, notCls);
+        bookEl
+          .querySelectorAll(`.${CSS.escape(cls)}, .${CSS.escape(notCls)}`)
+          .forEach((n) => n.classList.remove(cls, notCls));
       };
 
-      const pageIsRelevant = (page) => {
-        if (maxLevel === 2) return true;
-        if (maxLevel === 3) return getMatchingPageChildren(page).length > 0;
+      const afterMarked = new Set();
+      const markNode = (node) => {
+        node.classList.add(cls);
+        afterMarked.add(node);
+      };
+
+      const diffChanged = () => {
+        if (beforeHadNot || beforeSnapshot.size !== afterMarked.size) return true;
+        for (const item of afterMarked) {
+          if (!beforeSnapshot.has(item)) return true;
+        }
         return false;
       };
 
-      // Step 1: Hoist from img/p up to .page
-      if (maxLevel === 3) {
-        for (const page of getBookPages(bookEl)) {
-          if (page.classList.contains(cls) || page.classList.contains(notCls)) continue;
-          const children = getMatchingPageChildren(page);
-          if (children.length === 0) continue;
-          const onChildren = children.filter((c) => c.classList.contains(cls) && !c.classList.contains(notCls));
-          const offChildren = children.filter((c) => !c.classList.contains(cls));
-          if (onChildren.length > 0 && (offChildren.length === 0 || onChildren.length > offChildren.length)) {
-            page.classList.add(cls);
-            onChildren.forEach((c) => c.classList.remove(cls));
-            offChildren.forEach((c) => c.classList.add(notCls));
-            changed = true;
-          }
-        }
+      if (maxLevel === 0) {
+        const bookOn = getEffectiveClassState(bookEl, cls);
+        clearAllMarksInBook();
+        if (bookOn) markNode(bookEl);
+        return diffChanged();
       }
 
-      // Helper to flip a partial-off page to work under an ON parent
-      const adaptPartialOffPageUnderOnParent = (page) => {
-        if (maxLevel < 3) return;
-        const children = getMatchingPageChildren(page);
-        for (const c of children) {
-          if (c.classList.contains(cls)) {
-            c.classList.remove(cls);
-          } else {
-            c.classList.add(notCls);
+      const sigs = getRealSignatures(bookEl).filter((s) => !s.classList.contains('pending-new-sig'));
+
+      if (maxLevel === 1) {
+        const groupedSigs = sigs.filter((s) => isGroupedSignature(s));
+        if (groupedSigs.length === 0) {
+          const bookOn = getEffectiveClassState(bookEl, cls);
+          clearAllMarksInBook();
+          if (bookOn) markNode(bookEl);
+          return diffChanged();
+        }
+        const sigStates = groupedSigs.map((sig) => ({
+          el: sig,
+          on: getEffectiveClassState(sig, cls),
+        }));
+        const bookAllOn = sigStates.every((s) => s.on);
+        clearAllMarksInBook();
+        if (bookAllOn) {
+          markNode(bookEl);
+        } else {
+          for (const s of sigStates) {
+            if (s.on) markNode(s.el);
           }
         }
-      };
+        return diffChanged();
+      }
 
-      const classifyPage = (page) => {
-        if (page.classList.contains(cls)) {
-          return 'on';
-        }
-        if (maxLevel === 3) {
-          const children = getMatchingPageChildren(page);
-          if (children.some((c) => c.classList.contains(cls))) return 'partial-off';
-        }
-        return 'off';
-      };
-
-      // Step 2: Hoist from .page up to grouped .signature
-      if (maxLevel >= 2) {
-        const sigs = getRealSignatures(bookEl).filter(
-          (s) => isGroupedSignature(s) && !s.classList.contains('pending-new-sig')
-        );
+      if (maxLevel === 2) {
+        const directUnits = [];
         for (const sig of sigs) {
-          if (sig.classList.contains(cls) || sig.classList.contains(notCls)) continue;
-          const pages = getRealPages(sig).filter(pageIsRelevant);
-          if (pages.length === 0) continue;
-          const onPages = [];
-          const offPages = [];
-          const partialOffPages = [];
-          for (const p of pages) {
-            const st = classifyPage(p);
-            if (st === 'on') onPages.push(p);
-            else if (st === 'partial-off') partialOffPages.push(p);
-            else offPages.push(p);
-          }
-          const nonOnCount = offPages.length + partialOffPages.length;
-          if (onPages.length > 0 && (nonOnCount === 0 || onPages.length > nonOnCount)) {
-            sig.classList.add(cls);
-            onPages.forEach((p) => p.classList.remove(cls));
-            offPages.forEach((p) => {
-              p.classList.remove(cls);
-              p.classList.add(notCls);
+          const pageInfos = getRealPages(sig).map((page) => ({
+            el: page,
+            on: getEffectiveClassState(page, cls),
+          }));
+          if (isGroupedSignature(sig)) {
+            const sigAllOn =
+              pageInfos.length > 0
+                ? pageInfos.every((p) => p.on)
+                : getEffectiveClassState(sig, cls);
+            directUnits.push({
+              kind: 'group',
+              el: sig,
+              pages: pageInfos,
+              allOn: sigAllOn,
             });
-            partialOffPages.forEach((p) => adaptPartialOffPageUnderOnParent(p));
-            changed = true;
-          }
-        }
-      }
-
-      // Step 3: Hoist from direct book subunits (grouped .signature or ungrouped .page) up to .book
-      if (maxLevel >= 1 && !bookEl.classList.contains(cls) && !bookEl.classList.contains(notCls)) {
-        const directSubs = getDirectSubunits(bookEl, targetInfo);
-        const relevantSubs = directSubs.filter((sub) => {
-          if (isGroupedSignature(sub)) {
-            if (maxLevel === 1) return true;
-            return getRealPages(sub).some(pageIsRelevant);
-          }
-          if (sub.classList.contains('page')) return pageIsRelevant(sub);
-          return false;
-        });
-
-        if (relevantSubs.length > 0) {
-          const onSubs = [];
-          const offSubs = [];
-          const partialOffSubs = [];
-          for (const sub of relevantSubs) {
-            if (sub.classList.contains(cls)) {
-              onSubs.push(sub);
-            } else if (isGroupedSignature(sub)) {
-              const pages = getRealPages(sub).filter(pageIsRelevant);
-              const anyMarked = pages.some((p) => classifyPage(p) !== 'off');
-              if (anyMarked) partialOffSubs.push(sub);
-              else offSubs.push(sub);
-            } else if (sub.classList.contains('page')) {
-              if (classifyPage(sub) === 'partial-off') partialOffSubs.push(sub);
-              else offSubs.push(sub);
+          } else {
+            for (const pInfo of pageInfos) {
+              directUnits.push({
+                kind: 'page',
+                el: pInfo.el,
+                page: pInfo,
+                allOn: pInfo.on,
+              });
             }
           }
-          const nonOnCount = offSubs.length + partialOffSubs.length;
-          if (onSubs.length > 0 && (nonOnCount === 0 || onSubs.length > nonOnCount)) {
-            bookEl.classList.add(cls);
-            onSubs.forEach((sub) => sub.classList.remove(cls));
-            offSubs.forEach((sub) => {
-              sub.classList.remove(cls);
-              sub.classList.add(notCls);
-            });
-            for (const sub of partialOffSubs) {
-              if (isGroupedSignature(sub)) {
-                const pages = getRealPages(sub).filter(pageIsRelevant);
-                for (const p of pages) {
-                  const st = classifyPage(p);
-                  if (st === 'on') p.classList.remove(cls);
-                  else if (st === 'partial-off') adaptPartialOffPageUnderOnParent(p);
-                  else p.classList.add(notCls);
+        }
+
+        const bookAllOn =
+          directUnits.length > 0
+            ? directUnits.every((u) => u.allOn)
+            : getEffectiveClassState(bookEl, cls);
+
+        clearAllMarksInBook();
+        if (bookAllOn) {
+          markNode(bookEl);
+        } else {
+          for (const unit of directUnits) {
+            if (unit.kind === 'group') {
+              if (unit.allOn) {
+                markNode(unit.el);
+              } else {
+                for (const pInfo of unit.pages) {
+                  if (pInfo.on) markNode(pInfo.el);
                 }
-              } else if (sub.classList.contains('page')) {
-                adaptPartialOffPageUnderOnParent(sub);
+              }
+            } else if (unit.allOn) {
+              markNode(unit.el);
+            }
+          }
+        }
+        return diffChanged();
+      }
+
+      // maxLevel === 3: canonical bottom-up positive-only placement across book/group/page/child
+      const desired = new Map();
+      const directUnits = [];
+
+      const inspectPage = (page) => {
+        const children = getDirectSubunits(page, targetInfo);
+        if (children.length > 0) {
+          let allOn = true;
+          for (const child of children) {
+            const on = getEffectiveClassState(child, cls);
+            desired.set(child, on);
+            if (!on) allOn = false;
+          }
+          return { el: page, children, hasChildren: true, allOn };
+        }
+        const pageOn = getEffectiveClassState(page, cls);
+        desired.set(page, pageOn);
+        return { el: page, children: [], hasChildren: false, allOn: pageOn };
+      };
+
+      for (const sig of sigs) {
+        const pageInfos = getRealPages(sig).map(inspectPage);
+        if (isGroupedSignature(sig)) {
+          const sigAllOn =
+            pageInfos.length > 0
+              ? pageInfos.every((p) => p.allOn)
+              : getEffectiveClassState(sig, cls);
+          directUnits.push({
+            kind: 'group',
+            el: sig,
+            pages: pageInfos,
+            allOn: sigAllOn,
+          });
+        } else {
+          for (const pInfo of pageInfos) {
+            directUnits.push({
+              kind: 'page',
+              el: pInfo.el,
+              page: pInfo,
+              allOn: pInfo.allOn,
+            });
+          }
+        }
+      }
+
+      const bookAllOn =
+        directUnits.length > 0
+          ? directUnits.every((u) => u.allOn)
+          : getEffectiveClassState(bookEl, cls);
+
+      clearAllMarksInBook();
+      if (bookAllOn) {
+        markNode(bookEl);
+      } else {
+        for (const unit of directUnits) {
+          if (unit.kind === 'group') {
+            if (unit.allOn) {
+              markNode(unit.el);
+            } else {
+              for (const pInfo of unit.pages) {
+                if (pInfo.allOn) {
+                  markNode(pInfo.el);
+                } else if (pInfo.hasChildren) {
+                  for (const child of pInfo.children) {
+                    if (desired.get(child) === true) markNode(child);
+                  }
+                }
               }
             }
-            changed = true;
+          } else {
+            const pInfo = unit.page;
+            if (pInfo.allOn) {
+              markNode(pInfo.el);
+            } else if (pInfo.hasChildren) {
+              for (const child of pInfo.children) {
+                if (desired.get(child) === true) markNode(child);
+              }
+            }
           }
         }
       }
+      return diffChanged();
+    }
 
-      return changed;
+    function getLegacyElementWrapperInfo(rawCss) {
+      const raw = String(rawCss || '').trim();
+      if (!raw || !raw.includes('{')) return null;
+      const { topDecls, blocks } = parseClassRuleBlocks(raw);
+      if (blocks.length === 0) return null;
+      const foundTokens = new Set();
+      for (const block of blocks) {
+        for (const sel of block.selectors) {
+          const clean = String(sel || '').trim().toLowerCase();
+          if (clean === 'img' || clean === 'p' || clean === 'child' || clean === '*' || clean === ':is(img, p)') {
+            foundTokens.add(clean);
+          } else {
+            return null;
+          }
+        }
+      }
+      const bodies = [];
+      if (topDecls.length > 0) bodies.push(...topDecls);
+      for (const block of blocks) {
+        if (block.body) bodies.push(block.body);
+      }
+      const bareCss = bodies.join('\n').trim();
+      if (!bareCss) return null;
+      const onlyImg = foundTokens.size === 1 && foundTokens.has('img');
+      const onlyP = foundTokens.size === 1 && foundTokens.has('p');
+      return { bareCss, onlyImg, onlyP };
     }
 
     function migrateLegacyClassesAndPageNumbers(specificBooks = null) {
@@ -1430,51 +1464,177 @@
         }
       }
 
-      // 2. Retroactively wrap bare legacy classes (without { ... }) and hoist to highest level possible
-      const hoistCandidates = new Set();
+      // 2. Unwrap element-typed legacy wrappers (img { ... }, p { ... }, img, p { ... }) into
+      //    descendant-level bare declarations while preserving exact element membership,
+      //    then normalize placement bottom-up across all books.
+      const allBooks =
+        typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      const normalizeCandidates = new Set();
+
+      if (pageNumCls) {
+        normalizeCandidates.add(pageNumCls);
+      }
+
       for (const pill of getUserClassElements()) {
         const cls = pill.dataset.className;
         if (!cls) continue;
+        normalizeCandidates.add(cls);
+        if (cls === pageNumCls) continue;
         const fullCss = getUserClassFullCss(pill);
         if (!fullCss) continue;
 
-        if (!fullCss.includes('{')) {
-          const matchedNodes = Array.from(booksContainer.querySelectorAll(`.${CSS.escape(cls)}`));
-          const foundTargets = new Set();
-          for (const node of matchedNodes) {
-            if (node.tagName === 'IMG') foundTargets.add('img');
-            else if (node.matches && node.matches(INPUT_SELECTOR)) foundTargets.add('p');
-            else if (node.classList.contains('page') && !node.classList.contains('ghost')) foundTargets.add('page');
-            else if (isGroupedSignature(node)) foundTargets.add('group');
-            else if (node.classList.contains('book')) foundTargets.add('book');
+        const legacyWrap = getLegacyElementWrapperInfo(fullCss);
+        if (legacyWrap) {
+          const notCls = getNotClassName(cls);
+          if (legacyWrap.onlyImg || legacyWrap.onlyP) {
+            // Preserve exact per-element membership before removing element-type filter
+            for (const bookEl of allBooks) {
+              const matchedLeaves = [];
+              for (const page of getBookPages(bookEl)) {
+                for (const child of getPageEditableChildren(page)) {
+                  const matchesOldType = legacyWrap.onlyImg
+                    ? child.tagName === 'IMG'
+                    : Boolean(child.matches && child.matches(INPUT_SELECTOR));
+                  if (matchesOldType && getEffectiveClassState(child, cls)) {
+                    matchedLeaves.push(child);
+                  }
+                }
+              }
+              bookEl.classList.remove(cls, notCls);
+              bookEl
+                .querySelectorAll(`.${CSS.escape(cls)}, .${CSS.escape(notCls)}`)
+                .forEach((n) => n.classList.remove(cls, notCls));
+              for (const leaf of matchedLeaves) {
+                leaf.classList.add(cls);
+              }
+            }
           }
-          const ordered = TARGET_TYPE_ORDER.filter((t) => foundTargets.has(t));
-          const targetHeader = ordered.length > 0 ? ordered.join(', ') : 'img';
-          const wrappedCss = `${targetHeader} {\n${fullCss}\n}`;
-          pill.dataset.cssText = wrappedCss;
+          pill.dataset.cssText = legacyWrap.bareCss;
           collapseUserClassEl(pill);
-          hoistCandidates.add(cls);
           didMigrate = true;
-        } else if (specificBooks) {
-          // Newly imported published books (e.g. 260918) may have classes on individual img/p nodes
-          hoistCandidates.add(cls);
         }
       }
 
-      for (const cls of hoistCandidates) {
-        if (cls === pageNumCls) continue;
+      for (const cls of normalizeCandidates) {
         const targetInfo = getClassTargetInfoForName(cls);
-        for (const bookEl of books) {
+        const targetBooks = specificBooks && !didMigrate ? books : allBooks;
+        for (const bookEl of targetBooks) {
           if (hoistClassInBook(bookEl, cls, targetInfo)) {
             didMigrate = true;
           }
         }
       }
 
+      if (collapseDuplicateClasses(allBooks).merged) {
+        didMigrate = true;
+      }
+
       if (didMigrate) {
         syncUserClassStyles();
       }
       return didMigrate;
+    }
+
+    function getCanonicalClassCssKey(rawCss) {
+      const compiled = compileUserClassCss('__dedup__', rawCss);
+      if (!compiled) return '';
+      const ruleRe = /([^{}]+)\{([^}]*)\}/g;
+      const rules = [];
+      let match;
+      while ((match = ruleRe.exec(compiled))) {
+        const sel = match[1].replace(/\s+/g, ' ').trim();
+        const decls = match[2]
+          .split(';')
+          .map((d) => {
+            const idx = d.indexOf(':');
+            if (idx === -1) return d.replace(/\s+/g, ' ').trim().toLowerCase();
+            const prop = d.slice(0, idx).replace(/\s+/g, ' ').trim().toLowerCase();
+            const val = d.slice(idx + 1).replace(/\s+/g, ' ').trim();
+            return prop && val ? `${prop}:${val}` : '';
+          })
+          .filter(Boolean)
+          .sort();
+        if (sel && decls.length > 0) {
+          rules.push(`${sel}{${decls.join(';')}}`);
+        }
+      }
+      return rules.sort().join('|');
+    }
+
+    function collapseDuplicateClasses(booksOverride = null) {
+      const pills = getUserClassElements();
+      const byKey = new Map();
+      for (const pill of pills) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        const key = getCanonicalClassCssKey(getUserClassFullCss(pill));
+        if (!key) continue;
+        if (!byKey.has(key)) byKey.set(key, []);
+        byKey.get(key).push(pill);
+      }
+
+      const allBooks = Array.isArray(booksOverride)
+        ? booksOverride.filter(Boolean)
+        : typeof getAllBooks === 'function'
+          ? getAllBooks()
+          : getVisibleBooks();
+
+      let merged = false;
+      const mergedMap = new Map();
+
+      for (const group of byKey.values()) {
+        if (group.length < 2) continue;
+        const keepPill =
+          group.find((p) => p.dataset.className === PAGE_NUMBER_CLASS) || group[0];
+        const keepCls = keepPill.dataset.className;
+        const keepTargetInfo = getClassTargetInfo(getUserClassFullCss(keepPill));
+
+        for (const dupPill of group) {
+          if (dupPill === keepPill) continue;
+          const dupCls = dupPill.dataset.className;
+          if (!dupCls || dupCls === keepCls) {
+            dupPill.remove();
+            merged = true;
+            continue;
+          }
+          const notDupCls = getNotClassName(dupCls);
+          const dupSel = `.${CSS.escape(dupCls)}, .${CSS.escape(notDupCls)}`;
+          const dupTargetInfo = getClassTargetInfo(getUserClassFullCss(dupPill));
+
+          for (const bookEl of allBooks) {
+            // Ensure dupCls is positive-only before transferring its marks
+            if (
+              bookEl.classList.contains(notDupCls) ||
+              bookEl.querySelector(`.${CSS.escape(notDupCls)}`)
+            ) {
+              hoistClassInBook(bookEl, dupCls, dupTargetInfo);
+            }
+            if (bookEl.classList.contains(dupCls)) {
+              bookEl.classList.add(keepCls);
+              bookEl.classList.remove(dupCls, notDupCls);
+            }
+            bookEl.querySelectorAll(dupSel).forEach((node) => {
+              if (node.classList.contains(dupCls)) {
+                node.classList.add(keepCls);
+              }
+              node.classList.remove(dupCls, notDupCls);
+            });
+          }
+
+          if (activeClassName === dupCls) {
+            activeClassName = keepCls;
+          }
+          dupPill.remove();
+          mergedMap.set(dupCls, keepCls);
+          merged = true;
+        }
+
+        for (const bookEl of allBooks) {
+          hoistClassInBook(bookEl, keepCls, keepTargetInfo);
+        }
+      }
+
+      return { merged, mergedMap };
     }
 
     return {
@@ -1500,8 +1660,8 @@
       getClassTargetInfoForName,
       getNodeLevel,
       getEffectiveClassState,
-      getClassScopeRoots,
-      isClassUsedInRoots,
+      getClassScopeElements,
+      isClassAppliedToScope,
       getVisibleUserClassElements,
       syncClassGroupsUI,
       syncUserClassUnusedState,
@@ -1520,6 +1680,7 @@
       finishEditingClass,
       findOrEnsurePageNumberClass,
       hoistClassInBook,
+      collapseDuplicateClasses,
       migrateLegacyClassesAndPageNumbers,
     };
   }

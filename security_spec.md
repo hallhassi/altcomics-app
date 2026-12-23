@@ -3,13 +3,13 @@
 ## 1. Data Invariants
 
 1. **Workspace Ownership & Isolation:** A document at `/workspaces/{userId}` can ONLY be read, created, updated, or deleted by the authenticated user whose `request.auth.uid == userId` and `ownerId == request.auth.uid`. Collection listing (`list`) is strictly denied.
-2. **Verified Email for All Writes:** Every `create`, `update`, and `delete` operation on both `/workspaces/{userId}` and `/shares/{shareId}` requires `request.auth.token.email_verified == true`.
+2. **Verified Email for All Writes:** Every `create`, `update`, and `delete` operation on `/workspaces/{userId}`, its subcollections (`books`, `sections`, `revisions`), and `/shares/{shareId}` requires `request.auth.token.email_verified == true`.
 3. **Share Link Read-Only Access & Owner-Scoped Listing:** A document at `/shares/{shareId}` may be fetched via single-document `get` by anyone holding the valid `shareId` (no PII is stored in `SharedBook`). Listing `/shares` is restricted strictly to the verified allowed owner querying only their own documents (`existing().ownerId == request.auth.uid`), preventing unauthorized enumeration or scraping. Only the verified `ownerId` can create, update, or delete a share.
 4. **Immutable Ownership & Timestamps:** `ownerId` and `createdAt` can NEVER be modified after creation. `createdAt` must equal `request.time` on create; `updatedAt` must equal `request.time` on create and update.
-5. **Strict Keys, Types, Sizes & IDs:** All document IDs (`userId`, `revisionId`, `shareId`) must match `^[a-zA-Z0-9_\-]+$` and be `<= 128` chars (with `shareId >= 12` chars on create). Every string field has an explicit `.size()` bound, `colorScheme` is restricted to `['light', 'dark']`, and shadow/extra fields are rejected via `keys().hasAll(...) && keys().hasOnly(...)` on create and `affectedKeys().hasOnly(...)` on update.
-6. **Immutable Workspace Revisions & Master Gate:** Documents at `/workspaces/{userId}/revisions/{revisionId}` are strictly append-only (`update` is always denied), require an existing parent `/workspaces/{userId}` owned by `request.auth.uid`, enforce `resource.data.ownerId == request.auth.uid` on `list`, and validate all fields via `isValidWorkspaceRevision(incoming())`.
+5. **Strict Keys, Types, Sizes & IDs:** All document IDs (`userId`, `bookId`, `sectionId`, `revisionId`, `shareId`) must match `^[a-zA-Z0-9_\-]+$` and be `<= 128` chars (with `shareId >= 12` chars and `sectionId in ['storage', 'trash', 'classes']`). Every string field has an explicit `.size()` bound, `bookIds` is bounded to `<= 500` valid string IDs, `colorScheme` is restricted to `['light', 'dark']`, and shadow/extra fields are rejected via `keys().hasAll(...) && keys().hasOnly(...)` on create and `affectedKeys().hasOnly(...)` on update.
+6. **Master Gate on Split Subcollections (`books`, `sections`, `revisions`):** Documents at `/workspaces/{userId}/books/{bookId}`, `/workspaces/{userId}/sections/{sectionId}`, and `/workspaces/{userId}/revisions/{revisionId}` require an existing parent `/workspaces/{userId}` owned by `request.auth.uid` on single-document operations (`get`, `create`, `update`, `delete`), enforce `resource.data.ownerId == request.auth.uid` on `list`, and validate all incoming writes via `isValidWorkspaceBook`, `isValidWorkspaceSection`, or `isValidWorkspaceRevision`. Revisions are strictly immutable (`allow update: if false;`).
 
-## 2. The "Dirty Dozen" Adversarial Payloads
+## 2. The "Dirty Dozen+" Adversarial Payloads
 
 1. **Cross-User Workspace Read (`GET /workspaces/victimUid` as `attackerUid`)** — Must return `PERMISSION_DENIED`.
 2. **Workspace Collection Scraping (`LIST /workspaces` as any user)** — Must return `PERMISSION_DENIED`.
@@ -25,3 +25,5 @@
 12. **ID Poisoning (`CREATE /shares/bad$id..with..chars` or oversized ID > 128 chars)** — Must return `PERMISSION_DENIED`.
 13. **Revision Mutation (`UPDATE /workspaces/userA/revisions/rev_1`)** — Must return `PERMISSION_DENIED` (revisions are immutable).
 14. **Orphaned / Cross-User Revision Create or List (`CREATE` / `LIST /workspaces/victimUid/revisions` as `attackerUid` or without parent workspace)** — Must return `PERMISSION_DENIED`.
+15. **Invalid Section ID (`CREATE /workspaces/userA/sections/arbitrary`)** — Must return `PERMISSION_DENIED` (`sectionId` must be `storage`, `trash`, or `classes`).
+16. **Orphaned / Oversized Split Book Write (`CREATE /workspaces/userA/books/b1` without parent workspace or with `html` > 400000 bytes or shadow key)** — Must return `PERMISSION_DENIED`.

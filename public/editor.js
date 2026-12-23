@@ -26,6 +26,7 @@
     isImageFile,
     isTextFile,
     readFileAsText,
+    extractExternalGalleryImagesFromDataTransfer,
     extractImageUrlsFromDataTransfer,
     getPageInsertionRef,
     isContentEmpty,
@@ -36,6 +37,10 @@
     writeClipToDataTransfer,
     deriveR2KeyFromUrl,
     extractRawR2UrlFromSrc,
+    isExternalGalleryImg,
+    isExternalGalleryStorageItem,
+    resolveImgExtKey,
+    resolveImgR2Key,
     getImgFilename,
     imagesMatch,
     buildImgLookupIndex,
@@ -123,11 +128,9 @@
     menuWrap,
     locationSwitcher,
     locationCol,
-    homeBtn,
     storageBtn,
+    kevinBtn,
     trashBtn,
-    publishedBtn,
-    privateBtn,
     backupsBtn,
     sharesBtn,
     newDrawer,
@@ -347,6 +350,52 @@
       if (selected.length > 0) return selected;
       return getCurrentActionElements();
     },
+    getCurrentScopeElements: () => {
+      if (isOverlayOpen()) return [];
+      const selected = getSelectedElementsInDomOrder().filter(
+        (el) => !classesContainer.contains(el) && booksContainer.contains(el)
+      );
+      if (selected.length > 0) return selected;
+
+      const curBook = getCurrentBook();
+      if (!curBook) return [];
+
+      if (isBookMode()) {
+        const sub = getExplicitBookSubunit(curBook);
+        return sub ? [sub] : [curBook];
+      }
+
+      if (isGroupMode()) {
+        const explicitPage = curBook.querySelector(
+          '.signature:not(.newsignature) > .page.currentpage:not(.ghost)'
+        );
+        if (explicitPage) return [explicitPage];
+        const curSpread = Array.from(
+          curBook.querySelectorAll('.signature:not(.newsignature) > .page.currentspread:not(.ghost)')
+        );
+        if (curSpread.length > 0) return curSpread;
+        const curItem = getCurrentGroupItem(curBook);
+        return curItem ? [curItem] : [curBook];
+      }
+
+      if (isSpreadMode()) {
+        const curSub = getExplicitCurrentSubpage(curBook);
+        if (curSub) return [curSub];
+        const curPage = getExplicitCurrentPage(curBook);
+        if (curPage) return [curPage];
+        const explicitSpread = Array.from(curBook.querySelectorAll('.page.currentspread:not(.ghost)'));
+        if (explicitSpread.length > 0) return explicitSpread;
+        const curSpread = getCurrentSpread(curBook);
+        if (curSpread.length > 0) return curSpread;
+        const viewPages = getCurrentEditableSpreadPagesInView();
+        return viewPages.length > 0 ? viewPages : [];
+      }
+
+      const curSub = getExplicitCurrentSubpage(curBook);
+      if (curSub) return [curSub];
+      const curPage = getExplicitCurrentPage(curBook) || getCurrentPage(curBook);
+      return curPage ? [curPage] : [];
+    },
     setSelected: (...args) => setSelected(...args),
     setWritable: (...args) => setWritable(...args),
     recordChange: (...args) => recordChange(...args),
@@ -445,13 +494,8 @@
     const inMainBooks = !isStorage && !isTrash && !isBackups && !isShares;
     const hasStorageImgs = isStorage && getSelectedStorageImages().length > 0;
 
-    const availableModes = getAvailableViewModes();
-    const showBook =
-      (inMainBooks || hasStorageImgs) &&
-      (viewMode === 'book' || !availableModes.includes('book'));
-    const showGroup =
-      (inMainBooks || hasStorageImgs) &&
-      (viewMode === 'layout' || !availableModes.includes('layout'));
+    const showBook = (inMainBooks || hasStorageImgs) && viewMode === 'book';
+    const showGroup = (inMainBooks || hasStorageImgs) && viewMode === 'layout';
     const showSpread = inMainBooks && (viewMode === 'layout' || viewMode === 'spread' || viewMode === 'page');
     const showPage =
       (inMainBooks && (viewMode === 'layout' || viewMode === 'spread' || viewMode === 'page')) ||
@@ -471,7 +515,10 @@
     if (isSharePreview) return;
     closeNewDrawer();
     closeClassesDrawer();
-    locationSwitcher.classList.remove('open');
+    if (!shareBusy) {
+      const shareTarget = getShareTarget();
+      shareBtn.textContent = shareTarget && shareTarget.kind === 'signature' ? 'share group' : 'share';
+    }
     topLevel.classList.add('menu-open');
     menuToggleBtn.setAttribute('aria-expanded', 'true');
     clampDropdownAboveBottomDock(menuToggleBtn, topLevelButtons, false);
@@ -559,21 +606,6 @@
       if (!canDesktopHoverExpand()) return;
       if (publishForm.classList.contains('open')) return;
       closeTopMenu();
-    });
-
-    locationSwitcher.addEventListener('mouseenter', (e) => {
-      if (!canDesktopHoverExpand() || isTouchEmulatedMouseEvent(e)) return;
-      if (!locationSwitcher.classList.contains('open')) {
-        drawerHoverOpenedAt.set(locationSwitcher, Date.now());
-      }
-      closeTopMenu();
-      closeNewDrawer();
-      closeClassesDrawer();
-      locationSwitcher.classList.add('open');
-    });
-    locationSwitcher.addEventListener('mouseleave', () => {
-      if (!canDesktopHoverExpand()) return;
-      locationSwitcher.classList.remove('open');
     });
 
     newDrawer.addEventListener('mouseenter', (e) => {
@@ -923,7 +955,7 @@
     cloudSyncTimer = setTimeout(() => {
       cloudSyncTimer = null;
       flushCloudSync();
-    }, 500);
+    }, 2500);
   }
 
   function scheduleSaveToDB() {
@@ -1320,7 +1352,7 @@
       parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bottom-dock-height')) || 0;
     // Book container: 80px wide, height = 100svh - dockH - 72px (36px top + 36px bottom space)
     // Outer padding ring lives outside the book box (no internal padding/border baked into dimensions).
-    const bookInnerH = Math.max(80, vpH - dockH - 74);
+    const bookInnerH = Math.max(80, vpH - dockH - 186);
     const bookInnerW = 80;
     const sigBorderPadX = 6; // 2px padding * 2 + 1px border * 2
     const sigBorderPadY = 6; // 2px padding * 2 + 1px border * 2
@@ -1349,21 +1381,10 @@
       return Math.max(sigBorderPadX + 2, Math.min(bookInnerW, Math.floor(minWidth * 10) / 10));
     };
 
-    const allBooks = getBooks();
-    const draftBooks = allBooks.filter(
-      (b) => !b.classList.contains('published') && !b.classList.contains('private')
-    );
-    const publishedBooks = allBooks.filter((b) => b.classList.contains('published'));
-    const privateBooks = allBooks.filter((b) => b.classList.contains('private'));
-    booksContainer.style.setProperty('--book-sig-width-draft', `${computeSigWidth(draftBooks)}px`);
-    booksContainer.style.setProperty(
-      '--book-sig-width-published',
-      `${computeSigWidth(publishedBooks)}px`
-    );
-    booksContainer.style.setProperty(
-      '--book-sig-width-private',
-      `${computeSigWidth(privateBooks)}px`
-    );
+    const unifiedWidth = `${computeSigWidth(getBooks())}px`;
+    booksContainer.style.setProperty('--book-sig-width-draft', unifiedWidth);
+    booksContainer.style.setProperty('--book-sig-width-published', unifiedWidth);
+    booksContainer.style.setProperty('--book-sig-width-private', unifiedWidth);
   }
 
   function syncLayoutViewWidth() {
@@ -1962,9 +1983,168 @@
     return sigEl;
   }
 
-  function createBook(withInitialSignature = false) {
+  const YYMMDD_RE = /^(\d{2})(\d{2})(\d{2})$/;
+
+  function getTodayYYMMDD() {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago',
+        year: '2-digit',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(new Date());
+      const yy = parts.find((p) => p.type === 'year')?.value || '26';
+      const mm = parts.find((p) => p.type === 'month')?.value || '01';
+      const dd = parts.find((p) => p.type === 'day')?.value || '01';
+      return `${yy}${mm}${dd}`;
+    } catch (_) {
+      const d = new Date();
+      const yy = String(d.getFullYear()).slice(-2);
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yy}${mm}${dd}`;
+    }
+  }
+
+  function chicagoMidnightPlusOneSecMs(year, month, day) {
+    // Find exact UTC ms corresponding to YYYY-MM-DD 00:00:01 in America/Chicago (handles CST & CDT)
+    const approxUtc = Date.UTC(year, month - 1, day, 6, 0, 1);
+    try {
+      const fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+      const getPartsMs = (ms) => {
+        const parts = fmt.formatToParts(new Date(ms));
+        const num = (t) => Number(parts.find((p) => p.type === t)?.value || 0);
+        const h = num('hour') === 24 ? 0 : num('hour');
+        return Date.UTC(num('year'), num('month') - 1, num('day'), h, num('minute'), num('second'));
+      };
+      const targetWall = Date.UTC(year, month - 1, day, 0, 0, 1);
+      let guess = approxUtc;
+      for (let i = 0; i < 3; i++) {
+        const wall = getPartsMs(guess);
+        const diff = targetWall - wall;
+        if (diff === 0) break;
+        guess += diff;
+      }
+      return guess;
+    } catch (_) {
+      return approxUtc;
+    }
+  }
+
+  function parseYYMMDDWindow(rawTitle) {
+    const trimmed = String(rawTitle || '').trim();
+    const m = YYMMDD_RE.exec(trimmed);
+    if (!m) return null;
+    const year = 2000 + Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    const releaseMs = chicagoMidnightPlusOneSecMs(year, month, day);
+    const nextDate = new Date(Date.UTC(year, month - 1, day + 1));
+    const expiresMs = chicagoMidnightPlusOneSecMs(
+      nextDate.getUTCFullYear(),
+      nextDate.getUTCMonth() + 1,
+      nextDate.getUTCDate()
+    );
+    return {
+      slug: trimmed,
+      year,
+      month,
+      day,
+      releaseMs,
+      expiresMs,
+      releaseIso: new Date(releaseMs).toISOString(),
+      expiresIso: new Date(expiresMs).toISOString(),
+    };
+  }
+
+  function getBookTitle(bookEl) {
+    if (!bookEl || !bookEl.dataset) return '';
+    return String(bookEl.dataset.bookTitle || '').trim();
+  }
+
+  function getBookStatus(bookEl) {
+    if (!bookEl) return 'unpublished';
+    if (bookEl.classList.contains('private') || bookEl.dataset.bookStatus === 'private') return 'private';
+    if (bookEl.classList.contains('published') || bookEl.dataset.bookStatus === 'published') return 'published';
+    if (bookEl.dataset.bookStatus === 'staged' || Boolean(bookEl.dataset.timedRelease)) return 'staged';
+    return 'unpublished';
+  }
+
+  function setBookStatus(bookEl, status) {
+    if (!bookEl) return;
+    const normalized =
+      status === 'published' || status === 'private' || status === 'staged'
+        ? status
+        : 'unpublished';
+    bookEl.classList.remove('published', 'private');
+    if (normalized === 'published') bookEl.classList.add('published');
+    else if (normalized === 'private') bookEl.classList.add('private');
+    if (normalized === 'unpublished') delete bookEl.dataset.bookStatus;
+    else bookEl.dataset.bookStatus = normalized;
+  }
+
+  function isBookContentEmpty(bookEl) {
+    if (!bookEl) return true;
+    const pages = getBookPages(bookEl);
+    if (pages.length === 0) return true;
+    return pages.every((p) => {
+      if (p.querySelector('img')) return false;
+      const text = (p.textContent || '').trim();
+      return text.length === 0;
+    });
+  }
+
+  function generateBookDocId() {
+    return `book_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function ensureBookDocIds() {
+    const used = new Set();
+    getBooks().forEach((bookEl, idx) => {
+      let id = (bookEl.dataset.bookId || '').trim();
+      if (!/^[a-zA-Z0-9_\-]{1,64}$/.test(id) || used.has(id)) {
+        const hint = (bookEl.dataset.publishSlug || bookEl.dataset.bookTitle || '')
+          .trim()
+          .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+          .slice(0, 48);
+        const base = hint ? `book_${hint}` : `book_${idx}_${Date.now().toString(36)}`;
+        id = base;
+        let suffix = 2;
+        while (used.has(id)) {
+          id = `${base.slice(0, 56)}_${suffix++}`;
+        }
+        bookEl.dataset.bookId = id;
+      }
+      used.add(id);
+    });
+  }
+
+  function createBook(withInitialSignature = true, { title } = {}) {
     const bookEl = document.createElement('div');
     bookEl.className = 'book';
+    bookEl.dataset.bookId = generateBookDocId();
+    const resolvedTitle = title !== undefined ? String(title).trim() : getTodayYYMMDD();
+    if (resolvedTitle) {
+      bookEl.dataset.bookTitle = resolvedTitle;
+    }
     if (withInitialSignature) {
       bookEl.appendChild(createSignature(false));
     }
@@ -2000,21 +2180,153 @@
     });
 
     const updated = getSignatures(bookEl);
-    const lastSig = updated[updated.length - 1];
+    const realSigs = updated.filter((s) => !s.classList.contains('newsignature'));
+    if (realSigs.length === 0) {
+      const firstSig = createSignature(false);
+      const trailing = updated.find((s) => s.classList.contains('newsignature'));
+      if (trailing) trailing.before(firstSig);
+      else bookEl.appendChild(firstSig);
+    }
+
+    const refreshed = getSignatures(bookEl);
+    const lastSig = refreshed[refreshed.length - 1];
     if (!lastSig || !lastSig.classList.contains('newsignature')) {
-      bookEl.appendChild(createSignature(true));
+      const metaEl = bookEl.querySelector(':scope > .book-meta');
+      const newSig = createSignature(true);
+      if (metaEl) metaEl.before(newSig);
+      else bookEl.appendChild(newSig);
     }
   }
 
+  function ensureInitialBookTitlesAndSchedule() {
+    const books = getBooks();
+    if (books.length === 0) return false;
+    let changed = false;
+
+    for (const b of books) {
+      const slug = (b.dataset.publishSlug || '').trim();
+      const title = getBookTitle(b);
+      if (slug === '260918') {
+        if (title !== '260918') {
+          b.dataset.bookTitle = '260918';
+          changed = true;
+        }
+        if (getBookStatus(b) === 'unpublished' && b.dataset.explicitUnpublished !== '1') {
+          setBookStatus(b, 'published');
+          b.dataset.bookPermanent = '1';
+          changed = true;
+        }
+      } else if (slug === '261225') {
+        if (title !== '261225') {
+          b.dataset.bookTitle = '261225';
+          changed = true;
+        }
+      } else if (slug && !title) {
+        b.dataset.bookTitle = slug;
+        changed = true;
+      }
+    }
+
+    const has261225 = books.some((b) => getBookTitle(b) === '261225' || b.dataset.publishSlug === '261225');
+    if (!has261225) {
+      const candidate = books.find(
+        (b) =>
+          !getBookTitle(b) &&
+          b.dataset.publishSlug !== '260918' &&
+          getBookStatus(b) !== 'published'
+      );
+      if (candidate) {
+        candidate.dataset.bookTitle = '261225';
+        candidate.dataset.publishSlug = '261225';
+        changed = true;
+      }
+    }
+
+    const xmasBook = getBooks().find((b) => getBookTitle(b) === '261225');
+    if (xmasBook && xmasBook.dataset.explicitUnpublished !== '1') {
+      const win = parseYYMMDDWindow('261225');
+      if (win && !xmasBook.dataset.timedRelease && getBookStatus(xmasBook) === 'unpublished') {
+        xmasBook.dataset.timedRelease = win.releaseIso;
+        xmasBook.dataset.timedExpires = win.expiresIso;
+        xmasBook.dataset.bookCountdown = '1';
+        setBookStatus(xmasBook, Date.now() >= win.releaseMs && Date.now() < win.expiresMs ? 'published' : 'staged');
+        changed = true;
+      }
+    }
+
+    return changed;
+  }
+
+  function sortBooksByTitleDesc() {
+    const books = getBooks();
+    if (books.length <= 1) return false;
+    const sorted = books.slice().sort((a, b) => {
+      const ta = getBookTitle(a);
+      const tb = getBookTitle(b);
+      if (!ta && !tb) return 0;
+      if (!ta) return 1;
+      if (!tb) return -1;
+      return tb.localeCompare(ta, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    let changed = false;
+    for (let i = 0; i < sorted.length; i++) {
+      if (books[i] !== sorted[i]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return false;
+    const activeEl = document.activeElement;
+    for (const b of sorted) {
+      booksContainer.appendChild(b);
+    }
+    if (activeEl && booksContainer.contains(activeEl) && typeof activeEl.focus === 'function') {
+      activeEl.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
   function ensureAllBooksValid() {
+    let books = getBooks();
+    if (books.length === 0) {
+      booksContainer.appendChild(createBook(true));
+      books = getBooks();
+    }
+
+    // Automatically remove empty books that have no title (keep at least 1 book)
+    for (const b of books.slice()) {
+      if (getBooks().length <= 1) break;
+      if (!getBookTitle(b) && isBookContentEmpty(b)) {
+        b.remove();
+      }
+    }
+
     getBooks().forEach((b) => ensureTrailingSignature(b));
+    ensureInitialBookTitlesAndSchedule();
+    ensureBookDocIds();
+    sortBooksByTitleDesc();
     syncBookPageLayout();
   }
 
   function removeBookIfEmpty(bookEl) {
-    if (bookEl && booksContainer.contains(bookEl) && getRealSignatures(bookEl).length === 0) {
-      bookEl.remove();
-      return true;
+    if (!bookEl || !booksContainer.contains(bookEl)) return false;
+    const hasTitle = getBookTitle(bookEl).length > 0;
+    const noRealSigs = getRealSignatures(bookEl).length === 0;
+    const contentEmpty = noRealSigs || isBookContentEmpty(bookEl);
+
+    if (hasTitle) {
+      if (noRealSigs) {
+        ensureTrailingSignature(bookEl);
+      }
+      return false;
+    }
+
+    if (contentEmpty) {
+      if (getBooks().length > 1) {
+        bookEl.remove();
+        return true;
+      }
+      ensureTrailingSignature(bookEl);
     }
     return false;
   }
@@ -2094,94 +2406,78 @@
 
   const BOOK_SHELVES = {
     home: { bodyClass: null, className: null },
-    published: { bodyClass: 'published-open', className: 'published' },
-    private: { bodyClass: 'private-open', className: 'private' },
   };
 
   function isPublishedView() {
-    return document.body.classList.contains(BOOK_SHELVES.published.bodyClass);
+    return false;
   }
 
   function isPrivateView() {
-    return document.body.classList.contains(BOOK_SHELVES.private.bodyClass);
+    return false;
   }
 
   let lastBookShelf = 'home';
   let storageReturnState = null;
 
   function isBookShelfLocation(loc) {
-    return loc === 'home' || loc === 'published' || loc === 'private';
+    return loc === 'home';
   }
 
-  function getBookShelfKey(bookEl) {
-    if (!bookEl || !bookEl.classList) return 'home';
-    if (bookEl.classList.contains('published')) return 'published';
-    if (bookEl.classList.contains('private')) return 'private';
+  function getBookShelfKey() {
     return 'home';
   }
 
   function getActiveBookShelf() {
-    if (isPublishedView()) return 'published';
-    if (isPrivateView()) return 'private';
     return 'home';
   }
 
   function getStorageScopeShelf() {
-    if (!isOverlayOpen()) {
-      return getActiveBookShelf();
-    }
-    return BOOK_SHELVES[lastBookShelf] ? lastBookShelf : 'home';
+    return 'home';
   }
 
-  function applyShelfBodyClasses(shelf) {
+  function applyShelfBodyClasses() {
     document.body.classList.remove('published-open', 'private-open');
-    if (shelf === 'published') document.body.classList.add('published-open');
-    else if (shelf === 'private') document.body.classList.add('private-open');
   }
 
-  function syncStorageShelfFilter(targetShelf = null) {
-    const activeShelf = BOOK_SHELVES[targetShelf] ? targetShelf : getStorageScopeShelf();
-    const shelfIndices = {
-      home: buildImgLookupIndex(null),
-      published: buildImgLookupIndex(null),
-      private: buildImgLookupIndex(null),
-    };
-    for (const book of getBooks()) {
-      const idx = shelfIndices[getBookShelfKey(book)];
-      book.querySelectorAll('img').forEach((img) => idx.add(img));
-    }
-    const otherShelves = Object.keys(shelfIndices).filter((s) => s !== activeShelf);
+  let storageKevinActive = false;
 
+  function syncStorageShelfFilter() {
     for (const child of Array.from(storageContainer.children)) {
-      if (child.tagName !== 'IMG' && !child.classList.contains('storage-group')) continue;
-      const imgs = child.tagName === 'IMG' ? [child] : Array.from(child.querySelectorAll('img'));
-      if (imgs.length === 0) {
-        child.classList.add('storage-shelf-hidden');
-        continue;
+      if (!child.classList) continue;
+      const isKevinItem = isExternalGalleryStorageItem(child);
+      const shouldHide = storageKevinActive ? !isKevinItem : isKevinItem;
+      child.classList.toggle('storage-shelf-hidden', shouldHide);
+    }
+  }
+
+  function setStorageKevinActive(active, { hydrate = true } = {}) {
+    const next = Boolean(active);
+    const changed = storageKevinActive !== next;
+    storageKevinActive = next;
+    document.body.classList.toggle('storage-kevin-open', storageKevinActive);
+    syncViewModeButtons();
+    if (changed) {
+      if (document.body.classList.contains('storage-open')) {
+        setSelected(null);
+        setOverlayCursor(null);
       }
-      const inActiveBook = imgs.some((img) => Boolean(shelfIndices[activeShelf].find(img)));
-      let visible = inActiveBook;
-      if (!visible) {
-        const inOtherBook = imgs.some((img) =>
-          otherShelves.some((other) => Boolean(shelfIndices[other].find(img)))
-        );
-        if (!inOtherBook) {
-          const taggedImg = imgs.find((img) => img.dataset && img.dataset.shelf);
-          const itemShelf =
-            (child.dataset && child.dataset.shelf) ||
-            (taggedImg ? taggedImg.dataset.shelf : 'home');
-          visible = itemShelf === activeShelf;
-        }
-      }
-      child.classList.toggle('storage-shelf-hidden', !visible);
+      unloadTrayImages(storageContainer);
+    }
+    syncStorageShelfFilter();
+    if (
+      hydrate &&
+      document.body.classList.contains('storage-open') &&
+      !document.body.classList.contains('storage-class-filter')
+    ) {
+      ensureCurrentElement();
+      requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
     }
   }
 
   function captureStorageReturnState() {
     if (isOverlayOpen()) return;
     saveCurrentModeMemory();
-    const shelf = getActiveBookShelf();
-    lastBookShelf = shelf;
+    lastBookShelf = 'home';
     const curBook = getCurrentBook();
     const curSig = curBook ? getCurrentSignature(curBook) : null;
     const curItem = curBook ? getCurrentGroupItem(curBook) : null;
@@ -2193,7 +2489,7 @@
       : null;
     const curSub = getExplicitCurrentSubpage();
     storageReturnState = {
-      shelf,
+      shelf: 'home',
       viewMode,
       bookEl: curBook,
       sigEl: curSig,
@@ -2204,22 +2500,18 @@
   }
 
   function closeStorageToSavedView() {
-    const targetShelf =
-      (storageReturnState && BOOK_SHELVES[storageReturnState.shelf]
-        ? storageReturnState.shelf
-        : lastBookShelf) || 'home';
-    lastBookShelf = targetShelf;
+    lastBookShelf = 'home';
     setOverlayCursor(null);
     closeStorageClassFilter();
-    applyShelfBodyClasses(targetShelf);
+    document.body.classList.remove('storage-open', 'trash-open', 'backups-open', 'shares-open');
+    applyShelfBodyClasses();
 
     const targetMode =
       (storageReturnState && storageReturnState.viewMode) || viewMode || determineInitialViewMode();
     const targetBook =
       storageReturnState &&
       storageReturnState.bookEl &&
-      booksContainer.contains(storageReturnState.bookEl) &&
-      isBookInShelf(storageReturnState.bookEl, targetShelf)
+      booksContainer.contains(storageReturnState.bookEl)
         ? storageReturnState.bookEl
         : null;
     const targetSubpage =
@@ -2252,11 +2544,15 @@
       targetSubpage,
       useMemory: true,
     });
+    syncViewModeButtons();
     syncClassSelectionUI();
   }
 
   function toggleStorageView() {
-    if (document.body.classList.contains('storage-open')) {
+    if (
+      document.body.classList.contains('storage-open') ||
+      document.body.classList.contains('trash-open')
+    ) {
       closeStorageToSavedView();
       return true;
     }
@@ -2267,21 +2563,15 @@
   function applyActiveShelfClass(bookEl) {
     if (!bookEl) return;
     bookEl.classList.remove('published', 'private');
-    const shelf = getActiveBookShelf();
-    const className = BOOK_SHELVES[shelf] ? BOOK_SHELVES[shelf].className : null;
-    if (className) bookEl.classList.add(className);
+    delete bookEl.dataset.bookStatus;
   }
 
-  function isBookInShelf(bookEl, shelf = getActiveBookShelf()) {
-    if (!bookEl || !booksContainer.contains(bookEl)) return false;
-    const spec = BOOK_SHELVES[shelf] || BOOK_SHELVES.home;
-    if (spec.className === 'published') return bookEl.classList.contains('published');
-    if (spec.className === 'private') return bookEl.classList.contains('private');
-    return !bookEl.classList.contains('published') && !bookEl.classList.contains('private');
+  function isBookInShelf(bookEl) {
+    return Boolean(bookEl && booksContainer.contains(bookEl));
   }
 
   function isBookVisibleInCurrentView(bookEl) {
-    return isBookInShelf(bookEl, getActiveBookShelf());
+    return isBookInShelf(bookEl);
   }
 
   function getVisibleBooks() {
@@ -2348,64 +2638,33 @@
     return 'book';
   }
 
-  function getAvailableViewModes(bookEl = null) {
-    const visibleBooks = getVisibleBooks();
-    const curBook = bookEl || getCurrentBook() || visibleBooks[0] || null;
-    const modes = [];
-    if (visibleBooks.length > 1) modes.push('book');
-    if (curBook) {
-      const realSigs = getRealSignatures(curBook);
-      const hasGroups = realSigs.some((s) => !s.classList.contains('ungrouped'));
-      if (hasGroups) modes.push('layout');
-      const pages = getBookPages(curBook);
-      if (pages.length > 1) modes.push('spread');
-    }
-    modes.push('page');
-    return modes;
+  function getAvailableViewModes() {
+    return ['book', 'layout', 'spread', 'page'];
   }
 
-  function resolveAvailableViewMode(rawMode, bookEl = null) {
-    const normalized = normalizeViewModeName(rawMode);
-    if (isSharePreview) return normalized;
-    const available = getAvailableViewModes(bookEl);
-    if (available.includes(normalized)) return normalized;
-    const reqIdx = VIEW_MODES.indexOf(normalized);
-    const lower = available.find((m) => VIEW_MODES.indexOf(m) > reqIdx);
-    return lower || available[available.length - 1] || 'page';
+  function resolveAvailableViewMode(rawMode) {
+    return normalizeViewModeName(rawMode);
   }
 
-  function determineInitialViewMode(bookEl = null) {
-    return getAvailableViewModes(bookEl)[0] || 'page';
+  function determineInitialViewMode() {
+    return 'book';
   }
 
-  function ensureValidViewMode(opts = {}) {
+  function ensureValidViewMode() {
     if (isSharePreview || isOverlayOpen()) return false;
-    const available = getAvailableViewModes();
-    if (available.includes(viewMode)) {
-      syncViewModeButtons();
-      return false;
-    }
-    const fallback = resolveAvailableViewMode(viewMode);
-    setViewMode(fallback, opts);
-    return true;
+    syncViewModeButtons();
+    return false;
   }
 
   function syncViewModeButtons() {
-    const isPublished = document.body.classList.contains('published-open');
-    const isPrivate = document.body.classList.contains('private-open');
     const isTrash = document.body.classList.contains('trash-open');
     const isStorage = document.body.classList.contains('storage-open');
+    const isClassFilter = document.body.classList.contains('storage-class-filter');
     const isBackups = document.body.classList.contains('backups-open');
     const isShares = document.body.classList.contains('shares-open');
-    const isHome = !isPublished && !isPrivate && !isTrash && !isStorage;
-    homeBtn.textContent = 'unpublished';
-    publishedBtn.textContent = 'published';
-    privateBtn.textContent = 'private';
-    homeBtn.setAttribute('aria-pressed', isHome ? 'true' : 'false');
-    publishedBtn.setAttribute('aria-pressed', isPublished ? 'true' : 'false');
-    privateBtn.setAttribute('aria-pressed', isPrivate ? 'true' : 'false');
-    trashBtn.setAttribute('aria-pressed', isTrash ? 'true' : 'false');
     storageBtn.setAttribute('aria-pressed', isStorage ? 'true' : 'false');
+    kevinBtn.setAttribute('aria-pressed', isStorage && !isClassFilter && storageKevinActive ? 'true' : 'false');
+    trashBtn.setAttribute('aria-pressed', isTrash ? 'true' : 'false');
     backupsBtn.setAttribute('aria-pressed', isBackups ? 'true' : 'false');
     sharesBtn.setAttribute('aria-pressed', isShares ? 'true' : 'false');
     syncNewDrawerOptions();
@@ -3833,13 +4092,19 @@
 
     syncBookPageLayout(bookEl);
     const realSigs = getRealSignatures(bookEl).filter((s) => !s.classList.contains('pending-new-sig'));
-    const clonedPages = [];
+    const builtSigs = [];
 
     realSigs.forEach((sigEl) => {
       const sigCustomClasses = getCustomClasses(sigEl, SIGNATURE_SYSTEM_CLASSES);
       const sigPages = getRealPages(sigEl);
+      if (sigPages.length === 0) return;
       const startsAsSpread = hasLeadingSpread(sigPages);
-      let isFirstPageOfSig = true;
+      const sigClone = document.createElement('div');
+      sigClone.className = [
+        'signature',
+        ...(startsAsSpread ? ['start-spread'] : []),
+        ...sigCustomClasses,
+      ].join(' ');
 
       for (const p of sigPages) {
         const clone = p.cloneNode(true);
@@ -3873,38 +4138,18 @@
         clone.querySelectorAll('img').forEach((img) => {
           img.draggable = false;
         });
-
-        for (const cls of sigCustomClasses) {
-          if (cls.startsWith('not-')) {
-            const base = cls.slice(4);
-            if (!clone.classList.contains(base)) {
-              clone.classList.add(cls);
-            }
-          } else if (!clone.classList.contains(getNotClassName(cls))) {
-            clone.classList.add(cls);
-          }
-        }
-
-        if (includeSignatureMarkers && isFirstPageOfSig) {
-          clone.dataset.signatureStart = '1';
-          if (startsAsSpread) {
-            clone.dataset.signatureStartSpread = '1';
-          }
-          if (sigCustomClasses.length > 0) {
-            clone.dataset.signatureClass = sigCustomClasses.join(' ');
-          }
-        }
-        isFirstPageOfSig = false;
-        clonedPages.push(clone);
+        sigClone.appendChild(clone);
       }
+
+      builtSigs.push(sigClone);
     });
 
-    if (clonedPages.length === 0) return null;
+    if (builtSigs.length === 0) return null;
 
     const bookCustomClasses = getCustomClasses(bookEl, BOOK_SYSTEM_CLASSES);
     const flatBook = document.createElement('div');
     flatBook.className = ['book', 'currentbook', ...bookCustomClasses].join(' ');
-    flatBook.append(...clonedPages);
+    flatBook.append(...builtSigs);
     syncBookPageLayout(flatBook);
 
     if (forPublish) {
@@ -3912,10 +4157,16 @@
       flatBook.querySelectorAll('img').forEach((img) => {
         if (img.dataset.r2Url) {
           img.setAttribute('src', storage.getDisplayUrl(img.dataset.r2Url));
+        } else if (img.dataset.extFull || img.dataset.extThumb) {
+          img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
         }
         delete img.dataset.imgId;
         delete img.dataset.r2Key;
         delete img.dataset.r2RawFallback;
+        delete img.dataset.extThumb;
+        delete img.dataset.extFull;
+        delete img.dataset.extSource;
+        delete img.dataset.extFallbackTried;
         delete img.dataset.filename;
         img.removeAttribute('draggable');
       });
@@ -4087,13 +4338,18 @@
   }
 
   function setCurrentSpread(pages, exact = false) {
+    let cleared = false;
     booksContainer.querySelectorAll('.page.currentspread').forEach((p) => {
       p.classList.remove('currentspread');
+      cleared = true;
     });
     const valid = (pages || []).filter(
       (p) => p && p.classList && p.classList.contains('page') && !p.classList.contains('ghost') && booksContainer.contains(p)
     );
-    if (valid.length === 0) return [];
+    if (valid.length === 0) {
+      if (cleared) syncClassSelectionUI();
+      return [];
+    }
     const fullSpread = exact
       ? valid
       : isPageMode()
@@ -4103,6 +4359,8 @@
     const ownerSig = fullSpread[0].closest('.signature:not(.newsignature)');
     if (ownerSig && booksContainer.contains(ownerSig)) {
       setCurrentSignature(ownerSig);
+    } else {
+      syncClassSelectionUI();
     }
     return fullSpread;
   }
@@ -4123,8 +4381,10 @@
   }
 
   function setCurrentPage(pageEl) {
+    let cleared = false;
     booksContainer.querySelectorAll('.page.currentpage').forEach((p) => {
       p.classList.remove('currentpage');
+      cleared = true;
     });
     if (
       !pageEl ||
@@ -4133,12 +4393,15 @@
       pageEl.classList.contains('ghost') ||
       !booksContainer.contains(pageEl)
     ) {
+      if (cleared) syncClassSelectionUI();
       return null;
     }
     pageEl.classList.add('currentpage');
     const ownerSig = pageEl.closest('.signature:not(.newsignature)');
     if (ownerSig && booksContainer.contains(ownerSig)) {
       setCurrentSignature(ownerSig);
+    } else {
+      syncClassSelectionUI();
     }
     return pageEl;
   }
@@ -4167,18 +4430,22 @@
   }
 
   function setCurrentSubpage(subEl) {
+    let cleared = false;
     booksContainer.querySelectorAll('.currentsubpage').forEach((el) => {
       el.classList.remove('currentsubpage');
+      cleared = true;
     });
     if (
       !subEl ||
       !booksContainer.contains(subEl) ||
       !(subEl.tagName === 'IMG' || (subEl.matches && subEl.matches(INPUT_SELECTOR)))
     ) {
+      if (cleared) syncClassSelectionUI();
       return null;
     }
     const parentPage = subEl.closest('.page:not(.ghost)');
     if (!parentPage) {
+      if (cleared) syncClassSelectionUI();
       return null;
     }
     subEl.classList.add('currentsubpage');
@@ -4777,6 +5044,9 @@
 
   function syncBookButtons() {
     syncBookPageLayout();
+    if (typeof syncAllBookMetaUI === 'function') {
+      syncAllBookMetaUI();
+    }
   }
 
   // Snapshots & Undo/Redo
@@ -4787,7 +5057,7 @@
     migrateLegacyPageNumbers(clone);
     storage.dehydrateImages(clone);
     clone
-      .querySelectorAll('.book > .url, .book > .publish, .signature > .url, .signature > .publish, .new, .signature.pending-new-sig')
+      .querySelectorAll('.book > .book-meta, .book > .url, .book > .publish, .signature > .url, .signature > .publish, .new, .signature.pending-new-sig')
       .forEach((n) => n.remove());
     clone.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
       el.contentEditable = 'false';
@@ -4828,7 +5098,7 @@
         delete clone.dataset.r2Key;
       }
     }
-    if (clone.dataset.r2Url || clone.dataset.imgId) {
+    if (clone.dataset.r2Url || clone.dataset.imgId || clone.dataset.extFull || clone.dataset.extThumb) {
       clone.removeAttribute('src');
       delete clone.dataset.lazySrc;
     } else if (clone.dataset.lazySrc) {
@@ -4854,6 +5124,9 @@
         groupClone.className = 'storage-group';
         if (child.dataset && child.dataset.shelf) {
           groupClone.dataset.shelf = child.dataset.shelf;
+        }
+        if (child.dataset && child.dataset.extSource) {
+          groupClone.dataset.extSource = child.dataset.extSource;
         }
         imgs.forEach((img) => {
           groupClone.appendChild(sanitizeTrayImgClone(inertDoc.importNode(img, true)));
@@ -5123,6 +5396,9 @@
     }
     syncHistoryButtonsUI();
     syncSelectionActionsUI();
+    if (typeof trackPublishedAndStagedBookEdits === 'function') {
+      trackPublishedAndStagedBookEdits();
+    }
     scheduleSaveToDB();
     scheduleZoomCheck(120);
   }
@@ -5186,13 +5462,13 @@
       trashedImgs.forEach((img) => {
         img.draggable = false;
       });
-      trashContainer.replaceChildren(emptyTrashBtn, ...trashedImgs);
+      trashContainer.replaceChildren(...trashedImgs);
       observeTrayImages(trashContainer);
       if (document.body.classList.contains('trash-open')) {
         requestAnimationFrame(() => hydrateVisibleTrayImages(trashContainer));
       }
     } else if (runCleanupOnBooks) {
-      trashContainer.replaceChildren(emptyTrashBtn);
+      trashContainer.replaceChildren();
     }
 
     const migrated = migrateLegacyBooksStructure();
@@ -5555,13 +5831,15 @@
     syncSelectionActionsUI();
   }
 
-  function clearSelectionKeepCursor() {
+  function clearSelectionKeepCursor({ preserveToggleCycle = false } = {}) {
     if (selectedEls.length === 0) {
       selectionLockedForMulti = false;
       return;
     }
     resetClassClickCycle();
-    resetToggleCycle();
+    if (!preserveToggleCycle) {
+      resetToggleCycle();
+    }
     lastToggleSpreadPages = null;
     for (const prev of selectedEls) {
       prev.classList.remove('selected');
@@ -5743,9 +6021,14 @@
   function clearBookSubunitPreselect(bookEl = null) {
     const curBook = bookEl || getCurrentBook();
     if (!curBook) return;
+    let cleared = false;
     curBook
       .querySelectorAll('.signature.currentsignature, .page.currentpage, .page.currentspread')
-      .forEach((el) => el.classList.remove('currentsignature', 'currentpage', 'currentspread'));
+      .forEach((el) => {
+        el.classList.remove('currentsignature', 'currentpage', 'currentspread');
+        cleared = true;
+      });
+    if (cleared) syncClassSelectionUI();
   }
 
   function isGroupModePageContext(bookEl = null) {
@@ -6557,6 +6840,30 @@
             ? getSignatureRect(inner)
             : inner.getBoundingClientRect();
           if (ir && ir.width > 0 && ir.height > 0 && isPointInRect(x, y, ir)) {
+            if (isSpreadMode() && inner.classList.contains('page') && !inner.classList.contains('ghost')) {
+              const isPageSelected = selectedEls.length === 1 && selectedEls[0] === inner;
+              const hasSelectedChildInPage = selectedEls.some(
+                (el) => el !== inner && inner.contains(el)
+              );
+              const hasAnySelectedSubpage = selectedEls.some(
+                (el) =>
+                  (el.tagName === 'IMG' || (el.matches && el.matches(INPUT_SELECTOR))) &&
+                  booksContainer.contains(el)
+              );
+              const shouldCheckChildren =
+                (opts.allowCycle && !opts.hasModifier && (isPageSelected || hasSelectedChildInPage)) ||
+                (opts.preferSelected && hasSelectedChildInPage) ||
+                (opts.hasModifier && hasAnySelectedSubpage);
+              if (shouldCheckChildren) {
+                const candidates = getBookChildCandidatesAtPoint(inner, x, y);
+                if (candidates.length > 0) {
+                  const picked = pickChildCandidate(candidates, opts);
+                  if (picked) {
+                    return { level: 'inner', els: [picked], primary: picked };
+                  }
+                }
+              }
+            }
             return { level: 'inner', els: [inner], primary: inner };
           }
         }
@@ -7077,12 +7384,30 @@
       : entries;
     if (!filteredEntries.length) return;
 
+    const hasDeferredUploads = filteredEntries.some(
+      (entry) => entry.kind === 'img' && entry.imgId && !entry.r2Url
+    );
+    const kickDeferredUploads = () => {
+      if (hasDeferredUploads) enqueueBackgroundR2Upload();
+    };
+
     const buildPagesFromEntries = () =>
       filteredEntries.map((entry) => {
         const page = createPage();
         page.appendChild(createElementFromEntry(entry));
         return page;
       });
+
+    // If the original drop target was detached (e.g. a discarded pending-new-sig), fall back cleanly
+    if (
+      target !== booksContainer &&
+      target !== storageContainer &&
+      !booksContainer.contains(target) &&
+      !storageContainer.contains(target)
+    ) {
+      target = isStorageTarget ? storageContainer : booksContainer;
+      beforeNode = null;
+    }
 
     if (target === booksContainer) {
       const createdPages = buildPagesFromEntries();
@@ -7103,6 +7428,7 @@
           preserveEmptySelection: true,
         });
       }
+      kickDeferredUploads();
       return;
     }
 
@@ -7120,6 +7446,7 @@
           }
         }
       );
+      kickDeferredUploads();
       return;
     }
 
@@ -7143,6 +7470,7 @@
           }
         }
       );
+      kickDeferredUploads();
       return;
     }
 
@@ -7171,7 +7499,18 @@
           }
         }
       );
+      kickDeferredUploads();
       return;
+    }
+
+    if (isStorageTarget) {
+      const allExtGallery = filteredEntries.every((e) => Boolean(e.extFull || e.extThumb || e.extSource));
+      const noneExtGallery = filteredEntries.every((e) => !e.extFull && !e.extThumb && !e.extSource);
+      if (allExtGallery && !storageKevinActive) {
+        setStorageKevinActive(true, { hydrate: false });
+      } else if (noneExtGallery && storageKevinActive) {
+        setStorageKevinActive(false, { hydrate: false });
+      }
     }
 
     recordChange(() => {
@@ -7203,6 +7542,10 @@
         }
       }
     });
+    if (isStorageTarget && document.body.classList.contains('storage-open')) {
+      requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
+    }
+    kickDeferredUploads();
   }
 
   function moveBooksToTarget(movingBooksInput, targetBook = null) {
@@ -7395,31 +7738,163 @@
     });
   }
 
+  let bgR2UploadRunning = false;
+  let bgR2UploadRequested = false;
+
+  function enqueueBackgroundR2Upload() {
+    if (isSharePreview) return;
+    bgR2UploadRequested = true;
+    if (bgR2UploadRunning) return;
+    bgR2UploadRunning = true;
+    (async () => {
+      try {
+        while (bgR2UploadRequested) {
+          bgR2UploadRequested = false;
+          const uploaded =
+            (await storage.uploadLocalImagesInRoot(booksContainer)) +
+            (await storage.uploadLocalImagesInRoot(storageContainer)) +
+            (await storage.uploadLocalImagesInRoot(trashContainer));
+          if (uploaded > 0) {
+            syncStorageFromBooks();
+            replaceCurrentSnapshot({ immediateSave: true, syncCloud: true });
+            refreshR2Usage();
+          }
+        }
+      } catch (err) {
+        console.warn('Background R2 upload failed:', err);
+      } finally {
+        bgR2UploadRunning = false;
+        if (bgR2UploadRequested) {
+          enqueueBackgroundR2Upload();
+        }
+      }
+    })();
+  }
+
+  async function saveImageFilesLocallyUpfront(files) {
+    if (!Array.isArray(files) || files.length === 0) return [];
+    // Kick off all arrayBuffer reads immediately before any async storage/network waits
+    // so browser DataTransfer File handles cannot expire mid-batch.
+    const readResults = await Promise.allSettled(
+      files.map(async (file) => {
+        const buffer = await file.arrayBuffer();
+        if (!buffer || buffer.byteLength === 0) {
+          throw new Error('Empty image file');
+        }
+        const blob = new Blob([buffer], { type: file.type || '' });
+        try {
+          Object.defineProperty(blob, 'name', { value: file.name || '', configurable: true });
+        } catch (_) {}
+        return { blob, filename: file.name || '' };
+      })
+    );
+
+    const savedList = [];
+    for (let i = 0; i < readResults.length; i++) {
+      const res = readResults[i];
+      if (res.status !== 'fulfilled') {
+        console.warn(
+          'Skipping unreadable image file:',
+          files[i] && files[i].name ? files[i].name : `#${i}`,
+          res.reason
+        );
+        continue;
+      }
+      try {
+        const saved = await storage.saveBlob(res.value.blob, { deferUpload: true });
+        savedList.push({
+          kind: 'img',
+          imgId: saved.imgId,
+          url: saved.url,
+          r2Url: saved.r2Url || null,
+          r2Key: saved.r2Key || null,
+          filename: saved.filename || res.value.filename || '',
+        });
+      } catch (err) {
+        console.warn('Failed to save dropped image locally:', res.value.filename, err);
+      }
+    }
+    return savedList;
+  }
+
   async function extractDroppedEntries(dt) {
     if (!dt) return [];
-    const files = Array.from(dt.files || []).filter((f) => isImageFile(f) || isTextFile(f));
+    const extGalleryEntries = extractExternalGalleryImagesFromDataTransfer(dt);
+    if (extGalleryEntries.length > 0) return extGalleryEntries;
+
+    // Capture files and fallback URLs synchronously while DataTransfer is still live
+    const dirNames = new Set();
+    if (dt.items) {
+      for (const item of Array.from(dt.items)) {
+        if (typeof item.webkitGetAsEntry === 'function') {
+          try {
+            const entry = item.webkitGetAsEntry();
+            if (entry && entry.isDirectory && entry.name) dirNames.add(entry.name);
+          } catch (_) {}
+        }
+      }
+    }
+
+    const files = Array.from(dt.files || []).filter((f) => {
+      if (!f) return false;
+      if (dirNames.has(f.name) && f.size === 0 && !f.type) return false;
+      return isImageFile(f) || isTextFile(f);
+    });
+    const fallbackUrls = files.length === 0 ? extractImageUrlsFromDataTransfer(dt) : [];
 
     if (files.length > 0) {
+      // Read all files upfront in parallel so DataTransfer handles never expire mid-loop
+      const readResults = await Promise.allSettled(
+        files.map(async (file) => {
+          if (isImageFile(file)) {
+            const buffer = await file.arrayBuffer();
+            if (!buffer || buffer.byteLength === 0) {
+              throw new Error('Empty image file');
+            }
+            const blob = new Blob([buffer], { type: file.type || '' });
+            try {
+              Object.defineProperty(blob, 'name', { value: file.name || '', configurable: true });
+            } catch (_) {}
+            return { kind: 'img', blob, filename: file.name || '' };
+          }
+          return { kind: 'text', text: await readFileAsText(file), filename: file.name || '' };
+        })
+      );
+
       const entries = [];
-      for (const file of files) {
-        if (isImageFile(file)) {
-          const saved = await storage.saveBlob(file);
-          entries.push({
-            kind: 'img',
-            imgId: saved.imgId,
-            url: saved.url,
-            r2Url: saved.r2Url || null,
-            r2Key: saved.r2Key || null,
-            filename: saved.filename || file.name || '',
-          });
+      for (let i = 0; i < readResults.length; i++) {
+        const res = readResults[i];
+        if (res.status !== 'fulfilled') {
+          console.warn(
+            'Skipping unreadable dropped file:',
+            files[i] && files[i].name ? files[i].name : `#${i}`,
+            res.reason
+          );
+          continue;
+        }
+        const item = res.value;
+        if (item.kind === 'img') {
+          try {
+            const saved = await storage.saveBlob(item.blob, { deferUpload: true });
+            entries.push({
+              kind: 'img',
+              imgId: saved.imgId,
+              url: saved.url,
+              r2Url: saved.r2Url || null,
+              r2Key: saved.r2Key || null,
+              filename: saved.filename || item.filename || '',
+            });
+          } catch (err) {
+            console.warn('Failed to store dropped image locally:', item.filename, err);
+          }
         } else {
-          entries.push({ kind: 'text', text: await readFileAsText(file) });
+          entries.push({ kind: 'text', text: item.text });
         }
       }
       return entries;
     }
 
-    return extractImageUrlsFromDataTransfer(dt).map((src) => ({
+    return fallbackUrls.map((src) => ({
       kind: 'img',
       src,
       mirrorToR2: true,
@@ -7428,6 +7903,9 @@
 
   function extractExternalImagesFromClipboard(dt) {
     if (!dt) return [];
+    const extGalleryItems = extractExternalGalleryImagesFromDataTransfer(dt);
+    if (extGalleryItems.length > 0) return extGalleryItems;
+
     const results = [];
     const seenFiles = new Set();
 
@@ -7595,12 +8073,18 @@
       const imgId = target.dataset.imgId || null;
       const r2Url = target.dataset.r2Url || null;
       const r2Key = target.dataset.r2Key || null;
+      const extThumb = target.dataset.extThumb || null;
+      const extFull = target.dataset.extFull || null;
+      const extSource = target.dataset.extSource || null;
       return {
         type: 'img',
         imgId,
         r2Url,
         r2Key,
-        src: imgId ? null : r2Url || target.src,
+        extThumb,
+        extFull,
+        extSource,
+        src: imgId ? null : r2Url || extFull || extThumb || target.src,
         alt: target.alt || '',
         filename: target.dataset.filename || '',
         isCut,
@@ -8185,6 +8669,17 @@
 
   function deleteSelectedElement() {
     if (!canDeleteSelectedElement()) return false;
+    const effective = getEffectiveActionTargets();
+    const deleteTargets = effective.targets.filter(
+      (el) => el !== storageContainer && !el.classList.contains('newclass')
+    );
+    if (
+      deleteTargets.length > 0 &&
+      deleteTargets.every((t) => t.tagName === 'IMG' && trashContainer.contains(t))
+    ) {
+      void permanentlyDeleteTrashedImages(deleteTargets, { updateCursor: true });
+      return true;
+    }
     let result = null;
     recordChange(
       () => {
@@ -8697,9 +9192,19 @@
 
     const isStorageTarget = anchorEl === storageContainer || storageContainer.contains(anchorEl);
     if (isStorageTarget) {
+      let targetAnchor = anchorEl;
+      const allExtGallery = imgNodes.every((img) => isExternalGalleryImg(img));
+      const noneExtGallery = imgNodes.every((img) => !isExternalGalleryImg(img));
+      if (allExtGallery && !storageKevinActive) {
+        setStorageKevinActive(true, { hydrate: false });
+        targetAnchor = storageContainer;
+      } else if (noneExtGallery && storageKevinActive) {
+        setStorageKevinActive(false, { hydrate: false });
+        targetAnchor = storageContainer;
+      }
       let placed = [];
       recordChange(() => {
-        if (anchorEl.classList && anchorEl.classList.contains('storage-group')) {
+        if (targetAnchor.classList && targetAnchor.classList.contains('storage-group')) {
           const scopeShelf = getStorageScopeShelf();
           const frag = document.createDocumentFragment();
           for (const img of imgNodes) {
@@ -8712,10 +9217,10 @@
             frag.appendChild(nodeToPlace);
             placed.push(nodeToPlace);
           }
-          if (position === 'before') anchorEl.before(frag);
-          else anchorEl.after(frag);
+          if (position === 'before') targetAnchor.before(frag);
+          else targetAnchor.after(frag);
         } else {
-          placed = placeOrderedElementsAtTarget(anchorEl, imgNodes, position, null, false);
+          placed = placeOrderedElementsAtTarget(targetAnchor, imgNodes, position, null, false);
         }
         if (!preserveEmptySelection && placed.length > 0) {
           selectionLockedForMulti = false;
@@ -8723,6 +9228,9 @@
         }
         if (onBeforeCommit) onBeforeCommit();
       });
+      if (document.body.classList.contains('storage-open')) {
+        requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
+      }
       return placed.length > 0;
     }
 
@@ -10306,6 +10814,42 @@
           img.draggable = false;
         });
 
+        if (!bookEl.querySelector(':scope > .signature')) {
+          const directPages = Array.from(bookEl.querySelectorAll(':scope > .page:not(.ghost)'));
+          if (directPages.some((p) => p.dataset.signatureStart === '1')) {
+            const rebuiltSigs = [];
+            let curSig = null;
+            for (const p of directPages) {
+              const startsSig = p.dataset.signatureStart === '1';
+              if (!curSig || startsSig) {
+                curSig = document.createElement('div');
+                const extra = [];
+                if (startsSig && p.dataset.signatureStartSpread === '1') {
+                  extra.push('start-spread');
+                } else if (!startsSig && rebuiltSigs.length === 0 && bookEl.classList.contains('start-spread')) {
+                  extra.push('start-spread');
+                }
+                if (startsSig && p.dataset.signatureClass) {
+                  extra.push(
+                    ...p.dataset.signatureClass
+                      .split(/\s+/)
+                      .map((c) => c.trim())
+                      .filter(Boolean)
+                  );
+                }
+                curSig.className = ['signature', ...extra].join(' ');
+                rebuiltSigs.push(curSig);
+              }
+              delete p.dataset.signatureStart;
+              delete p.dataset.signatureStartSpread;
+              delete p.dataset.signatureClass;
+              curSig.appendChild(p);
+            }
+            bookEl.classList.remove('start-spread');
+            bookEl.append(...rebuiltSigs);
+          }
+        }
+
         booksContainer.replaceChildren(bookEl);
         storage.hydrateImages(bookEl);
         migrateLegacyPageNumbers(bookEl);
@@ -10359,9 +10903,39 @@
           return { kind: 'signature', sigEl: el };
         }
       }
+      const curBookInLayout = getCurrentBook();
+      if (curBookInLayout) {
+        const curItem = getCurrentGroupItem(curBookInLayout);
+        if (
+          curItem &&
+          curItem.classList.contains('signature') &&
+          !curItem.classList.contains('ungrouped') &&
+          !curItem.classList.contains('newsignature') &&
+          !curItem.classList.contains('pending-new-sig')
+        ) {
+          return { kind: 'signature', sigEl: curItem };
+        }
+        const curSig = getCurrentSignature(curBookInLayout);
+        if (
+          curSig &&
+          !curSig.classList.contains('ungrouped') &&
+          !curSig.classList.contains('newsignature') &&
+          !curSig.classList.contains('pending-new-sig')
+        ) {
+          return { kind: 'signature', sigEl: curSig };
+        }
+      }
     }
 
     for (const el of getSelectedElementsInDomOrder()) {
+      if (
+        el.classList.contains('signature') &&
+        !el.classList.contains('newsignature') &&
+        !el.classList.contains('pending-new-sig') &&
+        booksContainer.contains(el)
+      ) {
+        return { kind: 'signature', sigEl: el };
+      }
       if (el.classList.contains('book') && booksContainer.contains(el)) {
         const realSigs = getRealSignatures(el).filter((s) => !s.classList.contains('pending-new-sig'));
         if (realSigs.length > 0) return { kind: 'book', bookEl: el };
@@ -10417,13 +10991,30 @@
         const parentBook = sourceEl.closest('.book');
         const bookCustom = parentBook ? getCustomClasses(parentBook, BOOK_SYSTEM_CLASSES) : [];
         const sigCustom = getCustomClasses(sourceEl, SIGNATURE_SYSTEM_CLASSES);
-        bookClone.className = ['book', 'currentbook', ...bookCustom, ...sigCustom].join(' ');
-        bookClone.querySelectorAll(':scope > .new, :scope > .url, :scope > .publish').forEach((n) => n.remove());
+        const sigStartsAsSpread =
+          sourceEl.classList.contains('start-spread') || hasLeadingSpread(getRealPages(sourceEl));
+        bookClone.className = [
+          'book',
+          'currentbook',
+          ...(sigStartsAsSpread ? ['start-spread'] : []),
+          ...bookCustom,
+          ...sigCustom,
+        ].join(' ');
+        bookClone
+          .querySelectorAll(':scope > .book-meta, :scope > .new, :scope > .url, :scope > .publish, .page.ghost')
+          .forEach((n) => n.remove());
+        storage.dehydrateImages(bookClone);
       }
 
+      const ownerBook = sourceEl.classList.contains('book') ? sourceEl : sourceEl.closest('.book');
+      const bookTitleText = ownerBook ? getBookTitle(ownerBook) : '';
       const firstInput = sourceEl.querySelector(INPUT_SELECTOR);
       const rawTitle = firstInput ? (firstInput.textContent || '').trim() : '';
-      const title = rawTitle ? rawTitle.slice(0, 120) : 'Untitled Book';
+      const title = (
+        target.kind === 'signature'
+          ? rawTitle || (bookTitleText ? `${bookTitleText} group` : 'Shared Group')
+          : bookTitleText || rawTitle || 'Untitled Book'
+      ).slice(0, 120);
 
       const shareId = await cloud.publishShare({
         shareId: sourceEl.dataset.shareId || null,
@@ -10446,11 +11037,13 @@
 
       shareBtn.textContent = 'copied';
       setTimeout(() => {
-        shareBtn.textContent = 'share';
+        const nextTarget = getShareTarget();
+        shareBtn.textContent = nextTarget && nextTarget.kind === 'signature' ? 'share group' : 'share';
       }, 1800);
     } catch (err) {
       console.error('Share failed:', err);
-      shareBtn.textContent = 'share';
+      const nextTarget = getShareTarget();
+      shareBtn.textContent = nextTarget && nextTarget.kind === 'signature' ? 'share group' : 'share';
     } finally {
       shareBtn.disabled = false;
       shareBusy = false;
@@ -10475,6 +11068,8 @@
     let nextTransitionMs = Infinity;
 
     for (const b of getBooks()) {
+      const status = getBookStatus(b);
+      if (status === 'unpublished' || status === 'private') continue;
       const releaseStr = b.dataset.timedRelease;
       const expireStr = b.dataset.timedExpires;
       if (!releaseStr || !expireStr) continue;
@@ -10484,20 +11079,32 @@
         continue;
       }
 
+      const isPermanent = b.dataset.bookPermanent === '1';
       if (now >= expireMs) {
-        if (b.classList.contains('published') || !b.classList.contains('private')) {
-          b.classList.remove('published');
-          b.classList.add('private');
-          changed = true;
+        if (isPermanent) {
+          if (status !== 'published' || b.dataset.bookCountdown === '1') {
+            setBookStatus(b, 'published');
+            delete b.dataset.bookCountdown;
+            changed = true;
+          }
+        } else {
+          if (status !== 'private' || b.dataset.bookCountdown === '1') {
+            setBookStatus(b, 'private');
+            delete b.dataset.bookCountdown;
+            changed = true;
+          }
         }
       } else if (now >= releaseMs) {
-        if (!b.classList.contains('published') || b.classList.contains('private')) {
-          b.classList.remove('private');
-          b.classList.add('published');
+        if (status !== 'published') {
+          setBookStatus(b, 'published');
           changed = true;
         }
         nextTransitionMs = Math.min(nextTransitionMs, expireMs);
       } else {
+        if (status !== 'staged') {
+          setBookStatus(b, 'staged');
+          changed = true;
+        }
         nextTransitionMs = Math.min(nextTransitionMs, releaseMs);
       }
     }
@@ -10513,14 +11120,718 @@
     if (changed) {
       syncBookButtons();
       syncViewModeButtons();
-      if (!isOverlayOpen()) {
-        ensureValidViewMode();
-      }
       if (persist && localBootDone) {
         replaceCurrentSnapshot({ immediateSave: true, syncCloud: true });
       }
     }
     return changed;
+  }
+
+  const openBookMetaPanels = new WeakSet();
+  const bookBusySet = new WeakSet();
+  const bookLastSyncedSig = new WeakMap();
+  const stagedAutoSyncTimers = new WeakMap();
+
+  function getBookContentSignature(bookEl) {
+    if (!bookEl) return '';
+    const clone = inertDoc.importNode(bookEl, true);
+    clone.querySelectorAll(':scope > .book-meta, :scope > .signature.newsignature, :scope > .signature.pending-new-sig').forEach((n) => n.remove());
+    stripTransientClasses(clone);
+    storage.dehydrateImages(clone);
+    return `${getBookTitle(bookEl)}||${clone.innerHTML}||${userClassesStyle.textContent || ''}`;
+  }
+
+  function snapshotBookSyncedSignatures() {
+    for (const b of getBooks()) {
+      const st = getBookStatus(b);
+      if (st === 'staged' || st === 'published') {
+        if (!bookLastSyncedSig.has(b)) {
+          bookLastSyncedSig.set(b, getBookContentSignature(b));
+        }
+      }
+    }
+  }
+
+  function getSlugForBook(bookEl) {
+    const raw = (getBookTitle(bookEl) || bookEl.dataset.publishSlug || '')
+      .replace(/[\r\n]+/g, '')
+      .trim()
+      .replace(/^\/+/, '')
+      .replace(/\.html?$/i, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    if (!raw || !PUBLISH_SLUG_RE.test(raw) || RESERVED_PUBLISH_SLUGS.has(raw.toLowerCase())) {
+      return null;
+    }
+    return raw;
+  }
+
+  async function pushBookStateToWorker(
+    bookEl,
+    { status, countdown, permanent, releaseAt = null, expiresAt = null, previousSlug = null, silent = false } = {}
+  ) {
+    if (!bookEl || !booksContainer.contains(bookEl)) return null;
+    if (isOffline) {
+      if (!silent) syncAllBookMetaUI();
+      return null;
+    }
+    const user = cloud ? cloud.getCurrentUser() : null;
+    if (!user || !user.emailVerified) {
+      if (!silent) syncAllBookMetaUI();
+      return null;
+    }
+
+    const slug = getSlugForBook(bookEl);
+    if (!slug) return null;
+    const title = getBookTitle(bookEl) || slug;
+
+    bookBusySet.add(bookEl);
+    if (!silent) syncAllBookMetaUI();
+
+    try {
+      await storage.uploadLocalImagesInRoot(bookEl);
+      syncStorageFromBooks();
+      const flatBook = buildFlattenedBookElement(bookEl, {
+        includeSignatureMarkers: true,
+        forPublish: true,
+      });
+      if (!flatBook) return null;
+
+      const prevSlug =
+        previousSlug ||
+        (bookEl.dataset.publishSlug && bookEl.dataset.publishSlug !== slug
+          ? bookEl.dataset.publishSlug
+          : null);
+
+      const res = await storage.publishTimedBook({
+        slug,
+        title,
+        bookHtml: flatBook.outerHTML,
+        classesCss: userClassesStyle.textContent || '',
+        colorScheme: colorSchemeMeta.content,
+        status,
+        countdown: Boolean(countdown),
+        permanent: Boolean(permanent),
+        privateOnly: status === 'private',
+        releaseAt,
+        expiresAt,
+        previousSlug: prevSlug,
+      });
+
+      bookEl.dataset.publishSlug = slug;
+      delete bookEl.dataset.explicitUnpublished;
+      delete bookEl.dataset.publishedDirty;
+      if (releaseAt && expiresAt) {
+        bookEl.dataset.timedRelease = releaseAt;
+        bookEl.dataset.timedExpires = expiresAt;
+      } else {
+        delete bookEl.dataset.timedRelease;
+        delete bookEl.dataset.timedExpires;
+      }
+      if (countdown) bookEl.dataset.bookCountdown = '1';
+      else delete bookEl.dataset.bookCountdown;
+      if (permanent) bookEl.dataset.bookPermanent = '1';
+      else delete bookEl.dataset.bookPermanent;
+      setBookStatus(bookEl, status);
+
+      bookLastSyncedSig.set(bookEl, getBookContentSignature(bookEl));
+      syncTimedBookShelves({ persist: false });
+      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
+      return res;
+    } catch (err) {
+      console.error('Book state sync failed:', err);
+      return null;
+    } finally {
+      bookBusySet.delete(bookEl);
+      syncAllBookMetaUI();
+    }
+  }
+
+  async function unpublishBookFromWorker(bookEl) {
+    if (!bookEl || !booksContainer.contains(bookEl)) return;
+    const slug = (bookEl.dataset.publishSlug || getSlugForBook(bookEl) || '').trim();
+    bookBusySet.add(bookEl);
+    syncAllBookMetaUI();
+
+    try {
+      const user = cloud ? cloud.getCurrentUser() : null;
+      if (!isOffline && user && user.emailVerified && slug) {
+        await storage.unpublishBook(slug);
+      }
+      setBookStatus(bookEl, 'unpublished');
+      delete bookEl.dataset.timedRelease;
+      delete bookEl.dataset.timedExpires;
+      delete bookEl.dataset.bookCountdown;
+      delete bookEl.dataset.publishedDirty;
+      bookEl.dataset.explicitUnpublished = '1';
+      openBookMetaPanels.delete(bookEl);
+      bookLastSyncedSig.delete(bookEl);
+      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
+    } catch (err) {
+      console.error('Unpublish failed:', err);
+    } finally {
+      bookBusySet.delete(bookEl);
+      syncAllBookMetaUI();
+    }
+  }
+
+  function scheduleStagedAutoSync(bookEl, previousSlug = null) {
+    if (!bookEl || !booksContainer.contains(bookEl)) return;
+    if (getBookStatus(bookEl) !== 'staged') return;
+    const prevTimer = stagedAutoSyncTimers.get(bookEl);
+    if (prevTimer) clearTimeout(prevTimer);
+    const timer = setTimeout(() => {
+      stagedAutoSyncTimers.delete(bookEl);
+      if (!booksContainer.contains(bookEl) || getBookStatus(bookEl) !== 'staged') return;
+      const win = parseYYMMDDWindow(getBookTitle(bookEl));
+      const releaseAt = win ? win.releaseIso : bookEl.dataset.timedRelease || null;
+      const expiresAt = win ? win.expiresIso : bookEl.dataset.timedExpires || null;
+      if (!releaseAt || !expiresAt) return;
+      void pushBookStateToWorker(bookEl, {
+        status: 'staged',
+        countdown: bookEl.dataset.bookCountdown === '1',
+        permanent: bookEl.dataset.bookPermanent === '1',
+        releaseAt,
+        expiresAt,
+        previousSlug,
+        silent: true,
+      });
+    }, 1500);
+    stagedAutoSyncTimers.set(bookEl, timer);
+  }
+
+  function trackPublishedAndStagedBookEdits() {
+    if (isSharePreview || isApplyingCloudState) return;
+    let metaDirty = false;
+    for (const b of getBooks()) {
+      const st = getBookStatus(b);
+      if (st !== 'staged' && st !== 'published') continue;
+      const sig = getBookContentSignature(b);
+      const prev = bookLastSyncedSig.get(b);
+      if (prev === undefined) {
+        bookLastSyncedSig.set(b, sig);
+        continue;
+      }
+      if (sig === prev) continue;
+      if (st === 'staged') {
+        bookLastSyncedSig.set(b, sig);
+        scheduleStagedAutoSync(b);
+      } else if (st === 'published') {
+        if (b.dataset.publishedDirty !== '1') {
+          b.dataset.publishedDirty = '1';
+          metaDirty = true;
+        }
+      }
+    }
+    if (metaDirty) syncAllBookMetaUI();
+  }
+
+  function isBookInActiveTimedWindow(bookEl) {
+    const rel = Date.parse(bookEl.dataset.timedRelease || '');
+    const exp = Date.parse(bookEl.dataset.timedExpires || '');
+    const now = Date.now();
+    return Number.isFinite(rel) && Number.isFinite(exp) && now >= rel && now < exp;
+  }
+
+  function syncBookMetaUI(bookEl) {
+    if (!bookEl || !booksContainer.contains(bookEl) || isSharePreview) return;
+    let metaEl = bookEl.querySelector(':scope > .book-meta');
+    if (!metaEl) {
+      metaEl = document.createElement('div');
+      metaEl.className = 'book-meta';
+      const stopMeta = (e) => e.stopPropagation();
+      metaEl.addEventListener('mousedown', stopMeta);
+      metaEl.addEventListener('pointerdown', stopMeta);
+      metaEl.addEventListener('click', stopMeta);
+      metaEl.addEventListener('dblclick', stopMeta);
+      bookEl.appendChild(metaEl);
+    } else if (bookEl.lastElementChild !== metaEl) {
+      bookEl.appendChild(metaEl);
+    }
+
+    const title = getBookTitle(bookEl);
+    const status = getBookStatus(bookEl);
+    const win = parseYYMMDDWindow(title);
+    const now = Date.now();
+    const isFuture = Boolean(win && win.releaseMs > now);
+    const inActive24h = isBookInActiveTimedWindow(bookEl);
+    const isCountingDown =
+      bookEl.dataset.bookCountdown === '1' && (status === 'staged' || (status === 'published' && inActive24h));
+    const isPermanent = bookEl.dataset.bookPermanent === '1';
+    const isDirtyLive = status === 'published' && bookEl.dataset.publishedDirty === '1';
+    const isBusy = bookBusySet.has(bookEl);
+    const user = cloud ? cloud.getCurrentUser() : null;
+    const canRemote = Boolean(!isOffline && user && user.emailVerified);
+
+    let titleInput = metaEl.querySelector(':scope > .book-meta-title');
+    const titleFocused = Boolean(titleInput && document.activeElement === titleInput);
+    if (!titleInput) {
+      titleInput = document.createElement('input');
+      titleInput.type = 'text';
+      titleInput.className = 'book-meta-title';
+      titleInput.placeholder = 'YYMMDD';
+      titleInput.spellcheck = false;
+      titleInput.autocomplete = 'off';
+      titleInput.setAttribute('aria-label', 'Book title');
+      titleInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          titleInput.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          titleInput.value = getBookTitle(bookEl);
+          titleInput.blur();
+        }
+      });
+      titleInput.addEventListener('keyup', (e) => e.stopPropagation());
+      titleInput.addEventListener('blur', () => {
+        const prevTitle = getBookTitle(bookEl);
+        const nextTitle = titleInput.value.replace(/[\r\n]+/g, '').trim().slice(0, 64);
+        if (nextTitle === prevTitle) return;
+        const prevSlug = bookEl.dataset.publishSlug || prevTitle || null;
+        recordChange(
+          () => {
+            if (nextTitle) bookEl.dataset.bookTitle = nextTitle;
+            else delete bookEl.dataset.bookTitle;
+            const st = getBookStatus(bookEl);
+            if (st === 'staged') {
+              const nextWin = parseYYMMDDWindow(nextTitle);
+              if (nextWin && nextWin.releaseMs > Date.now()) {
+                bookEl.dataset.timedRelease = nextWin.releaseIso;
+                bookEl.dataset.timedExpires = nextWin.expiresIso;
+              }
+            }
+          },
+          () => {
+            if (booksContainer.contains(bookEl)) {
+              if (getBookStatus(bookEl) === 'staged') {
+                scheduleStagedAutoSync(bookEl, prevSlug);
+              }
+              if (isBookMode()) {
+                setCurrentBook(bookEl);
+                scrollBookCenteredHorizontalInstant(bookEl);
+              }
+            }
+          }
+        );
+      });
+      metaEl.appendChild(titleInput);
+    }
+    if (!titleFocused && titleInput.value !== title) {
+      titleInput.value = title;
+    }
+
+    // Remove everything after titleInput and rebuild lightweight status/actions
+    while (titleInput.nextSibling) {
+      titleInput.nextSibling.remove();
+    }
+
+    if (status !== 'unpublished') {
+      const statusEl = document.createElement('div');
+      statusEl.className = 'book-meta-status';
+      statusEl.textContent = isBusy ? '...' : status;
+      metaEl.appendChild(statusEl);
+    } else if (isBusy) {
+      const statusEl = document.createElement('div');
+      statusEl.className = 'book-meta-status';
+      statusEl.textContent = '...';
+      metaEl.appendChild(statusEl);
+    }
+
+    if (isCountingDown) {
+      const cdEl = document.createElement('div');
+      cdEl.className = 'book-meta-countdown';
+      cdEl.textContent = 'counting down';
+      metaEl.appendChild(cdEl);
+    }
+
+    const makeBtn = (label, onClick, { pressed = null, disabled = false, titleText = '' } = {}) => {
+      const btn = document.createElement('div');
+      btn.className = 'book-meta-btn';
+      btn.setAttribute('role', 'button');
+      btn.tabIndex = 0;
+      btn.textContent = label;
+      if (titleText) btn.title = titleText;
+      if (pressed !== null) btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      if (disabled || isBusy) {
+        btn.classList.add('disabled');
+        btn.setAttribute('aria-disabled', 'true');
+      }
+      const activate = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (disabled || isBusy) return;
+        onClick();
+      };
+      btn.addEventListener('click', activate);
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') activate(e);
+      });
+      return btn;
+    };
+
+    const actionsEl = document.createElement('div');
+    actionsEl.className = 'book-meta-actions';
+
+    if (status === 'unpublished') {
+      const panelOpen = openBookMetaPanels.has(bookEl);
+      if (bookEl.dataset.draftCountdown === undefined && isFuture) {
+        bookEl.dataset.draftCountdown = '1';
+      }
+      const draftCountdown = bookEl.dataset.draftCountdown === '1';
+
+      actionsEl.appendChild(
+        makeBtn(
+          isFuture ? 'stage' : 'publish',
+          () => {
+            if (panelOpen) openBookMetaPanels.delete(bookEl);
+            else openBookMetaPanels.add(bookEl);
+            syncBookMetaUI(bookEl);
+          },
+          { pressed: panelOpen }
+        )
+      );
+      metaEl.appendChild(actionsEl);
+
+      const panelEl = document.createElement('div');
+      panelEl.className = 'book-meta-panel';
+      panelEl.hidden = !panelOpen;
+
+      const optionsRow = document.createElement('div');
+      optionsRow.className = 'book-meta-options';
+      if (isFuture || (win && win.expiresMs > now)) {
+        optionsRow.appendChild(
+          makeBtn(
+            draftCountdown ? 'stop countdown' : 'start countdown',
+            () => {
+              bookEl.dataset.draftCountdown = draftCountdown ? '0' : '1';
+              syncBookMetaUI(bookEl);
+            },
+            { pressed: draftCountdown }
+          )
+        );
+      }
+      optionsRow.appendChild(
+        makeBtn(
+          'permanent',
+          () => {
+            if (isPermanent) delete bookEl.dataset.bookPermanent;
+            else bookEl.dataset.bookPermanent = '1';
+            syncBookMetaUI(bookEl);
+          },
+          {
+            pressed: isPermanent,
+            titleText: 'Keep linked on index after 24hrs instead of making private',
+          }
+        )
+      );
+      panelEl.appendChild(optionsRow);
+
+      const confirmRow = document.createElement('div');
+      confirmRow.className = 'book-meta-options';
+      if (isFuture && win) {
+        confirmRow.appendChild(
+          makeBtn(
+            'stage',
+            () => {
+              openBookMetaPanels.delete(bookEl);
+              void pushBookStateToWorker(bookEl, {
+                status: 'staged',
+                countdown: draftCountdown,
+                permanent: bookEl.dataset.bookPermanent === '1',
+                releaseAt: win.releaseIso,
+                expiresAt: win.expiresIso,
+              });
+            },
+            { disabled: !canRemote, titleText: canRemote ? `Stage for ${title}` : 'Sign in to stage' }
+          )
+        );
+      }
+      confirmRow.appendChild(
+        makeBtn(
+          'publish now',
+          () => {
+            openBookMetaPanels.delete(bookEl);
+            const use24h = Boolean(win && now >= win.releaseMs && now < win.expiresMs);
+            void pushBookStateToWorker(bookEl, {
+              status: 'published',
+              countdown: use24h ? draftCountdown : false,
+              permanent: use24h ? bookEl.dataset.bookPermanent === '1' : true,
+              releaseAt: use24h ? win.releaseIso : null,
+              expiresAt: use24h ? win.expiresIso : null,
+            });
+          },
+          { disabled: !canRemote, titleText: canRemote ? 'Publish immediately' : 'Sign in to publish' }
+        )
+      );
+      panelEl.appendChild(confirmRow);
+      metaEl.appendChild(panelEl);
+    } else if (status === 'staged') {
+      actionsEl.appendChild(
+        makeBtn(
+          isCountingDown ? 'stop countdown' : 'start countdown',
+          () => {
+            const nextCd = !isCountingDown;
+            const releaseAt = (win && win.releaseIso) || bookEl.dataset.timedRelease || null;
+            const expiresAt = (win && win.expiresIso) || bookEl.dataset.timedExpires || null;
+            void pushBookStateToWorker(bookEl, {
+              status: 'staged',
+              countdown: nextCd,
+              permanent: isPermanent,
+              releaseAt,
+              expiresAt,
+            });
+          },
+          { pressed: isCountingDown, disabled: !canRemote }
+        )
+      );
+      actionsEl.appendChild(
+        makeBtn(
+          'permanent',
+          () => {
+            const nextPerm = !isPermanent;
+            const releaseAt = (win && win.releaseIso) || bookEl.dataset.timedRelease || null;
+            const expiresAt = (win && win.expiresIso) || bookEl.dataset.timedExpires || null;
+            void pushBookStateToWorker(bookEl, {
+              status: 'staged',
+              countdown: isCountingDown,
+              permanent: nextPerm,
+              releaseAt,
+              expiresAt,
+            });
+          },
+          { pressed: isPermanent, disabled: !canRemote }
+        )
+      );
+      actionsEl.appendChild(
+        makeBtn(
+          'publish now',
+          () => {
+            void pushBookStateToWorker(bookEl, {
+              status: 'published',
+              countdown: false,
+              permanent: true,
+              releaseAt: null,
+              expiresAt: null,
+            });
+          },
+          { disabled: !canRemote }
+        )
+      );
+      actionsEl.appendChild(
+        makeBtn(
+          'unpublish',
+          () => {
+            void unpublishBookFromWorker(bookEl);
+          },
+          { disabled: !canRemote }
+        )
+      );
+      metaEl.appendChild(actionsEl);
+    } else if (status === 'published') {
+      if (isDirtyLive) {
+        actionsEl.appendChild(
+          makeBtn(
+            'republish',
+            () => {
+              const keepWindow = inActive24h;
+              void pushBookStateToWorker(bookEl, {
+                status: 'published',
+                countdown: keepWindow && isCountingDown,
+                permanent: keepWindow ? isPermanent : true,
+                releaseAt: keepWindow ? bookEl.dataset.timedRelease : null,
+                expiresAt: keepWindow ? bookEl.dataset.timedExpires : null,
+              });
+            },
+            { disabled: !canRemote, titleText: 'Push edits to live published book' }
+          )
+        );
+      }
+      if (isCountingDown) {
+        actionsEl.appendChild(
+          makeBtn(
+            'stop countdown',
+            () => {
+              void pushBookStateToWorker(bookEl, {
+                status: 'published',
+                countdown: false,
+                permanent: isPermanent,
+                releaseAt: inActive24h ? bookEl.dataset.timedRelease : null,
+                expiresAt: inActive24h ? bookEl.dataset.timedExpires : null,
+              });
+            },
+            { disabled: !canRemote }
+          )
+        );
+      }
+      if (inActive24h) {
+        actionsEl.appendChild(
+          makeBtn(
+            'permanent',
+            () => {
+              void pushBookStateToWorker(bookEl, {
+                status: 'published',
+                countdown: isCountingDown,
+                permanent: !isPermanent,
+                releaseAt: bookEl.dataset.timedRelease || null,
+                expiresAt: bookEl.dataset.timedExpires || null,
+              });
+            },
+            { pressed: isPermanent, disabled: !canRemote }
+          )
+        );
+      }
+      actionsEl.appendChild(
+        makeBtn(
+          'make private',
+          () => {
+            void pushBookStateToWorker(bookEl, {
+              status: 'private',
+              countdown: false,
+              permanent: false,
+              releaseAt: null,
+              expiresAt: null,
+            });
+          },
+          { disabled: !canRemote }
+        )
+      );
+      actionsEl.appendChild(
+        makeBtn(
+          'unpublish',
+          () => {
+            void unpublishBookFromWorker(bookEl);
+          },
+          { disabled: !canRemote }
+        )
+      );
+      metaEl.appendChild(actionsEl);
+    } else if (status === 'private') {
+      actionsEl.appendChild(
+        makeBtn(
+          'publish now',
+          () => {
+            void pushBookStateToWorker(bookEl, {
+              status: 'published',
+              countdown: false,
+              permanent: true,
+              releaseAt: null,
+              expiresAt: null,
+            });
+          },
+          { disabled: !canRemote }
+        )
+      );
+      actionsEl.appendChild(
+        makeBtn(
+          'unpublish',
+          () => {
+            void unpublishBookFromWorker(bookEl);
+          },
+          { disabled: !canRemote }
+        )
+      );
+      metaEl.appendChild(actionsEl);
+    }
+  }
+
+  function syncAllBookMetaUI() {
+    if (isSharePreview) return;
+    getBooks().forEach((b) => syncBookMetaUI(b));
+  }
+
+  let remoteStatusSyncDone = false;
+
+  async function syncRemoteBookStatusesFromWorker() {
+    if (isSharePreview || isOffline) return;
+    const user = cloud ? cloud.getCurrentUser() : null;
+    if (!user || !user.emailVerified) return;
+
+    try {
+      const data = await storage.fetchBookStatuses();
+      const remoteBooks = (data && data.books) || {};
+      const hiddenStatic = new Set(Array.isArray(data && data.hiddenStaticSlugs) ? data.hiddenStaticSlugs : []);
+      let changed = false;
+
+      for (const b of getBooks()) {
+        const slug = (b.dataset.publishSlug || getBookTitle(b) || '').trim();
+        if (!slug) continue;
+        const info = remoteBooks[slug];
+        if (info) {
+          if (info.status) {
+            if (getBookStatus(b) !== info.status) {
+              setBookStatus(b, info.status);
+              changed = true;
+            }
+          }
+          if (info.countdown) {
+            if (b.dataset.bookCountdown !== '1') {
+              b.dataset.bookCountdown = '1';
+              changed = true;
+            }
+          } else if (b.dataset.bookCountdown) {
+            delete b.dataset.bookCountdown;
+            changed = true;
+          }
+          if (info.permanent) {
+            if (b.dataset.bookPermanent !== '1') {
+              b.dataset.bookPermanent = '1';
+              changed = true;
+            }
+          } else if (b.dataset.bookPermanent) {
+            delete b.dataset.bookPermanent;
+            changed = true;
+          }
+          if (info.releaseAt && info.expiresAt) {
+            b.dataset.timedRelease = info.releaseAt;
+            b.dataset.timedExpires = info.expiresAt;
+          } else {
+            delete b.dataset.timedRelease;
+            delete b.dataset.timedExpires;
+          }
+          b.dataset.publishSlug = slug;
+          bookLastSyncedSig.set(b, getBookContentSignature(b));
+        } else if (hiddenStatic.has(slug) && getBookStatus(b) === 'published') {
+          setBookStatus(b, 'unpublished');
+          b.dataset.explicitUnpublished = '1';
+          changed = true;
+        }
+      }
+
+      // Ensure 261225 is staged on the Worker if it exists locally and hasn't been explicitly unpublished
+      const xmasBook = getBooks().find((b) => getBookTitle(b) === '261225');
+      if (
+        xmasBook &&
+        !remoteBooks['261225'] &&
+        xmasBook.dataset.explicitUnpublished !== '1' &&
+        !isBookContentEmpty(xmasBook)
+      ) {
+        const win = parseYYMMDDWindow('261225');
+        if (win && Date.now() < win.expiresMs) {
+          const st = Date.now() >= win.releaseMs ? 'published' : 'staged';
+          void pushBookStateToWorker(xmasBook, {
+            status: st,
+            countdown: xmasBook.dataset.bookCountdown !== '0',
+            permanent: xmasBook.dataset.bookPermanent === '1',
+            releaseAt: win.releaseIso,
+            expiresAt: win.expiresIso,
+            silent: true,
+          });
+        }
+      }
+
+      remoteStatusSyncDone = true;
+      syncTimedBookShelves({ persist: false });
+      snapshotBookSyncedSignatures();
+      syncAllBookMetaUI();
+      if (changed) {
+        replaceCurrentSnapshot({ immediateSave: true, syncCloud: true });
+      }
+    } catch (err) {
+      console.warn('Unable to sync remote book statuses:', err);
+    }
   }
 
   let publishBusy = false;
@@ -10867,6 +12178,9 @@
       const selectors = splitCssSelectors(selRaw);
       const isPlainClass = selectors.length === 1 && selectors[0] === clsToken;
       if (!byClass.has(cls)) byClass.set(cls, []);
+      if (selectors.every((s) => /:nth-child\(/i.test(s))) {
+        continue;
+      }
       if (isPlainClass) {
         byClass.get(cls).push(body);
       } else {
@@ -10903,7 +12217,10 @@
             subSels.push(sub);
           }
         }
-        if (subSels.length > 0) {
+        const isLevel3Only =
+          subSels.length > 0 &&
+          subSels.every((s) => /^(?::is\(img,\s*p\)|img|p|child|\*)$/i.test(s));
+        if (subSels.length > 0 && !isLevel3Only) {
           byClass.get(cls).push(`${subSels.join(', ')} {\n${body}\n}`);
         } else {
           byClass.get(cls).push(body);
@@ -10933,6 +12250,9 @@
     const pubBook = document.createElement('div');
     pubBook.className = ['book', 'published', ...bookCustomClasses].join(' ');
     pubBook.dataset.publishSlug = slug;
+    pubBook.dataset.bookTitle = slug;
+    pubBook.dataset.bookPermanent = '1';
+    setBookStatus(pubBook, 'published');
 
     const existingSigs = Array.from(rawBook.querySelectorAll(':scope > .signature:not(.newsignature)'));
     if (existingSigs.length > 0) {
@@ -10995,11 +12315,13 @@
 
     publishedSyncRunning = true;
     try {
-      const existingSlugs = new Set(
-        getBooks()
-          .map((b) => (b.dataset.publishSlug || '').trim())
-          .filter(Boolean)
-      );
+      const existingSlugs = new Set();
+      for (const b of getBooks()) {
+        const s = (b.dataset.publishSlug || '').trim();
+        const t = (b.dataset.bookTitle || '').trim();
+        if (s) existingSlugs.add(s);
+        if (t) existingSlugs.add(t);
+      }
 
       const newlyImportedBooks = [];
       const importBookRecord = (bookData) => {
@@ -11064,6 +12386,8 @@
         syncStorageFromBooks();
         syncBookButtons();
         setCurrentSignature();
+        snapshotBookSyncedSignatures();
+        syncAllBookMetaUI();
         replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
       }
       return importedCount;
@@ -11107,41 +12431,38 @@
     const inModalOverlay =
       document.body.classList.contains('backups-open') ||
       document.body.classList.contains('shares-open');
-    if (targetLoc === curLoc && !inModalOverlay) {
-      if (targetLoc === 'storage' && document.body.classList.contains('storage-class-filter')) {
+
+    if (targetLoc === 'storage' && curLoc === 'storage' && !inModalOverlay) {
+      if (document.body.classList.contains('storage-class-filter')) {
         closeStorageClassFilter();
-        locationSwitcher.classList.remove('open');
         hydrateActiveTray('storage');
         return;
       }
-      const willOpen = !locationSwitcher.classList.contains('open');
-      if (!willOpen && wasJustHoverOpened(locationSwitcher)) {
-        return;
-      }
-      if (willOpen) {
-        closeTopMenu();
-        closeNewDrawer();
-        closeClassesDrawer();
-      }
-      locationSwitcher.classList.toggle('open', willOpen);
+      closeStorageToSavedView();
       return;
     }
 
-    if (isBookShelfLocation(curLoc) && !inModalOverlay) {
-      lastBookShelf = curLoc;
-      if (targetLoc === 'storage') {
+    if (targetLoc === 'trash' && curLoc === 'trash' && !inModalOverlay) {
+      switchLocation('storage');
+      return;
+    }
+
+    if (targetLoc === curLoc && !inModalOverlay) {
+      return;
+    }
+
+    if (curLoc === 'home' && !inModalOverlay) {
+      if (targetLoc === 'storage' || targetLoc === 'trash') {
         captureStorageReturnState();
       }
     }
-    if (isBookShelfLocation(targetLoc)) {
-      lastBookShelf = targetLoc;
+    if (targetLoc === 'home') {
       storageReturnState = null;
     }
 
     resetCustomZoom({ preserveScroll: false });
 
     clearShiftToggle();
-    locationSwitcher.classList.remove('open');
     closePublishPrompt();
     closeTopMenu();
     closeNewDrawer();
@@ -11161,8 +12482,6 @@
     );
     if (targetLoc === 'storage') document.body.classList.add('storage-open');
     else if (targetLoc === 'trash') document.body.classList.add('trash-open');
-    else if (targetLoc === 'published') document.body.classList.add('published-open');
-    else if (targetLoc === 'private') document.body.classList.add('private-open');
 
     syncTimedBookShelves({ persist: true });
     syncViewModeButtons();
@@ -11171,7 +12490,7 @@
 
     if (targetLoc === 'storage' || targetLoc === 'trash') {
       if (targetLoc === 'storage') {
-        syncStorageShelfFilter(lastBookShelf);
+        syncStorageShelfFilter();
       }
       hydrateActiveTray(targetLoc);
       if (targetLoc === 'storage') {
@@ -11183,17 +12502,8 @@
       return;
     }
 
-    // Unified books / published / private shelf activation
     setViewMode(determineInitialViewMode());
     syncClassSelectionUI();
-    if (targetLoc === 'published') {
-      syncPublishedBooksFromGitHub().then((count) => {
-        if (count > 0 && isPublishedView()) {
-          setViewMode(determineInitialViewMode());
-          syncClassSelectionUI();
-        }
-      });
-    }
   }
 
   function canPasteAt(position = 'after') {
@@ -11382,7 +12692,11 @@
     toggleActiveClass: {
       canRun: () => !isSharePreview && !isOverlayOpen() && isClassMode() && canToggleActiveClass(),
       run() {
-        return toggleActiveClassOnElements();
+        const applied = toggleActiveClassOnElements();
+        if (applied && selectedEls.some((el) => booksContainer.contains(el))) {
+          clearSelectionKeepCursor({ preserveToggleCycle: true });
+        }
+        return applied;
       },
     },
     togglePageNumbers: {
@@ -11416,9 +12730,6 @@
     return Boolean(cmd.run(ctx));
   }
 
-  bindActionButton(homeBtn, () => runCommand('switchLocation', { location: 'home' }));
-  bindActionButton(publishedBtn, () => runCommand('switchLocation', { location: 'published' }));
-  bindActionButton(privateBtn, () => runCommand('switchLocation', { location: 'private' }));
   bindActionButton(undoBtn, () => runCommand('undo'));
   bindActionButton(redoBtn, () => runCommand('redo'));
   bindActionButton(newBookBtn, (e) =>
@@ -11604,8 +12915,12 @@
           b.querySelectorAll('.page:not(.ghost)').forEach((p) => candidates.push(p));
         });
       } else {
-        const wantImg = !targetInfo || targetInfo.targets.length === 0 || targetInfo.targets.includes('img');
-        const wantP = !targetInfo || targetInfo.targets.length === 0 || targetInfo.targets.includes('p');
+        const wantAll =
+          !targetInfo ||
+          targetInfo.targets.length === 0 ||
+          targetInfo.targets.includes('child');
+        const wantImg = wantAll || targetInfo.targets.includes('img');
+        const wantP = wantAll || targetInfo.targets.includes('p');
         scopedBooks.forEach((b) => {
           if (wantImg) b.querySelectorAll('.page:not(.ghost) > img').forEach((img) => candidates.push(img));
           if (wantP) b.querySelectorAll(`.page:not(.ghost) > ${INPUT_SELECTOR}`).forEach((p) => candidates.push(p));
@@ -11771,6 +13086,9 @@
           createdGroup = document.createElement('div');
           createdGroup.className = 'storage-group';
           createdGroup.dataset.shelf = getStorageScopeShelf();
+          if (storageKevinActive || ordered.some((el) => isExternalGalleryStorageItem(el))) {
+            createdGroup.dataset.extSource = 'kevin';
+          }
           ordered[0].before(createdGroup);
           for (const el of ordered) {
             if (el.classList.contains('storage-group')) {
@@ -12002,17 +13320,46 @@
   }
 
   async function materializeExternalClipboardImages(extImgs) {
+    const fileItems = extImgs.filter((item) => item.type === 'file' && item.file);
+    const savedByFile = new Map();
+    if (fileItems.length > 0) {
+      const readResults = await Promise.allSettled(
+        fileItems.map(async (item) => {
+          const buffer = await item.file.arrayBuffer();
+          if (!buffer || buffer.byteLength === 0) throw new Error('Empty image file');
+          const blob = new Blob([buffer], { type: item.file.type || '' });
+          try {
+            Object.defineProperty(blob, 'name', {
+              value: item.file.name || '',
+              configurable: true,
+            });
+          } catch (_) {}
+          return { item, blob };
+        })
+      );
+      for (const res of readResults) {
+        if (res.status !== 'fulfilled') continue;
+        try {
+          const saved = await storage.saveBlob(res.value.blob, { deferUpload: true });
+          savedByFile.set(res.value.item, saved);
+        } catch (err) {
+          console.warn('Failed to save pasted image locally:', err);
+        }
+      }
+    }
+
     const imgNodes = [];
     for (const item of extImgs) {
       if (item.type === 'file') {
-        const saved = await storage.saveBlob(item.file);
+        const saved = savedByFile.get(item);
+        if (!saved) continue;
         imgNodes.push(
           createImgElement({
             imgId: saved.imgId,
             url: saved.url,
             r2Url: saved.r2Url || null,
             r2Key: saved.r2Key || null,
-            filename: saved.filename || item.file.name || '',
+            filename: saved.filename || (item.file && item.file.name) || '',
           })
         );
       } else {
@@ -12319,6 +13666,10 @@
   bindActionButton(deleteBtn, () => runCommand('delete'));
   bindActionButton(trashBtn, () => runCommand('switchLocation', { location: 'trash' }));
   bindActionButton(storageBtn, () => runCommand('switchLocation', { location: 'storage' }));
+  bindActionButton(kevinBtn, () => {
+    if (!document.body.classList.contains('storage-open')) return;
+    setStorageKevinActive(!storageKevinActive);
+  });
 
   let backupsBusy = false;
 
@@ -13288,24 +14639,21 @@
     }
     if (!insertTarget) return;
 
-    const entries = [];
-    for (const file of files) {
-      const saved = await storage.saveBlob(file);
-      entries.push({
-        kind: 'img',
-        imgId: saved.imgId,
-        url: saved.url,
-        r2Url: saved.r2Url || null,
-        r2Key: saved.r2Key || null,
-        filename: saved.filename || file.name || '',
-      });
-    }
-    if (
-      entries.length > 0 &&
-      (insertTarget === storageContainer || booksContainer.contains(insertTarget))
-    ) {
-      insertDroppedEntriesAtTarget(insertTarget, entries, pos, beforeNode);
-      if (uploadedFromTrash && insertTarget === storageContainer) {
+    const entries = await saveImageFilesLocallyUpfront(files);
+    if (entries.length > 0) {
+      const liveTarget =
+        insertTarget === storageContainer ||
+        insertTarget === booksContainer ||
+        booksContainer.contains(insertTarget) ||
+        storageContainer.contains(insertTarget)
+          ? insertTarget
+          : uploadedFromTrash
+            ? storageContainer
+            : booksContainer;
+      const safeBefore =
+        beforeNode && liveTarget.contains && liveTarget.contains(beforeNode) ? beforeNode : null;
+      insertDroppedEntriesAtTarget(liveTarget, entries, pos, safeBefore);
+      if (uploadedFromTrash && liveTarget === storageContainer) {
         switchLocation('storage');
       }
     }
@@ -13340,61 +14688,222 @@
     }
   });
 
-  emptyTrashBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    if (emptyTrashBusy) return;
-    const trashedImgs = Array.from(trashContainer.querySelectorAll(':scope > img'));
-    if (trashedImgs.length === 0) return;
+  let importR2Busy = false;
+  let r2ImportedUid = null;
+  let r2ImportGeneration = 0;
+  const recentlyDeletedR2Keys = new Set();
+  let emptyTrashFeedbackTimer = null;
+
+  function scrubDeletedImagesFromTrashHistory(removedImgs) {
+    if (!Array.isArray(removedImgs) || removedImgs.length === 0) return;
+    const removedKeys = new Set();
+    const removedUrls = new Set();
+    const removedIds = new Set();
+    const removedExtKeys = new Set();
+    for (const img of removedImgs) {
+      const key = resolveImgR2Key(img);
+      if (key) removedKeys.add(key);
+      if (img.dataset && img.dataset.r2Url) removedUrls.add(img.dataset.r2Url);
+      if (img.dataset && img.dataset.imgId) removedIds.add(img.dataset.imgId);
+      const extKey = resolveImgExtKey(img);
+      if (extKey) removedExtKeys.add(extKey);
+    }
+    if (
+      removedKeys.size === 0 &&
+      removedUrls.size === 0 &&
+      removedIds.size === 0 &&
+      removedExtKeys.size === 0
+    ) {
+      return;
+    }
+
+    for (const snap of history) {
+      if (!snap || typeof snap.trashHTML !== 'string' || !snap.trashHTML) continue;
+      const temp = inertDoc.createElement('div');
+      temp.innerHTML = snap.trashHTML;
+      let changed = false;
+      temp.querySelectorAll('img').forEach((el) => {
+        const k = resolveImgR2Key(el);
+        const ek = resolveImgExtKey(el);
+        if (
+          (k && removedKeys.has(k)) ||
+          (el.dataset.r2Url && removedUrls.has(el.dataset.r2Url)) ||
+          (el.dataset.imgId && removedIds.has(el.dataset.imgId)) ||
+          (ek && removedExtKeys.has(ek))
+        ) {
+          el.remove();
+          changed = true;
+        }
+      });
+      if (changed) {
+        snap.trashHTML = temp.innerHTML;
+      }
+    }
+  }
+
+  async function permanentlyDeleteTrashedImages(rawTargetImgs, { updateCursor = false } = {}) {
+    if (emptyTrashBusy) return false;
+    const targetImgs = (Array.isArray(rawTargetImgs) ? rawTargetImgs : []).filter(
+      (img) => img && img.tagName === 'IMG' && trashContainer.contains(img)
+    );
+    if (targetImgs.length === 0) return false;
+
+    if (emptyTrashFeedbackTimer) {
+      clearTimeout(emptyTrashFeedbackTimer);
+      emptyTrashFeedbackTimer = null;
+    }
 
     emptyTrashBusy = true;
     emptyTrashBtn.disabled = true;
     emptyTrashBtn.textContent = '...';
+    r2ImportGeneration++;
+
+    let failedCount = 0;
 
     try {
       const activeR2Keys = new Set();
-      booksContainer.querySelectorAll('img[data-r2-key]').forEach((img) => {
-        if (img.dataset.r2Key) activeR2Keys.add(img.dataset.r2Key);
+      booksContainer.querySelectorAll('img').forEach((img) => {
+        const k = resolveImgR2Key(img);
+        if (k) activeR2Keys.add(k);
       });
-      storageContainer.querySelectorAll('img[data-r2-key]').forEach((img) => {
-        if (img.dataset.r2Key) activeR2Keys.add(img.dataset.r2Key);
+      storageContainer.querySelectorAll('img').forEach((img) => {
+        const k = resolveImgR2Key(img);
+        if (k) activeR2Keys.add(k);
       });
 
-      const keysToDelete = new Set();
-      for (const img of trashedImgs) {
-        const key = img.dataset.r2Key;
-        if (key && !activeR2Keys.has(key)) keysToDelete.add(key);
+      const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
+      const currentUid = user && user.emailVerified ? user.uid : '';
+      const canReachR2 = Boolean(currentUid) && !isOffline && (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+      const keysToDelete = [];
+      const keysToDeleteSet = new Set();
+      const failedKeys = new Set();
+
+      for (const img of targetImgs) {
+        const key = resolveImgR2Key(img);
+        if (!key || activeR2Keys.has(key)) continue;
+        if (!canReachR2) {
+          failedKeys.add(key);
+          continue;
+        }
+        // Only delete objects owned by the signed-in user; shared images from another uid cannot be deleted from their bucket prefix
+        if (!key.startsWith(`${currentUid}/`)) continue;
+        if (!keysToDeleteSet.has(key)) {
+          keysToDeleteSet.add(key);
+          keysToDelete.push(key);
+        }
       }
 
-      for (const key of keysToDelete) {
-        await storage.deleteFromR2(key);
+      const deletedKeys = new Set();
+      if (keysToDelete.length > 0) {
+        let nextIdx = 0;
+        const concurrency = Math.min(6, keysToDelete.length);
+        const worker = async () => {
+          while (nextIdx < keysToDelete.length) {
+            const key = keysToDelete[nextIdx++];
+            const ok = await storage.deleteFromR2(key);
+            if (ok) {
+              deletedKeys.add(key);
+              recentlyDeletedR2Keys.add(key);
+            } else {
+              failedKeys.add(key);
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
       }
 
-      recordChange(() => {
-        if (selectedEls.some((el) => trashContainer.contains(el))) setSelected(null);
-        trashContainer.replaceChildren(emptyTrashBtn);
+      r2ImportGeneration++;
+      failedCount = failedKeys.size;
+
+      const removableImgs = targetImgs.filter((img) => {
+        const key = resolveImgR2Key(img);
+        if (!key || activeR2Keys.has(key)) return true;
+        if (failedKeys.has(key)) return false;
+        if (currentUid && !key.startsWith(`${currentUid}/`)) return true;
+        return deletedKeys.has(key);
       });
-      storage.gcOrphanedImages(document.body, history, clipboardPool, saveToDB);
-      refreshR2Usage();
+
+      if (removableImgs.length > 0) {
+        const removableSet = new Set(removableImgs);
+        const allBefore = Array.from(trashContainer.querySelectorAll(':scope > img'));
+        const firstIdx = Math.min(
+          ...removableImgs.map((t) => allBefore.indexOf(t)).filter((i) => i >= 0)
+        );
+        const remaining = allBefore.filter((img) => !removableSet.has(img));
+
+        recordChange(() => {
+          if (updateCursor) {
+            clearSelectionKeepCursor();
+          } else if (selectedEls.some((el) => removableSet.has(el) || trashContainer.contains(el))) {
+            setSelected(null);
+          }
+          removableImgs.forEach((img) => img.remove());
+          if (updateCursor) {
+            const nextImg = remaining[Math.min(firstIdx, remaining.length - 1)] || null;
+            if (nextImg && trashContainer.contains(nextImg)) {
+              setOverlayCursor(nextImg);
+            }
+          }
+        });
+
+        scrubDeletedImagesFromTrashHistory(removableImgs);
+        if (saveTimer) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+        }
+        await saveToDB().catch(() => {});
+        const flushPromise = flushCloudSync();
+        if (flushPromise && typeof flushPromise.then === 'function') {
+          await flushPromise.catch(() => {});
+        }
+        void storage.gcOrphanedImages(document.body, history, clipboardPool, saveToDB);
+        refreshR2Usage();
+      }
+
+      if (failedCount > 0) {
+        console.warn(
+          `Empty trash kept ${failedCount} image(s) in trash because R2 deletion did not complete.`
+        );
+      }
+
+      return removableImgs.length > 0;
     } finally {
-      emptyTrashBtn.textContent = 'empty trash';
       emptyTrashBusy = false;
+      if (failedCount > 0) {
+        emptyTrashBtn.textContent = `retry (${failedCount})`;
+        emptyTrashFeedbackTimer = setTimeout(() => {
+          emptyTrashFeedbackTimer = null;
+          if (!emptyTrashBusy) emptyTrashBtn.textContent = 'empty trash';
+        }, 2500);
+      } else {
+        emptyTrashBtn.textContent = 'empty trash';
+      }
       syncSelectionActionsUI();
     }
+  }
+
+  emptyTrashBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const trashedImgs = Array.from(trashContainer.querySelectorAll(':scope > img'));
+    if (trashedImgs.length === 0) return;
+    await permanentlyDeleteTrashedImages(trashedImgs, { updateCursor: false });
   });
 
-  let importR2Busy = false;
-  let r2ImportedUid = null;
-
   async function importR2ImagesIntoStorage({ silent = true } = {}) {
-    if (isSharePreview || importR2Busy) return 0;
+    if (isSharePreview || importR2Busy || emptyTrashBusy) return 0;
     if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0;
     const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
     if (!user || !user.emailVerified) return 0;
 
     importR2Busy = true;
+    const startGen = r2ImportGeneration;
 
     try {
       const result = await storage.listR2Images();
+      if (emptyTrashBusy || r2ImportGeneration !== startGen) {
+        return 0;
+      }
       const r2Images = result && Array.isArray(result.images) ? result.images : [];
       r2ImportedUid = user.uid;
 
@@ -13403,6 +14912,9 @@
 
       const toAdd = [];
       for (const item of r2Images) {
+        if (item.key && recentlyDeletedR2Keys.has(item.key)) {
+          continue;
+        }
         const probe = { dataset: { r2Url: item.url, r2Key: item.key } };
         const existingStorage = storageIdx.find(probe);
         if (existingStorage) {
@@ -13506,6 +15018,7 @@
     ) {
       closeNewDrawer();
     }
+    if (e.target && e.target.closest && e.target.closest('.book-meta')) return;
     if (isTouchEmulatedMouseEvent(e)) return;
     if (e.button !== 0 || isTextInsertionMode()) return;
 
@@ -13673,7 +15186,8 @@
         toolsContainer.contains(targetNode) ||
         bottomDock.contains(targetNode) ||
         backupsContainer.contains(targetNode) ||
-        sharesContainer.contains(targetNode))
+        sharesContainer.contains(targetNode) ||
+        (targetNode.closest && targetNode.closest('.book-meta')))
     ) {
       return;
     }
@@ -13881,6 +15395,7 @@
 
   booksContainer.addEventListener('dblclick', (e) => {
     if (isClassMode()) return;
+    if (e.target && e.target.closest && e.target.closest('.book-meta')) return;
     if (isBookMode()) {
       const hitTarget = getTargetAtPoint(e.clientX, e.clientY, { hasModifier: false, allowCycle: false });
       const bookEl =
@@ -14004,6 +15519,7 @@
       } else if (selectedEl !== target) {
         target.contentEditable = 'false';
         syncBookButtons();
+        trackPublishedAndStagedBookEdits();
         scheduleSaveToDB();
       }
     }
@@ -14013,6 +15529,7 @@
     const inputEl = e.target && e.target.closest ? e.target.closest(INPUT_SELECTOR) : null;
     if (inputEl && !checkForImgSrc(inputEl)) {
       syncBookButtons();
+      trackPublishedAndStagedBookEdits();
       scheduleSaveToDB();
     }
   });
@@ -14023,6 +15540,7 @@
       classEl.dataset.cssText = readUserClassEditorCss(classEl);
       syncUserClassStyles();
       syncBookButtons();
+      trackPublishedAndStagedBookEdits();
       scheduleSaveToDB();
     }
   });
@@ -14090,13 +15608,19 @@
       if (extImgs.length > 0) {
         e.preventDefault();
         setWritable(null);
-        materializeExternalClipboardImages(extImgs).then((imgNodes) => {
-          pasteImagesAsPages(activeInput, imgNodes, {
-            position: 'after',
-            preserveEmptySelection: true,
-            hasExplicitSelection: true,
-          });
-        });
+        materializeExternalClipboardImages(extImgs)
+          .then((imgNodes) => {
+            if (imgNodes.length === 0) return;
+            pasteImagesAsPages(activeInput, imgNodes, {
+              position: 'after',
+              preserveEmptySelection: true,
+              hasExplicitSelection: true,
+            });
+            if (imgNodes.some((n) => n.dataset && n.dataset.imgId && !n.dataset.r2Url)) {
+              enqueueBackgroundR2Upload();
+            }
+          })
+          .catch((err) => console.warn('Paste image failed:', err));
         return;
       }
 
@@ -14143,18 +15667,24 @@
     const extImgs = extractExternalImagesFromClipboard(dt);
     if (extImgs.length > 0) {
       e.preventDefault();
-      materializeExternalClipboardImages(extImgs).then((imgNodes) => {
-        if (
-          pasteImagesAsPages(target, imgNodes, {
-            position: effectivePosition,
-            preserveEmptySelection: !hasExplicitSelection,
-            hasExplicitSelection,
-          }) &&
-          forceBefore
-        ) {
-          setBeforeFirst(false);
-        }
-      });
+      materializeExternalClipboardImages(extImgs)
+        .then((imgNodes) => {
+          if (imgNodes.length === 0) return;
+          if (
+            pasteImagesAsPages(target, imgNodes, {
+              position: effectivePosition,
+              preserveEmptySelection: !hasExplicitSelection,
+              hasExplicitSelection,
+            }) &&
+            forceBefore
+          ) {
+            setBeforeFirst(false);
+          }
+          if (imgNodes.some((n) => n.dataset && n.dataset.imgId && !n.dataset.r2Url)) {
+            enqueueBackgroundR2Upload();
+          }
+        })
+        .catch((err) => console.warn('Paste image failed:', err));
       return;
     }
 
@@ -14414,9 +15944,22 @@
         ? 'after'
         : getHalfAtPoint(target, x, y, toStorage);
 
-    extractDroppedEntries(e.dataTransfer).then((entries) => {
-      if (entries.length > 0) insertDroppedEntriesAtTarget(target, entries, pos, beforeNode);
-    });
+    extractDroppedEntries(e.dataTransfer)
+      .then((entries) => {
+        if (entries.length === 0) return;
+        const targetAlive =
+          target === booksContainer ||
+          target === storageContainer ||
+          booksContainer.contains(target) ||
+          storageContainer.contains(target);
+        const liveTarget = targetAlive ? target : toStorage ? storageContainer : booksContainer;
+        const safeBefore =
+          beforeNode && liveTarget.contains && liveTarget.contains(beforeNode) ? beforeNode : null;
+        insertDroppedEntriesAtTarget(liveTarget, entries, pos, safeBefore);
+      })
+      .catch((err) => {
+        console.warn('Drop import failed:', err);
+      });
   });
 
   // Keyboard shortcuts
@@ -14930,6 +16473,7 @@
       if (r2ImportedUid !== user.uid) {
         void importR2ImagesIntoStorage({ silent: true });
       }
+      void syncPublishedBooksFromGitHub().then(() => syncRemoteBookStatusesFromWorker());
     } catch (err) {
       syncedUid = null;
       if (
@@ -14989,11 +16533,17 @@
     }
     syncHistoryButtonsUI();
     syncSelectionActionsUI();
+    snapshotBookSyncedSignatures();
+    syncAllBookMetaUI();
 
     localBootDone = true;
     void storage.optimizeStoredImages([booksContainer, storageContainer, trashContainer]);
     const currentUser = cloud ? cloud.getCurrentUser() : null;
-    if (currentUser) syncWithCloudOnSignIn(currentUser);
+    if (currentUser) {
+      syncWithCloudOnSignIn(currentUser);
+    } else if (!isSharePreview) {
+      void syncPublishedBooksFromGitHub();
+    }
   });
 
   let r2PollTimer = null;
@@ -15240,11 +16790,14 @@
           sharesBtn.style.display = '';
           backupsBtn.style.display = '';
           startR2Polling();
+          syncAllBookMetaUI();
           syncWithCloudOnSignIn(user);
         } else {
           syncedUid = null;
           syncingUid = null;
           r2ImportedUid = null;
+          r2ImportGeneration++;
+          recentlyDeletedR2Keys.clear();
           authBtn.textContent = 'sign in';
           authBtn.title = 'Sign in with Google';
           shareBtn.style.display = 'none';
@@ -15255,6 +16808,7 @@
           closeSharesOverlay();
           closePublishPrompt();
           stopR2Polling();
+          syncAllBookMetaUI();
         }
       })
       .then(() => {

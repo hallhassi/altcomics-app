@@ -24,6 +24,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSectionId(id) {
+      return id is string && id.size() <= 32 && id in ['storage', 'trash', 'classes'];
+    }
+
     function isValidShareId(id) {
       return id is string && id.size() >= 12 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -44,17 +48,58 @@ service cloud.firestore {
       return val is string && val.size() <= 32 && val in ['auto', 'manual', 'pre-restore', 'pre-sync'];
     }
 
+    function isValidBookIdList(val) {
+      return val is list
+        && val.size() <= 500
+        && (val.size() == 0 || (val[0] is string && isValidId(val[0])));
+    }
+
     // Validation Blueprint: Workspace (synced with firebase-blueprint.json)
     function isValidWorkspace(data) {
       return data.keys().hasAll(['ownerId', 'booksHtml', 'classesHtml', 'colorScheme', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'booksHtml', 'classesHtml', 'storageHtml', 'trashHtml', 'colorScheme', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'booksHtml',
+          'classesHtml',
+          'storageHtml',
+          'trashHtml',
+          'bookIds',
+          'splitVersion',
+          'colorScheme',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.booksHtml is string && data.booksHtml.size() <= 500000
         && data.classesHtml is string && data.classesHtml.size() <= 50000
         && (!('storageHtml' in data) || (data.storageHtml is string && data.storageHtml.size() <= 320000))
         && (!('trashHtml' in data) || (data.trashHtml is string && data.trashHtml.size() <= 150000))
+        && (!('bookIds' in data) || isValidBookIdList(data.bookIds))
+        && (!('splitVersion' in data) || (data.splitVersion is int && data.splitVersion >= 1 && data.splitVersion <= 10))
         && isValidColorScheme(data.colorScheme)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: WorkspaceBook (synced with firebase-blueprint.json)
+    function isValidWorkspaceBook(data) {
+      return data.keys().hasAll(['ownerId', 'html', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'html', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.html is string && data.html.size() <= 400000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: WorkspaceSection (synced with firebase-blueprint.json)
+    function isValidWorkspaceSection(data) {
+      return data.keys().hasAll(['ownerId', 'html', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'html', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.html is string && data.html.size() <= 350000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -111,13 +156,120 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['booksHtml', 'classesHtml', 'storageHtml', 'trashHtml', 'colorScheme', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'booksHtml',
+            'classesHtml',
+            'storageHtml',
+            'trashHtml',
+            'bookIds',
+            'splitVersion',
+            'colorScheme',
+            'updatedAt'
+          ])
         );
 
       allow delete: if isAllowedOwner()
         && isValidId(userId)
         && userId == request.auth.uid
         && existing().ownerId == request.auth.uid;
+
+      // Split per-book documents
+      match /books/{bookId} {
+        allow get: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidId(bookId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow list: if isAllowedOwner()
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidId(bookId)
+          && userId == request.auth.uid
+          && isValidWorkspaceBook(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow update: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidId(bookId)
+          && userId == request.auth.uid
+          && isValidWorkspaceBook(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['html', 'updatedAt'])
+          )
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow delete: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidId(bookId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+      }
+
+      // Split independent workspace sections (storage, trash, classes)
+      match /sections/{sectionId} {
+        allow get: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidSectionId(sectionId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow list: if isAllowedOwner()
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidSectionId(sectionId)
+          && userId == request.auth.uid
+          && isValidWorkspaceSection(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow update: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidSectionId(sectionId)
+          && userId == request.auth.uid
+          && isValidWorkspaceSection(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['html', 'updatedAt'])
+          )
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+
+        allow delete: if isAllowedOwner()
+          && isValidId(userId)
+          && isValidSectionId(sectionId)
+          && userId == request.auth.uid
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/workspaces/$(userId))
+          && get(/databases/$(database)/documents/workspaces/$(userId)).data.ownerId == request.auth.uid;
+      }
 
       // Immutable timestamped backup snapshots of the parent workspace
       match /revisions/{revisionId} {

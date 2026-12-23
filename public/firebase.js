@@ -1,6 +1,7 @@
 (() => {
   const FIREBASE_VERSION = '11.4.0';
   const CDN_BASE = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
+  const DEFAULT_WORKER_URL = 'https://altcomics-r2-worker.blaiselarmee.workers.dev';
 
   // Blueprint volumetric & regex constraints (synced verbatim with firebase-blueprint.json)
   const LIMITS = {
@@ -9,6 +10,11 @@
     STORAGE_HTML_MAX: 320000,
     TRASH_HTML_MAX: 150000,
     BOOK_HTML_MAX: 400000,
+    SECTION_HTML_MAX: 350000,
+    R2_BOOKS_HTML_MAX: 2000000,
+    R2_CLASSES_HTML_MAX: 200000,
+    R2_STORAGE_HTML_MAX: 1500000,
+    R2_TRASH_HTML_MAX: 500000,
     CLASSES_CSS_MAX: 50000,
     TITLE_MAX: 120,
     ID_MAX: 128,
@@ -20,6 +26,8 @@
     IMAGE_COUNT_MAX: 5000,
   };
 
+  const SPLIT_VERSION = 2;
+  const SECTION_IDS = ['storage', 'trash', 'classes'];
   const VALID_REVISION_REASONS = new Set(['auto', 'manual', 'pre-restore', 'pre-sync']);
 
   const OperationType = {
@@ -37,10 +45,71 @@
   let db = null;
   let googleProvider = null;
   let initPromise = null;
+
+  // Primary R2 workspace sync state (null = untested, true = R2 active, false = fallback to Firestore)
+  let r2WorkspaceSupported = null;
+  let lastSavedR2Fingerprint = null;
+
+  // Fallback per-document Firestore sync tracking (used only if Worker hasn't been redeployed with /workspace yet)
   let workspaceExists = false;
-  let lastSavedFingerprint = null;
+  let workspaceSplitVersion = 0;
+  let lastSavedMetaFingerprint = null;
+  let existingBookIds = new Set();
+  let lastSavedBookHtml = new Map();
+  let existingSections = new Set();
+  let lastSavedSectionHtml = new Map();
+
   let lastRevisionFingerprint = null;
   let lastRevisionAt = 0;
+  let knownRevisionCount = null;
+
+  function resetSyncTracking() {
+    r2WorkspaceSupported = null;
+    lastSavedR2Fingerprint = null;
+    workspaceExists = false;
+    workspaceSplitVersion = 0;
+    lastSavedMetaFingerprint = null;
+    existingBookIds = new Set();
+    lastSavedBookHtml = new Map();
+    existingSections = new Set();
+    lastSavedSectionHtml = new Map();
+    lastRevisionFingerprint = null;
+    lastRevisionAt = 0;
+    knownRevisionCount = null;
+  }
+
+  function getWorkerUrl() {
+    const raw =
+      (window.BookApp && typeof window.BookApp.r2WorkerUrl === 'string' && window.BookApp.r2WorkerUrl.trim()) ||
+      DEFAULT_WORKER_URL;
+    return raw.replace(/\/+$/, '');
+  }
+
+  async function workerAuthedFetch(path, { method = 'GET', body = null } = {}) {
+    const user = auth ? auth.currentUser : null;
+    if (!user || !user.emailVerified) return null;
+    const token = await user.getIdToken();
+    const headers = {
+      Authorization: `Bearer ${token}`,
+    };
+    const initOpts = {
+      method,
+      headers,
+      cache: 'no-store',
+    };
+    if (body !== null) {
+      headers['Content-Type'] = 'application/json';
+      initOpts.body = JSON.stringify(body);
+    }
+    return fetch(`${getWorkerUrl()}${path}`, initOpts);
+  }
+
+  function wrapTimestampMs(ms) {
+    const safeMs = Number.isFinite(Number(ms)) ? Number(ms) : 0;
+    return {
+      toMillis: () => safeMs,
+    };
+  }
 
   function handleFirestoreError(error, operationType, path) {
     const user = auth ? auth.currentUser : null;
@@ -87,6 +156,50 @@
       id.length <= LIMITS.ID_MAX &&
       LIMITS.ID_PATTERN.test(id)
     );
+  }
+
+  function sanitizeBookDocId(raw, fallbackIndex) {
+    const cleaned = String(raw || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64);
+    if (cleaned && isValidId(cleaned)) return cleaned;
+    return `book_${fallbackIndex}`;
+  }
+
+  function splitBooksHtmlToDocs(booksHtml) {
+    const html = typeof booksHtml === 'string' ? booksHtml : '';
+    if (!html.trim()) return [];
+    const inertDoc = document.implementation.createHTMLDocument('');
+    const wrapper = inertDoc.createElement('div');
+    wrapper.innerHTML = html;
+    const bookEls = Array.from(wrapper.children).filter((el) => el.classList && el.classList.contains('book'));
+    const usedIds = new Set();
+    const docs = [];
+
+    for (let i = 0; i < bookEls.length && docs.length < LIMITS.BOOK_COUNT_MAX; i++) {
+      const bookEl = bookEls[i];
+      const rawId =
+        bookEl.getAttribute('data-book-id') ||
+        (bookEl.getAttribute('data-publish-slug') ? `book_${bookEl.getAttribute('data-publish-slug')}` : '') ||
+        (bookEl.getAttribute('data-book-title') ? `book_${bookEl.getAttribute('data-book-title')}` : '');
+      const baseId = sanitizeBookDocId(rawId, i);
+      let id = baseId;
+      let suffix = 2;
+      while (usedIds.has(id)) {
+        id = `${baseId.slice(0, 56)}_${suffix++}`;
+      }
+      usedIds.add(id);
+      if (bookEl.getAttribute('data-book-id') !== id) {
+        bookEl.setAttribute('data-book-id', id);
+      }
+      docs.push({
+        id,
+        html: truncateHtml(bookEl.outerHTML, LIMITS.BOOK_HTML_MAX),
+      });
+    }
+    return docs;
   }
 
   function generateShareId() {
@@ -220,10 +333,7 @@
     await ensureInitialized();
     return sdk.authMod.onAuthStateChanged(auth, (user) => {
       if (!user) {
-        workspaceExists = false;
-        lastSavedFingerprint = null;
-        lastRevisionFingerprint = null;
-        lastRevisionAt = 0;
+        resetSyncTracking();
       }
       if (onAuthChange) onAuthChange({ user, authReady: true });
     });
@@ -236,10 +346,7 @@
 
   async function signOut() {
     await ensureInitialized();
-    workspaceExists = false;
-    lastSavedFingerprint = null;
-    lastRevisionFingerprint = null;
-    lastRevisionAt = 0;
+    resetSyncTracking();
     return sdk.authMod.signOut(auth);
   }
 
@@ -253,43 +360,184 @@
     return auth.currentUser.getIdToken(forceRefresh);
   }
 
-  async function loadWorkspace() {
-    await ensureInitialized();
-    const user = auth.currentUser;
-    if (!user || !isValidId(user.uid)) return null;
-
+  async function loadWorkspaceFromFirestore(user) {
     const path = `workspaces/${user.uid}`;
     try {
       const snap = await sdk.fsMod.getDoc(sdk.fsMod.doc(db, 'workspaces', user.uid));
       if (!snap.exists()) {
         workspaceExists = false;
-        lastSavedFingerprint = null;
+        workspaceSplitVersion = 0;
         return { exists: false, data: null };
       }
       const data = snap.data();
       workspaceExists = true;
-      lastSavedFingerprint = JSON.stringify({
-        booksHtml: data.booksHtml || '',
-        classesHtml: data.classesHtml || '',
-        storageHtml: data.storageHtml || '',
-        trashHtml: data.trashHtml || '',
-        colorScheme: normalizeColorScheme(data.colorScheme),
-      });
+      const splitVer = typeof data.splitVersion === 'number' ? data.splitVersion : 1;
+      workspaceSplitVersion = splitVer;
+
+      if (splitVer >= SPLIT_VERSION) {
+        const booksCol = sdk.fsMod.collection(db, 'workspaces', user.uid, 'books');
+        const sectionsCol = sdk.fsMod.collection(db, 'workspaces', user.uid, 'sections');
+        const [booksSnap, sectionsSnap] = await Promise.all([
+          sdk.fsMod.getDocs(
+            sdk.fsMod.query(
+              booksCol,
+              sdk.fsMod.where('ownerId', '==', user.uid),
+              sdk.fsMod.limit(LIMITS.BOOK_COUNT_MAX)
+            )
+          ),
+          sdk.fsMod.getDocs(
+            sdk.fsMod.query(sectionsCol, sdk.fsMod.where('ownerId', '==', user.uid), sdk.fsMod.limit(10))
+          ),
+        ]);
+
+        existingBookIds = new Set();
+        lastSavedBookHtml = new Map();
+        const bookMap = new Map();
+        booksSnap.forEach((docSnap) => {
+          const docData = docSnap.data();
+          const html = typeof docData.html === 'string' ? docData.html : '';
+          existingBookIds.add(docSnap.id);
+          lastSavedBookHtml.set(docSnap.id, html);
+          bookMap.set(docSnap.id, html);
+        });
+
+        existingSections = new Set();
+        lastSavedSectionHtml = new Map();
+        sectionsSnap.forEach((docSnap) => {
+          if (!SECTION_IDS.includes(docSnap.id)) return;
+          const docData = docSnap.data();
+          const html = typeof docData.html === 'string' ? docData.html : '';
+          existingSections.add(docSnap.id);
+          lastSavedSectionHtml.set(docSnap.id, html);
+        });
+
+        const orderedBookIds = Array.isArray(data.bookIds)
+          ? data.bookIds.filter((id) => typeof id === 'string' && bookMap.has(id))
+          : [];
+        const seen = new Set(orderedBookIds);
+        for (const id of bookMap.keys()) {
+          if (!seen.has(id)) orderedBookIds.push(id);
+        }
+
+        const booksHtml = orderedBookIds.map((id) => bookMap.get(id) || '').join('');
+        const storageHtml = lastSavedSectionHtml.get('storage') || '';
+        const trashHtml = lastSavedSectionHtml.get('trash') || '';
+        const classesHtml = lastSavedSectionHtml.get('classes') || '';
+        const cleanScheme = normalizeColorScheme(data.colorScheme);
+
+        lastSavedMetaFingerprint = JSON.stringify({
+          colorScheme: cleanScheme,
+          bookIds: orderedBookIds,
+          splitVersion: SPLIT_VERSION,
+        });
+
+        return {
+          exists: true,
+          data: {
+            ...data,
+            booksHtml,
+            classesHtml,
+            storageHtml,
+            trashHtml,
+            colorScheme: cleanScheme,
+          },
+        };
+      }
+
+      existingBookIds = new Set();
+      lastSavedBookHtml = new Map();
+      existingSections = new Set();
+      lastSavedSectionHtml = new Map();
+      lastSavedMetaFingerprint = null;
       return { exists: true, data };
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, path);
     }
   }
 
-  async function saveWorkspace({ booksHtml, classesHtml, storageHtml, trashHtml, colorScheme }) {
+  async function loadWorkspace() {
     await ensureInitialized();
     const user = auth.currentUser;
-    if (!user || !user.emailVerified || !isValidId(user.uid)) return false;
+    if (!user || !isValidId(user.uid)) return null;
 
-    const cleanBooksHtml = truncateString(booksHtml, LIMITS.BOOKS_HTML_MAX);
-    const cleanClassesHtml = truncateString(classesHtml, LIMITS.CLASSES_HTML_MAX);
-    const cleanStorageHtml = truncateHtml(storageHtml, LIMITS.STORAGE_HTML_MAX);
-    const cleanTrashHtml = truncateHtml(trashHtml, LIMITS.TRASH_HTML_MAX);
+    // 1. Primary path: encrypted single-file workspace on Cloudflare R2 (0 Firestore ops)
+    if (r2WorkspaceSupported !== false && user.emailVerified) {
+      try {
+        const res = await workerAuthedFetch('/workspace', { method: 'GET' });
+        if (res && (res.status === 404 || res.status === 405)) {
+          r2WorkspaceSupported = false;
+        } else if (res && res.ok) {
+          r2WorkspaceSupported = true;
+          const payload = await res.json().catch(() => null);
+          if (payload && payload.exists && payload.data) {
+            const d = payload.data;
+            const cleanBooksHtml = typeof d.booksHtml === 'string' ? d.booksHtml : '';
+            const cleanClassesHtml = typeof d.classesHtml === 'string' ? d.classesHtml : '';
+            const cleanStorageHtml = typeof d.storageHtml === 'string' ? d.storageHtml : '';
+            const cleanTrashHtml = typeof d.trashHtml === 'string' ? d.trashHtml : '';
+            const cleanScheme = normalizeColorScheme(d.colorScheme);
+            lastSavedR2Fingerprint = JSON.stringify({
+              booksHtml: cleanBooksHtml,
+              classesHtml: cleanClassesHtml,
+              storageHtml: cleanStorageHtml,
+              trashHtml: cleanTrashHtml,
+              colorScheme: cleanScheme,
+            });
+            const updatedAtMs = Number.isFinite(Number(d.updatedAtMs))
+              ? Number(d.updatedAtMs)
+              : Date.parse(d.updatedAt || '') || 0;
+            return {
+              exists: true,
+              data: {
+                ownerId: user.uid,
+                booksHtml: cleanBooksHtml,
+                classesHtml: cleanClassesHtml,
+                storageHtml: cleanStorageHtml,
+                trashHtml: cleanTrashHtml,
+                colorScheme: cleanScheme,
+                updatedAtMs,
+                updatedAt: wrapTimestampMs(updatedAtMs),
+              },
+            };
+          }
+
+          // R2 is active but empty -> check Firestore once to seamlessly migrate existing cloud workspace into R2
+          try {
+            const legacy = await loadWorkspaceFromFirestore(user);
+            if (legacy && legacy.exists && legacy.data) {
+              void saveWorkspaceToR2({
+                booksHtml: legacy.data.booksHtml || '',
+                classesHtml: legacy.data.classesHtml || '',
+                storageHtml: legacy.data.storageHtml || '',
+                trashHtml: legacy.data.trashHtml || '',
+                colorScheme: normalizeColorScheme(legacy.data.colorScheme),
+              }).catch(() => {});
+              return legacy;
+            }
+          } catch (_) {
+            // Even if Firestore quota is currently exceeded, R2 is ready for fresh saves
+          }
+          return { exists: false, data: null };
+        }
+      } catch (err) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          const offlineErr = new Error('Client is offline');
+          offlineErr.code = 'unavailable';
+          throw offlineErr;
+        }
+        console.warn('R2 workspace load failed, falling back to Firestore:', err);
+      }
+    }
+
+    // 2. Fallback path: Firestore (used only if Worker hasn't been redeployed with /workspace yet)
+    return loadWorkspaceFromFirestore(user);
+  }
+
+  async function saveWorkspaceToR2({ booksHtml, classesHtml, storageHtml, trashHtml, colorScheme }) {
+    const cleanBooksHtml = truncateString(booksHtml, LIMITS.R2_BOOKS_HTML_MAX);
+    const cleanClassesHtml = truncateString(classesHtml, LIMITS.R2_CLASSES_HTML_MAX);
+    const cleanStorageHtml = truncateHtml(storageHtml, LIMITS.R2_STORAGE_HTML_MAX);
+    const cleanTrashHtml = truncateHtml(trashHtml, LIMITS.R2_TRASH_HTML_MAX);
     const cleanScheme = normalizeColorScheme(colorScheme);
 
     const fingerprint = JSON.stringify({
@@ -299,28 +547,49 @@
       trashHtml: cleanTrashHtml,
       colorScheme: cleanScheme,
     });
-    if (workspaceExists && fingerprint === lastSavedFingerprint) {
-      return false;
+    if (fingerprint === lastSavedR2Fingerprint) {
+      return { handled: true, saved: false };
     }
 
-    const ref = sdk.fsMod.doc(db, 'workspaces', user.uid);
-    const path = `workspaces/${user.uid}`;
+    const res = await workerAuthedFetch('/workspace', {
+      method: 'POST',
+      body: {
+        booksHtml: cleanBooksHtml,
+        classesHtml: cleanClassesHtml,
+        storageHtml: cleanStorageHtml,
+        trashHtml: cleanTrashHtml,
+        colorScheme: cleanScheme,
+      },
+    });
+    if (!res) return { handled: false, saved: false };
+    if (res.status === 404 || res.status === 405) {
+      r2WorkspaceSupported = false;
+      return { handled: false, saved: false };
+    }
+    if (!res.ok) {
+      const err = new Error(`R2 workspace save failed (${res.status})`);
+      err.code = res.status >= 500 ? 'unavailable' : 'permission-denied';
+      throw err;
+    }
+    r2WorkspaceSupported = true;
+    lastSavedR2Fingerprint = fingerprint;
+    return { handled: true, saved: true };
+  }
 
-    if (workspaceExists) {
+  async function upsertChildHtmlDoc(collectionName, docId, html, existsSet, htmlMap, uid) {
+    const ref = sdk.fsMod.doc(db, 'workspaces', uid, collectionName, docId);
+    const path = `workspaces/${uid}/${collectionName}/${docId}`;
+    if (existsSet.has(docId)) {
       try {
         await sdk.fsMod.updateDoc(ref, {
-          booksHtml: cleanBooksHtml,
-          classesHtml: cleanClassesHtml,
-          storageHtml: cleanStorageHtml,
-          trashHtml: cleanTrashHtml,
-          colorScheme: cleanScheme,
+          html,
           updatedAt: sdk.fsMod.serverTimestamp(),
         });
-        lastSavedFingerprint = fingerprint;
-        return true;
+        htmlMap.set(docId, html);
+        return;
       } catch (error) {
         if (error && error.code === 'not-found') {
-          workspaceExists = false;
+          existsSet.delete(docId);
         } else {
           handleFirestoreError(error, OperationType.UPDATE, path);
         }
@@ -329,21 +598,179 @@
 
     try {
       await sdk.fsMod.setDoc(ref, {
-        ownerId: user.uid,
-        booksHtml: cleanBooksHtml,
-        classesHtml: cleanClassesHtml,
-        storageHtml: cleanStorageHtml,
-        trashHtml: cleanTrashHtml,
-        colorScheme: cleanScheme,
+        ownerId: uid,
+        html,
         createdAt: sdk.fsMod.serverTimestamp(),
         updatedAt: sdk.fsMod.serverTimestamp(),
       });
-      workspaceExists = true;
-      lastSavedFingerprint = fingerprint;
-      return true;
+      existsSet.add(docId);
+      htmlMap.set(docId, html);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
     }
+  }
+
+  async function saveWorkspaceToFirestore(user, { booksHtml, classesHtml, storageHtml, trashHtml, colorScheme }) {
+    const bookDocs = splitBooksHtmlToDocs(booksHtml);
+    const bookIds = bookDocs.map((b) => b.id);
+    const sectionPayloads = {
+      storage: truncateHtml(storageHtml, LIMITS.STORAGE_HTML_MAX),
+      trash: truncateHtml(trashHtml, LIMITS.TRASH_HTML_MAX),
+      classes: truncateString(classesHtml, LIMITS.CLASSES_HTML_MAX),
+    };
+    const cleanScheme = normalizeColorScheme(colorScheme);
+
+    const metaFingerprint = JSON.stringify({
+      colorScheme: cleanScheme,
+      bookIds,
+      splitVersion: SPLIT_VERSION,
+    });
+
+    const isMigratingFromLegacy = workspaceExists && workspaceSplitVersion < SPLIT_VERSION;
+    const metaChanged = !workspaceExists || isMigratingFromLegacy || metaFingerprint !== lastSavedMetaFingerprint;
+
+    const changedBooks = bookDocs.filter(
+      (b) => !existingBookIds.has(b.id) || lastSavedBookHtml.get(b.id) !== b.html
+    );
+    const currentBookIdSet = new Set(bookIds);
+    const deletedBookIds = Array.from(existingBookIds).filter((id) => !currentBookIdSet.has(id));
+    const changedSections = SECTION_IDS.filter(
+      (secId) => !existingSections.has(secId) || lastSavedSectionHtml.get(secId) !== sectionPayloads[secId]
+    );
+
+    if (
+      !metaChanged &&
+      changedBooks.length === 0 &&
+      deletedBookIds.length === 0 &&
+      changedSections.length === 0
+    ) {
+      return false;
+    }
+
+    const parentRef = sdk.fsMod.doc(db, 'workspaces', user.uid);
+    const parentPath = `workspaces/${user.uid}`;
+    let createdParentNow = false;
+
+    if (!workspaceExists) {
+      try {
+        await sdk.fsMod.setDoc(parentRef, {
+          ownerId: user.uid,
+          booksHtml: '',
+          classesHtml: '',
+          storageHtml: '',
+          trashHtml: '',
+          bookIds,
+          splitVersion: SPLIT_VERSION,
+          colorScheme: cleanScheme,
+          createdAt: sdk.fsMod.serverTimestamp(),
+          updatedAt: sdk.fsMod.serverTimestamp(),
+        });
+        workspaceExists = true;
+        workspaceSplitVersion = SPLIT_VERSION;
+        lastSavedMetaFingerprint = metaFingerprint;
+        createdParentNow = true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, parentPath);
+      }
+    }
+
+    const childTasks = [];
+    for (const book of changedBooks) {
+      childTasks.push(
+        upsertChildHtmlDoc('books', book.id, book.html, existingBookIds, lastSavedBookHtml, user.uid)
+      );
+    }
+    for (const secId of changedSections) {
+      childTasks.push(
+        upsertChildHtmlDoc(
+          'sections',
+          secId,
+          sectionPayloads[secId],
+          existingSections,
+          lastSavedSectionHtml,
+          user.uid
+        )
+      );
+    }
+    for (const removedId of deletedBookIds) {
+      const delPath = `workspaces/${user.uid}/books/${removedId}`;
+      childTasks.push(
+        sdk.fsMod
+          .deleteDoc(sdk.fsMod.doc(db, 'workspaces', user.uid, 'books', removedId))
+          .then(() => {
+            existingBookIds.delete(removedId);
+            lastSavedBookHtml.delete(removedId);
+          })
+          .catch((error) => {
+            if (error && error.code === 'not-found') {
+              existingBookIds.delete(removedId);
+              lastSavedBookHtml.delete(removedId);
+            } else {
+              handleFirestoreError(error, OperationType.DELETE, delPath);
+            }
+          })
+      );
+    }
+
+    if (childTasks.length > 0) {
+      await Promise.all(childTasks);
+    }
+
+    if (metaChanged && !createdParentNow) {
+      try {
+        await sdk.fsMod.updateDoc(parentRef, {
+          booksHtml: '',
+          classesHtml: '',
+          storageHtml: '',
+          trashHtml: '',
+          bookIds,
+          splitVersion: SPLIT_VERSION,
+          colorScheme: cleanScheme,
+          updatedAt: sdk.fsMod.serverTimestamp(),
+        });
+        workspaceSplitVersion = SPLIT_VERSION;
+        lastSavedMetaFingerprint = metaFingerprint;
+      } catch (error) {
+        if (error && error.code === 'not-found') {
+          await sdk.fsMod.setDoc(parentRef, {
+            ownerId: user.uid,
+            booksHtml: '',
+            classesHtml: '',
+            storageHtml: '',
+            trashHtml: '',
+            bookIds,
+            splitVersion: SPLIT_VERSION,
+            colorScheme: cleanScheme,
+            createdAt: sdk.fsMod.serverTimestamp(),
+            updatedAt: sdk.fsMod.serverTimestamp(),
+          });
+          workspaceExists = true;
+          workspaceSplitVersion = SPLIT_VERSION;
+          lastSavedMetaFingerprint = metaFingerprint;
+        } else {
+          handleFirestoreError(error, OperationType.UPDATE, parentPath);
+        }
+      }
+    }
+
+    return true;
+  }
+
+  async function saveWorkspace(payload) {
+    await ensureInitialized();
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified || !isValidId(user.uid)) return false;
+
+    // 1. Primary path: single encrypted PUT to Cloudflare R2 (1 Class A op regardless of size)
+    if (r2WorkspaceSupported !== false) {
+      const result = await saveWorkspaceToR2(payload);
+      if (result.handled) {
+        return result.saved;
+      }
+    }
+
+    // 2. Fallback path: split Firestore (only if Worker hasn't been redeployed yet)
+    return saveWorkspaceToFirestore(user, payload);
   }
 
   async function publishShare({ shareId, title, bookHtml, classesCss, colorScheme }) {
@@ -492,6 +919,7 @@
 
   async function pruneOldRevisions(uid) {
     if (!uid || !isValidId(uid)) return;
+    if (knownRevisionCount !== null && knownRevisionCount <= LIMITS.MAX_REVISIONS) return;
     try {
       const colRef = sdk.fsMod.collection(db, 'workspaces', uid, 'revisions');
       const q = sdk.fsMod.query(
@@ -500,6 +928,7 @@
         sdk.fsMod.limit(LIMITS.MAX_REVISIONS + 15)
       );
       const snap = await sdk.fsMod.getDocs(q);
+      knownRevisionCount = snap.size;
       if (snap.size <= LIMITS.MAX_REVISIONS) return;
       const sorted = snap.docs.slice().sort((a, b) => {
         const aData = a.data();
@@ -512,6 +941,7 @@
       const toDelete = sorted.slice(LIMITS.MAX_REVISIONS);
       for (const d of toDelete) {
         await sdk.fsMod.deleteDoc(d.ref).catch(() => {});
+        knownRevisionCount = Math.max(0, knownRevisionCount - 1);
       }
     } catch (_) {}
   }
@@ -531,10 +961,22 @@
     const user = auth.currentUser;
     if (!user || !user.emailVerified || !isValidId(user.uid)) return null;
 
-    const cleanBooksHtml = truncateString(booksHtml, LIMITS.BOOKS_HTML_MAX);
-    const cleanClassesHtml = truncateString(classesHtml, LIMITS.CLASSES_HTML_MAX);
-    const cleanStorageHtml = truncateHtml(storageHtml, LIMITS.STORAGE_HTML_MAX);
-    const cleanTrashHtml = truncateHtml(trashHtml, LIMITS.TRASH_HTML_MAX);
+    const cleanBooksHtml = truncateString(
+      booksHtml,
+      r2WorkspaceSupported !== false ? LIMITS.R2_BOOKS_HTML_MAX : LIMITS.BOOKS_HTML_MAX
+    );
+    const cleanClassesHtml = truncateString(
+      classesHtml,
+      r2WorkspaceSupported !== false ? LIMITS.R2_CLASSES_HTML_MAX : LIMITS.CLASSES_HTML_MAX
+    );
+    const cleanStorageHtml = truncateHtml(
+      storageHtml,
+      r2WorkspaceSupported !== false ? LIMITS.R2_STORAGE_HTML_MAX : LIMITS.STORAGE_HTML_MAX
+    );
+    const cleanTrashHtml = truncateHtml(
+      trashHtml,
+      r2WorkspaceSupported !== false ? LIMITS.R2_TRASH_HTML_MAX : LIMITS.TRASH_HTML_MAX
+    );
     const cleanScheme = normalizeColorScheme(colorScheme);
     const cleanReason = normalizeRevisionReason(reason);
 
@@ -549,16 +991,6 @@
       return { skipped: true };
     }
 
-    if (!workspaceExists) {
-      await saveWorkspace({
-        booksHtml: cleanBooksHtml,
-        classesHtml: cleanClassesHtml,
-        storageHtml: cleanStorageHtml,
-        trashHtml: cleanTrashHtml,
-        colorScheme: cleanScheme,
-      });
-    }
-
     const estimated = estimateWorkspaceCounts(cleanBooksHtml, cleanStorageHtml, cleanTrashHtml);
     const safeBookCount = clampInt(
       typeof bookCount === 'number' ? bookCount : estimated.bookCount,
@@ -571,6 +1003,54 @@
       LIMITS.IMAGE_COUNT_MAX
     );
 
+    // 1. Primary path: encrypted backup snapshot on Cloudflare R2 (1 write, free prune deletes)
+    if (r2WorkspaceSupported !== false) {
+      try {
+        const res = await workerAuthedFetch('/workspace/revisions', {
+          method: 'POST',
+          body: {
+            booksHtml: cleanBooksHtml,
+            classesHtml: cleanClassesHtml,
+            storageHtml: cleanStorageHtml,
+            trashHtml: cleanTrashHtml,
+            colorScheme: cleanScheme,
+            reason: cleanReason,
+            bookCount: safeBookCount,
+            imageCount: safeImageCount,
+          },
+        });
+        if (res && (res.status === 404 || res.status === 405)) {
+          r2WorkspaceSupported = false;
+        } else if (res && res.ok) {
+          r2WorkspaceSupported = true;
+          const data = await res.json().catch(() => ({}));
+          lastRevisionFingerprint = fingerprint;
+          lastRevisionAt = Date.now();
+          return { id: data.id || '', skipped: false };
+        } else if (res) {
+          throw new Error(`R2 revision save failed (${res.status})`);
+        }
+      } catch (err) {
+        if (r2WorkspaceSupported === true) throw err;
+      }
+    }
+
+    // 2. Fallback path: Firestore revisions (only if Worker hasn't been redeployed yet)
+    const fsBooksHtml = truncateString(cleanBooksHtml, LIMITS.BOOKS_HTML_MAX);
+    const fsClassesHtml = truncateString(cleanClassesHtml, LIMITS.CLASSES_HTML_MAX);
+    const fsStorageHtml = truncateHtml(cleanStorageHtml, LIMITS.STORAGE_HTML_MAX);
+    const fsTrashHtml = truncateHtml(cleanTrashHtml, LIMITS.TRASH_HTML_MAX);
+
+    if (!workspaceExists) {
+      await saveWorkspaceToFirestore(user, {
+        booksHtml: fsBooksHtml,
+        classesHtml: fsClassesHtml,
+        storageHtml: fsStorageHtml,
+        trashHtml: fsTrashHtml,
+        colorScheme: cleanScheme,
+      });
+    }
+
     const revId = generateRevisionId();
     const ref = sdk.fsMod.doc(db, 'workspaces', user.uid, 'revisions', revId);
     const path = `workspaces/${user.uid}/revisions/${revId}`;
@@ -578,10 +1058,10 @@
     try {
       await sdk.fsMod.setDoc(ref, {
         ownerId: user.uid,
-        booksHtml: cleanBooksHtml,
-        classesHtml: cleanClassesHtml,
-        storageHtml: cleanStorageHtml,
-        trashHtml: cleanTrashHtml,
+        booksHtml: fsBooksHtml,
+        classesHtml: fsClassesHtml,
+        storageHtml: fsStorageHtml,
+        trashHtml: fsTrashHtml,
         colorScheme: cleanScheme,
         reason: cleanReason,
         bookCount: safeBookCount,
@@ -590,6 +1070,7 @@
       });
       lastRevisionFingerprint = fingerprint;
       lastRevisionAt = Date.now();
+      if (knownRevisionCount !== null) knownRevisionCount += 1;
       void pruneOldRevisions(user.uid);
       return { id: revId, skipped: false };
     } catch (error) {
@@ -606,11 +1087,7 @@
     return saveRevision({ ...payload, reason: 'auto', force: false });
   }
 
-  async function listRevisions(maxCount = LIMITS.MAX_REVISIONS) {
-    await ensureInitialized();
-    const user = auth.currentUser;
-    if (!user || !user.emailVerified || !isValidId(user.uid)) return [];
-
+  async function listRevisionsFromFirestore(user, maxCount) {
     const safeLimit = clampInt(maxCount, 1, 50);
     const colRef = sdk.fsMod.collection(db, 'workspaces', user.uid, 'revisions');
     const path = `workspaces/${user.uid}/revisions`;
@@ -622,6 +1099,7 @@
         sdk.fsMod.limit(safeLimit)
       );
       const snap = await sdk.fsMod.getDocs(q);
+      knownRevisionCount = snap.size;
       const items = snap.docs.map((d) => {
         const data = d.data();
         const createdAtMs =
@@ -651,15 +1129,59 @@
     }
   }
 
+  async function listRevisions(maxCount = LIMITS.MAX_REVISIONS) {
+    await ensureInitialized();
+    const user = auth.currentUser;
+    if (!user || !user.emailVerified || !isValidId(user.uid)) return [];
+
+    const safeLimit = clampInt(maxCount, 1, 50);
+    if (r2WorkspaceSupported !== false) {
+      try {
+        const res = await workerAuthedFetch(`/workspace/revisions?limit=${safeLimit}`, { method: 'GET' });
+        if (res && (res.status === 404 || res.status === 405)) {
+          r2WorkspaceSupported = false;
+        } else if (res && res.ok) {
+          r2WorkspaceSupported = true;
+          const payload = await res.json().catch(() => null);
+          const list = payload && Array.isArray(payload.revisions) ? payload.revisions : [];
+          if (list.length > 0) return list;
+          // If R2 has no backups yet, still show any older Firestore backups if accessible
+          try {
+            return await listRevisionsFromFirestore(user, safeLimit);
+          } catch (_) {
+            return [];
+          }
+        }
+      } catch (_) {}
+    }
+
+    return listRevisionsFromFirestore(user, safeLimit);
+  }
+
   async function deleteRevision(revisionId) {
     if (!isValidId(revisionId)) return false;
     await ensureInitialized();
     const user = auth.currentUser;
     if (!user || !user.emailVerified || !isValidId(user.uid)) return false;
 
+    if (r2WorkspaceSupported !== false) {
+      try {
+        const res = await workerAuthedFetch(`/workspace/revisions/${encodeURIComponent(revisionId)}`, {
+          method: 'DELETE',
+        });
+        if (res && (res.status === 404 || res.status === 405)) {
+          r2WorkspaceSupported = false;
+        } else if (res && res.ok) {
+          r2WorkspaceSupported = true;
+          return true;
+        }
+      } catch (_) {}
+    }
+
     const path = `workspaces/${user.uid}/revisions/${revisionId}`;
     try {
       await sdk.fsMod.deleteDoc(sdk.fsMod.doc(db, 'workspaces', user.uid, 'revisions', revisionId));
+      if (knownRevisionCount !== null) knownRevisionCount = Math.max(0, knownRevisionCount - 1);
       return true;
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);

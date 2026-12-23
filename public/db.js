@@ -142,6 +142,8 @@
       this.r2FetchFailedUrls = new Set();
       this.r2FetchActive = 0;
       this.r2FetchQueue = [];
+      this.r2UploadPromises = new Map();
+      this.r2UploadedByImgId = new Map();
       this.thumbCanvas = null;
       this.thumbQueueTail = Promise.resolve();
       this.thumbQueueDepth = 0;
@@ -280,32 +282,81 @@
     async deleteFromR2(r2Key) {
       if (isBrowserOffline()) return false;
       if (!r2Key || typeof r2Key !== 'string') return false;
+      const cleanKey = r2Key.trim().replace(/^\/+/, '');
+      if (!cleanKey) return false;
+
       const cloud = window.BookApp && window.BookApp.cloud;
       const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
       if (!user || !user.emailVerified || typeof cloud.getIdToken !== 'function') return false;
 
-      try {
-        const token = await cloud.getIdToken();
-        if (!token) return false;
+      const encodedPath = cleanKey.split('/').map(encodeURIComponent).join('/');
+      const endpoint = `${getWorkerBaseUrl()}/images/${encodedPath}`;
 
-        const res = await fetch(`${getWorkerBaseUrl()}/images/${r2Key}`, {
+      const attemptDelete = async (forceRefreshToken = false) => {
+        const token = await cloud.getIdToken(forceRefreshToken);
+        if (!token) return null;
+        return fetch(endpoint, {
           method: 'DELETE',
+          cache: 'no-store',
           headers: {
             Authorization: `Bearer ${token}`,
           },
         });
+      };
+
+      try {
+        let res = await attemptDelete(false);
+        if (!res) return false;
         emitNetworkState(true);
-        if (res.ok) {
-          const suffix = `/${r2Key}`;
-          for (const key of Array.from(this.recentImgTimestamps.keys())) {
-            if (key.startsWith(R2_CACHE_PREFIX) && key.endsWith(suffix)) {
-              this.recentImgTimestamps.delete(key);
-            }
-          }
+
+        if (res.status === 401) {
+          res = await attemptDelete(true);
+          if (!res) return false;
+        } else if (res.status >= 500) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          res = await attemptDelete(false);
+          if (!res) return false;
         }
-        return res.ok;
+
+        if (res.ok || res.status === 404) {
+          const suffix = `/${cleanKey}`;
+          const evictMap = (map, revoke = false) => {
+            if (!map) return;
+            for (const [k, v] of Array.from(map.entries())) {
+              if (k.startsWith(R2_CACHE_PREFIX) && k.endsWith(suffix)) {
+                if (revoke && typeof v === 'string' && v.startsWith('blob:')) {
+                  try {
+                    URL.revokeObjectURL(v);
+                  } catch (_) {}
+                }
+                map.delete(k);
+              }
+            }
+          };
+          evictMap(this.recentImgTimestamps, false);
+          evictMap(this.blobMemoryCache, false);
+          evictMap(this.blobUrlCache, true);
+          evictMap(this.thumbUrlCache, true);
+          evictMap(this.microThumbUrlCache, true);
+          return true;
+        }
+
+        const errText = await res.text().catch(() => '');
+        console.warn(`R2 delete failed (${res.status}) for ${cleanKey}:`, errText);
+        return false;
       } catch (err) {
-        if (isBrowserOffline()) emitNetworkState(false);
+        if (isBrowserOffline()) {
+          emitNetworkState(false);
+          return false;
+        }
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const retryRes = await attemptDelete(false);
+          if (retryRes && (retryRes.ok || retryRes.status === 404)) {
+            emitNetworkState(true);
+            return true;
+          }
+        } catch (_) {}
         console.warn('R2 delete error:', err);
         return false;
       }
@@ -413,10 +464,14 @@
       bookHtml,
       classesCss,
       colorScheme,
+      status = null,
+      countdown = null,
+      permanent = false,
       releaseAt = null,
       expiresAt = null,
       privateOnly = false,
       closedMessage = '',
+      previousSlug = null,
     }) {
       const token = await this.getWorkerAuthToken();
       const res = await fetch(`${getWorkerBaseUrl()}/timed-publish`, {
@@ -431,10 +486,14 @@
           bookHtml,
           classesCss,
           colorScheme,
+          status,
+          countdown,
+          permanent,
           releaseAt,
           expiresAt,
           privateOnly,
           closedMessage,
+          previousSlug,
         }),
       });
 
@@ -442,6 +501,42 @@
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error((data && data.error) || `Timed publish failed (${res.status})`);
+      }
+      return data;
+    }
+
+    async unpublishBook(slug) {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/book-unpublish`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ slug }),
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Unpublish failed (${res.status})`);
+      }
+      return data;
+    }
+
+    async fetchBookStatuses() {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/book-statuses`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Status load failed (${res.status})`);
       }
       return data;
     }
@@ -499,7 +594,34 @@
       return data;
     }
 
-    async saveBlob(blob) {
+    async uploadBlobForImgId(imgId, filename = '') {
+      if (!imgId) return null;
+      if (this.r2UploadedByImgId.has(imgId)) {
+        return this.r2UploadedByImgId.get(imgId);
+      }
+      if (this.r2UploadPromises.has(imgId)) {
+        return this.r2UploadPromises.get(imgId);
+      }
+      const task = (async () => {
+        try {
+          const blob = await this.getBlob(imgId);
+          if (!blob) return null;
+          const remote = await this.uploadBlobToR2(blob, filename);
+          if (remote && remote.r2Url) {
+            this.r2UploadedByImgId.set(imgId, remote);
+            void this.replaceBlobWithTransformed(imgId, remote.r2Url);
+            return remote;
+          }
+          return null;
+        } finally {
+          this.r2UploadPromises.delete(imgId);
+        }
+      })();
+      this.r2UploadPromises.set(imgId, task);
+      return task;
+    }
+
+    async saveBlob(blob, { deferUpload = false } = {}) {
       const imgId = 'img_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
       this.recentImgTimestamps.set(imgId, Date.now());
       const filename =
@@ -524,10 +646,17 @@
         });
       } catch (_) {}
 
-      const remote = await this.uploadBlobToR2(storableBlob, filename);
-      if (remote && remote.r2Url) {
-        void this.replaceBlobWithTransformed(imgId, remote.r2Url);
+      if (deferUpload) {
+        return {
+          imgId,
+          url,
+          r2Url: null,
+          r2Key: null,
+          filename,
+        };
       }
+
+      const remote = await this.uploadBlobForImgId(imgId, filename);
       return {
         imgId,
         url,
@@ -715,23 +844,31 @@
 
       if (byId.size === 0) return 0;
 
+      const items = Array.from(byId.entries());
+      let nextIdx = 0;
       let uploadedCount = 0;
-      for (const [id, imgs] of byId.entries()) {
-        const blob = await this.getBlob(id);
-        if (!blob) continue;
-        const remote = await this.uploadBlobToR2(blob);
-        if (!remote) continue;
+      const concurrency = Math.min(4, items.length);
 
-        uploadedCount++;
-        for (const img of imgs) {
-          img.dataset.r2Url = remote.r2Url;
-          img.dataset.r2Key = remote.r2Key;
-          if (!img.getAttribute('src')) {
-            img.src = formatAutoImageUrl(remote.r2Url);
+      const worker = async () => {
+        while (nextIdx < items.length) {
+          const [id, imgs] = items[nextIdx++];
+          const filename =
+            (imgs.find((el) => el.dataset && el.dataset.filename) || {}).dataset?.filename || '';
+          const remote = await this.uploadBlobForImgId(id, filename);
+          if (!remote || !remote.r2Url) continue;
+
+          uploadedCount++;
+          for (const img of imgs) {
+            img.dataset.r2Url = remote.r2Url;
+            img.dataset.r2Key = remote.r2Key;
+            if (!img.getAttribute('src')) {
+              img.src = formatAutoImageUrl(remote.r2Url);
+            }
           }
         }
-        void this.replaceBlobWithTransformed(id, remote.r2Url);
-      }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
       return uploadedCount;
     }
 
@@ -1201,6 +1338,17 @@
 
       if (img.dataset.r2Url) {
         loadFromR2Cache(img.dataset.r2Url);
+        return;
+      }
+
+      if (img.dataset.extFull || img.dataset.extThumb) {
+        const extUrl =
+          targetTier === 'full'
+            ? img.dataset.extFull || img.dataset.extThumb
+            : img.dataset.extThumb || img.dataset.extFull;
+        if (extUrl) {
+          applyResolvedSrc(extUrl, targetTier);
+        }
       }
     }
 
@@ -1269,6 +1417,8 @@
         delete img.dataset.imgTier;
         if (img.dataset.r2Url) {
           img.setAttribute('src', formatAutoImageUrl(img.dataset.r2Url));
+        } else if (img.dataset.extFull || img.dataset.extThumb) {
+          img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
         } else {
           const src = img.getAttribute('src') || '';
           if (src.startsWith('blob:')) img.removeAttribute('src');

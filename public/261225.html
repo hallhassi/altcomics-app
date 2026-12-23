@@ -111,6 +111,43 @@
               }
             }
           });
+          const restoreSignatureGroups = (root) => {
+            const book = root.querySelector('.book');
+            if (!book || book.querySelector(':scope > .signature')) return;
+            const pages = Array.from(book.querySelectorAll(':scope > .page:not(.ghost)'));
+            if (!pages.some((p) => p.dataset.signatureStart === '1')) return;
+            const sigs = [];
+            let currentSig = null;
+            for (const p of pages) {
+              const startsSig = p.dataset.signatureStart === '1';
+              if (!currentSig || startsSig) {
+                currentSig = doc.createElement('div');
+                const extra = [];
+                if (startsSig && p.dataset.signatureStartSpread === '1') {
+                  extra.push('start-spread');
+                } else if (!startsSig && sigs.length === 0 && book.classList.contains('start-spread')) {
+                  extra.push('start-spread');
+                }
+                if (startsSig && p.dataset.signatureClass) {
+                  extra.push(
+                    ...p.dataset.signatureClass
+                      .split(/\s+/)
+                      .map((c) => c.trim())
+                      .filter(Boolean)
+                  );
+                }
+                currentSig.className = ['signature', ...extra].join(' ');
+                sigs.push(currentSig);
+              }
+              delete p.dataset.signatureStart;
+              delete p.dataset.signatureStartSpread;
+              delete p.dataset.signatureClass;
+              currentSig.appendChild(p);
+            }
+            book.classList.remove('start-spread');
+            book.append(...sigs);
+          };
+          restoreSignatureGroups(doc.body);
           const frag = document.createDocumentFragment();
           while (doc.body.firstChild) {
             frag.appendChild(document.adoptNode(doc.body.firstChild));
