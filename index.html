@@ -4,16 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>altcomics</title>
-    <meta name="description" content="Minimalist WYSIWYG book and comics spread editor with PDF export." />
+    <meta name="description" content="altcomics" />
     <meta property="og:title" content="altcomics" />
-    <meta property="og:description" content="Minimalist WYSIWYG book and comics spread editor with PDF export." />
+    <meta property="og:description" content="altcomics" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="color-scheme" content="light" />
     <link rel="stylesheet" href="./style.css" />
     <style id="user-classes-style"></style>
     <style>
-      html[data-app-mode] #site-toplevel,
       html[data-app-mode] #timed-countdown,
       html[data-app-mode] #timed-notice,
       html[data-app-mode] #timed-books,
@@ -40,7 +39,7 @@
         display: none;
       }
       .site-index {
-        padding: 44px 20px 24px;
+        padding: 20px 20px 24px;
         line-height: 1.5;
       }
       .site-index[hidden] {
@@ -129,12 +128,6 @@
     </script>
   </head>
   <body>
-    <div id="site-toplevel" class="toplevel site-toplevel" hidden>
-      <div class="toplevelbuttons">
-        <button type="button" class="darkmode" aria-label="Dark mode" title="Dark">☾</button>
-        <a id="site-index-link" class="indexlink" href="./" hidden>index</a>
-      </div>
-    </div>
     <div id="timed-countdown" class="timed-countdown" aria-live="polite"></div>
     <div id="timed-notice" class="timed-notice" hidden></div>
     <div class="books" id="timed-books"></div>
@@ -161,36 +154,12 @@
           const DEFAULT_CLOSED_MSG = 'this book is private.';
 
           const meta = document.querySelector('meta[name="color-scheme"]');
-          const siteToplevelEl = document.getElementById('site-toplevel');
-          const darkModeBtn = siteToplevelEl.querySelector('.darkmode');
-          const indexLinkEl = document.getElementById('site-index-link');
           const countdownEl = document.getElementById('timed-countdown');
           const noticeEl = document.getElementById('timed-notice');
           const booksEl = document.getElementById('timed-books');
           const siteIndexEl = document.getElementById('site-index');
           const siteIssuesEl = document.getElementById('site-issues');
           const styleEl = document.getElementById('user-classes-style');
-
-          const syncDarkModeBtn = () => {
-            if (!meta || !darkModeBtn) return;
-            const isDark = meta.content.trim().toLowerCase() === 'dark';
-            darkModeBtn.textContent = isDark ? '☀︎' : '☾';
-            darkModeBtn.setAttribute('aria-label', isDark ? 'Light mode' : 'Dark mode');
-            darkModeBtn.title = isDark ? 'Light' : 'Dark';
-          };
-          syncDarkModeBtn();
-          if (darkModeBtn) {
-            darkModeBtn.addEventListener('click', () => {
-              if (!meta) return;
-              const isDark = meta.content.trim().toLowerCase() === 'dark';
-              const next = isDark ? 'light' : 'dark';
-              meta.content = next;
-              try {
-                localStorage.setItem('altcomics-color-scheme', next);
-              } catch (_) {}
-              syncDarkModeBtn();
-            });
-          }
 
           document.addEventListener(
             'error',
@@ -345,14 +314,11 @@
             }, delay);
           };
 
-          const showNotice = (lines, { showTopBar = false, showIndexLink = false } = {}) => {
+          const showNotice = (lines) => {
             siteIndexEl.hidden = true;
             booksEl.replaceChildren();
             styleEl.textContent = '';
             document.body.classList.add('share-preview');
-            siteToplevelEl.hidden = !showTopBar;
-            siteToplevelEl.classList.toggle('site-toplevel', false);
-            indexLinkEl.hidden = !showIndexLink;
             noticeEl.replaceChildren();
             for (const line of lines) {
               const p = document.createElement('p');
@@ -362,14 +328,11 @@
             noticeEl.hidden = false;
           };
 
-          const renderBookPayload = (data, { showTopBar = false, showIndexLink = false } = {}) => {
+          const renderBookPayload = (data) => {
             siteIndexEl.hidden = true;
             noticeEl.hidden = true;
             noticeEl.replaceChildren();
             document.body.classList.add('share-preview');
-            siteToplevelEl.hidden = !showTopBar;
-            siteToplevelEl.classList.toggle('site-toplevel', false);
-            indexLinkEl.hidden = !showIndexLink;
             if (data.title || data.slug) document.title = `${data.title || data.slug} - altcomics`;
             let hasSavedScheme = false;
             try {
@@ -378,7 +341,6 @@
             } catch (_) {}
             if (!hasSavedScheme && meta && (data.colorScheme === 'dark' || data.colorScheme === 'light')) {
               meta.content = data.colorScheme;
-              syncDarkModeBtn();
             }
             styleEl.textContent = typeof data.classesCss === 'string' ? data.classesCss : '';
             booksEl.replaceChildren(sanitizeBookFragment(data.bookHtml || ''));
@@ -432,9 +394,6 @@
             styleEl.textContent = '';
             document.title = 'altcomics';
             document.body.classList.remove('share-preview');
-            siteToplevelEl.classList.add('site-toplevel');
-            siteToplevelEl.hidden = false;
-            indexLinkEl.hidden = true;
 
             const hidden = new Set(Array.isArray(hiddenSlugs) ? hiddenSlugs : []);
             const bySlug = new Map();
@@ -485,7 +444,7 @@
               });
               const data = await res.json().catch(() => null);
               if (!res.ok || !data) {
-                showNotice([`${slug} is not available.`], { showTopBar: true, showIndexLink: true });
+                showNotice([`${slug} is not available.`]);
                 return;
               }
               const releaseMs = Date.parse(data.releaseAt || '');
@@ -497,7 +456,7 @@
                 data.bookHtml.trim();
 
               if (canView) {
-                renderBookPayload(data, { showTopBar: true, showIndexLink: true });
+                renderBookPayload(data);
                 if (data.status === 'open' && Number.isFinite(expireMs) && Date.now() < expireMs) {
                   if (data.countdown) {
                     startCountdownTick(expireMs, () => void loadRequestedBook(slug));
@@ -506,10 +465,7 @@
                   }
                 }
               } else if (data.status === 'scheduled') {
-                showNotice([formatReleaseNotice(data.title || slug, data.releaseAt)], {
-                  showTopBar: true,
-                  showIndexLink: true,
-                });
+                showNotice([formatReleaseNotice(data.title || slug, data.releaseAt)]);
                 if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
                   if (data.countdown !== false) {
                     startCountdownTick(releaseMs, () => void loadRequestedBook(slug));
@@ -522,10 +478,10 @@
                   typeof data.closedMessage === 'string' && data.closedMessage.trim()
                     ? data.closedMessage.trim()
                     : DEFAULT_CLOSED_MSG;
-                showNotice([msg], { showTopBar: true, showIndexLink: true });
+                showNotice([msg]);
               }
             } catch (_) {
-              showNotice([`unable to load ${slug} right now.`], { showTopBar: true, showIndexLink: true });
+              showNotice([`unable to load ${slug} right now.`]);
             }
           };
 
@@ -560,17 +516,14 @@
                 typeof data.bookHtml === 'string' &&
                 data.bookHtml.trim()
               ) {
-                renderBookPayload(data, { showTopBar: false, showIndexLink: false });
+                renderBookPayload(data);
                 if (Date.now() < expireMs) {
                   startCountdownTick(expireMs, () => void loadSiteIndex());
                 }
                 return;
               }
               if (Date.now() < releaseMs) {
-                showNotice([formatReleaseNotice(FALLBACK_SLUG, new Date(releaseMs).toISOString())], {
-                  showTopBar: false,
-                  showIndexLink: false,
-                });
+                showNotice([formatReleaseNotice(FALLBACK_SLUG, new Date(releaseMs).toISOString())]);
                 startCountdownTick(releaseMs, () => void loadSiteIndex());
                 return;
               }
@@ -597,7 +550,7 @@
               }
 
               if (data.mode === 'book' && typeof data.bookHtml === 'string' && data.bookHtml.trim()) {
-                renderBookPayload(data, { showTopBar: false, showIndexLink: false });
+                renderBookPayload(data);
                 const expireMs = Date.parse(data.expiresAt || '');
                 if (Number.isFinite(expireMs) && Date.now() < expireMs) {
                   if (data.countdown) {
@@ -612,10 +565,7 @@
               if (data.mode === 'countdown') {
                 const title = data.title || data.slug || 'altcomics';
                 document.title = `${title} - altcomics`;
-                showNotice([formatReleaseNotice(title, data.releaseAt)], {
-                  showTopBar: false,
-                  showIndexLink: false,
-                });
+                showNotice([formatReleaseNotice(title, data.releaseAt)]);
                 const releaseMs = Date.parse(data.releaseAt || '');
                 if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
                   startCountdownTick(releaseMs, () => void loadSiteIndex());
@@ -674,7 +624,7 @@
           return;
         }
 
-        for (const id of ['site-toplevel', 'timed-countdown', 'timed-notice', 'timed-books', 'site-index']) {
+        for (const id of ['timed-countdown', 'timed-notice', 'timed-books', 'site-index']) {
           const node = document.getElementById(id);
           if (node) node.remove();
         }
