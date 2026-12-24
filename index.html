@@ -10,6 +10,14 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="altcomics" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="stylesheet" href="./style.css" />
     <style id="user-classes-style"></style>
     <style>
@@ -62,8 +70,17 @@
         gap: 2px;
       }
       .site-issues a,
-      .site-links a {
+      .site-links a,
+      .site-links button {
         color: inherit;
+      }
+      .site-install-btn {
+        font: inherit;
+        background: transparent;
+        border: none;
+        padding: 0;
+        text-decoration: underline;
+        cursor: pointer;
       }
       .edit-auth-gate {
         position: fixed;
@@ -139,6 +156,7 @@
       <div class="site-links">
         <a href="https://altcomics.tumblr.com">tumblr</a>
         <a href="https://instagram.com/altcomics2">instagram</a>
+        <button type="button" id="site-install-btn" class="site-install-btn" hidden>install app</button>
       </div>
     </main>
     <script src="./reader.js"></script>
@@ -163,6 +181,12 @@
           const siteIssuesEl = document.getElementById('site-issues');
           const styleEl = document.getElementById('user-classes-style');
 
+          const siteInstallBtn = document.getElementById('site-install-btn');
+          if (siteInstallBtn && window.BookApp && window.BookApp.pwa) {
+            window.BookApp.pwa.wireButton(siteInstallBtn);
+          }
+
+          const DAY_MS = 24 * 60 * 60 * 1000;
           const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
           const formatRemaining = (ms) => {
             const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -171,6 +195,58 @@
             const minutes = Math.floor((totalSec % 3600) / 60);
             const seconds = totalSec % 60;
             return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+          };
+          const format24hRemaining = (ms) => {
+            const totalSec = Math.max(0, Math.ceil(ms / 1000));
+            if (totalSec > 86400) return formatRemaining(ms);
+            const hours = Math.floor(totalSec / 3600);
+            const minutes = Math.floor((totalSec % 3600) / 60);
+            const seconds = totalSec % 60;
+            return `${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+          };
+          const chicagoMidnightPlusOneSecMs = (year, month, day) => {
+            let guess = Date.UTC(year, month - 1, day, 6, 0, 1);
+            const fmt = new Intl.DateTimeFormat('en-US', {
+              timeZone: 'America/Chicago',
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+              hourCycle: 'h23',
+            });
+            for (let i = 0; i < 3; i++) {
+              const parts = fmt.formatToParts(new Date(guess));
+              const get = (t) => Number((parts.find((p) => p.type === t) || {}).value || 0);
+              const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+              const targetUtc = Date.UTC(year, month - 1, day, 0, 0, 1);
+              const diff = targetUtc - asUtc;
+              if (diff === 0) break;
+              guess += diff;
+            }
+            return guess;
+          };
+          const parseYYMMDDWindow = (rawTitle) => {
+            const trimmed = String(rawTitle || '').trim();
+            const m = /^(\d{2})(\d{2})(\d{2})$/.exec(trimmed);
+            if (!m) return null;
+            const year = 2000 + Number(m[1]);
+            const month = Number(m[2]);
+            const day = Number(m[3]);
+            if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+            const check = new Date(Date.UTC(year, month - 1, day));
+            if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+              return null;
+            }
+            const releaseMs = chicagoMidnightPlusOneSecMs(year, month, day);
+            const nextDate = new Date(Date.UTC(year, month - 1, day + 1));
+            const expiresMs = chicagoMidnightPlusOneSecMs(
+              nextDate.getUTCFullYear(),
+              nextDate.getUTCMonth() + 1,
+              nextDate.getUTCDate()
+            );
+            return { releaseMs, expiresMs };
           };
 
           const formatReleaseNotice = (title, releaseAt) => {
@@ -281,21 +357,62 @@
             }
           };
 
-          const startCountdownTick = (targetMs, onFinish) => {
+          const startCountdownTick = (targetMs, onFinish, { prefer24h = false } = {}) => {
             const update = () => {
               const rem = targetMs - Date.now();
               if (rem <= 0) {
                 countdownEl.textContent = '';
                 clearTimers();
-                onFinish();
+                if (typeof onFinish === 'function') onFinish();
                 return false;
               }
-              countdownEl.textContent = formatRemaining(rem);
+              countdownEl.textContent = prefer24h ? format24hRemaining(rem) : formatRemaining(rem);
               return true;
             };
             if (update()) {
               activeTimerId = setInterval(update, 1000);
             }
+          };
+
+          const syncBookCountdown = (data, { onStart = null, onExpire = null, isShare = false } = {}) => {
+            clearTimers();
+            const bookEl = booksEl.querySelector('.book');
+            let releaseMs = Date.parse((data && data.releaseAt) || (bookEl && bookEl.dataset.timedRelease) || '');
+            let expireMs = Date.parse((data && data.expiresAt) || (bookEl && bookEl.dataset.timedExpires) || '');
+            const isPermanent =
+              Boolean(data && data.permanent) || Boolean(bookEl && bookEl.dataset.bookPermanent === '1');
+
+            if ((!Number.isFinite(releaseMs) || !Number.isFinite(expireMs)) && isShare) {
+              const win = parseYYMMDDWindow((data && (data.title || data.slug)) || '');
+              if (win) {
+                releaseMs = win.releaseMs;
+                expireMs = win.expiresMs;
+              }
+            }
+
+            const now = Date.now();
+            if (Number.isFinite(releaseMs) && Number.isFinite(expireMs) && expireMs > releaseMs) {
+              if (now < releaseMs) {
+                countdownEl.textContent = format24hRemaining(expireMs - releaseMs);
+                if (typeof onStart === 'function') {
+                  scheduleRefreshAt(releaseMs, onStart);
+                }
+                return;
+              }
+              if (now < expireMs) {
+                startCountdownTick(expireMs, onExpire, { prefer24h: true });
+                return;
+              }
+              countdownEl.textContent = '';
+              return;
+            }
+
+            if (isShare && !isPermanent) {
+              countdownEl.textContent = format24hRemaining(DAY_MS);
+              return;
+            }
+
+            countdownEl.textContent = '';
           };
 
           let cachedStaticBooks = null;
@@ -392,13 +509,10 @@
 
               if (canView) {
                 renderBookPayload(data);
-                if (data.status === 'open' && Number.isFinite(expireMs) && Date.now() < expireMs) {
-                  if (data.countdown) {
-                    startCountdownTick(expireMs, () => void loadRequestedBook(slug));
-                  } else {
-                    scheduleRefreshAt(expireMs, () => void loadRequestedBook(slug));
-                  }
-                }
+                syncBookCountdown(data, {
+                  onStart: () => void loadRequestedBook(slug),
+                  onExpire: () => void loadRequestedBook(slug),
+                });
               } else if (data.status === 'scheduled') {
                 showNotice([formatReleaseNotice(data.title || slug, data.releaseAt)]);
                 if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
@@ -452,9 +566,17 @@
                 data.bookHtml.trim()
               ) {
                 renderBookPayload(data);
-                if (Date.now() < expireMs) {
-                  startCountdownTick(expireMs, () => void loadSiteIndex());
-                }
+                syncBookCountdown(
+                  {
+                    ...data,
+                    releaseAt: new Date(releaseMs).toISOString(),
+                    expiresAt: new Date(expireMs).toISOString(),
+                  },
+                  {
+                    onStart: () => void loadSiteIndex(),
+                    onExpire: () => void loadSiteIndex(),
+                  }
+                );
                 return;
               }
               if (Date.now() < releaseMs) {
@@ -486,14 +608,10 @@
 
               if (data.mode === 'book' && typeof data.bookHtml === 'string' && data.bookHtml.trim()) {
                 renderBookPayload(data);
-                const expireMs = Date.parse(data.expiresAt || '');
-                if (Number.isFinite(expireMs) && Date.now() < expireMs) {
-                  if (data.countdown) {
-                    startCountdownTick(expireMs, () => void loadSiteIndex());
-                  } else {
-                    scheduleRefreshAt(expireMs, () => void loadSiteIndex());
-                  }
-                }
+                syncBookCountdown(data, {
+                  onStart: () => void loadSiteIndex(),
+                  onExpire: () => void loadSiteIndex(),
+                });
                 return;
               }
 
@@ -519,11 +637,15 @@
           const loadSharedBook = async (shareId) => {
             clearTimers();
             countdownEl.textContent = '';
+            siteIndexEl.hidden = true;
+            noticeEl.hidden = true;
+            noticeEl.replaceChildren();
+            booksEl.replaceChildren();
+            document.body.classList.add('share-preview');
             if (!shareId) {
               showNotice(['Shared book not found.']);
               return;
             }
-            showNotice(['Loading...']);
             try {
               const cloud = window.BookApp && window.BookApp.cloud;
               const data = cloud && typeof cloud.loadShare === 'function' ? await cloud.loadShare(shareId) : null;
@@ -532,6 +654,10 @@
                 return;
               }
               renderBookPayload(data);
+              syncBookCountdown(data, {
+                isShare: true,
+                onStart: () => syncBookCountdown(data, { isShare: true }),
+              });
             } catch (_) {
               showNotice(['Unable to load shared book.']);
             }

@@ -35,6 +35,11 @@
     indexLink.textContent = 'index';
 
     const pdfBtn = createDivButton('pdf', 'save as pdf');
+    const installAppBtn = createDivButton('installapp', 'install app');
+    installAppBtn.style.display = 'none';
+    if (window.BookApp && window.BookApp.pwa && typeof window.BookApp.pwa.wireButton === 'function') {
+      window.BookApp.pwa.wireButton(installAppBtn);
+    }
     const darkModeBtn = createDivButton('darkmode');
 
     const shareBtn = createDivButton('share', 'share');
@@ -266,6 +271,7 @@
         sharesBtn,
         backupsBtn,
         pdfBtn,
+        installAppBtn,
         r2Stats,
         authBtn
       );

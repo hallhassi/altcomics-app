@@ -2289,6 +2289,11 @@ body.shares-open .shares {
   height: auto;
 }
 
+body.share-preview,
+.site-index {
+  touch-action: manipulation;
+}
+
 .share-preview .books {
   justify-content: center;
 }

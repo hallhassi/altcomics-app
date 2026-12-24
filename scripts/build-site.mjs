@@ -18,6 +18,8 @@ export const RESERVED_SLUGS = new Set([
   'db',
   'pdf',
   'reader',
+  'manifest',
+  'sw',
   'firebase',
   'firebase-applet-config',
   'cname',
@@ -136,6 +138,15 @@ export function renderPublishedBookPage({
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle} - altcomics</title>
     <meta name="color-scheme" content="${scheme}" />
+    <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="altcomics" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <script>
       (() => {
         try {
@@ -186,7 +197,7 @@ export function replaceMarkerBlock(source, startMarker, endMarker, replacement) 
   );
 }
 
-export function applyIndexTemplate(indexTemplate) {
+export function applyIndexTemplate(indexTemplate, { injectStaticManifest = false } = {}) {
   let out = indexTemplate;
   const indexContentPath = path.join(CONTENT_DIR, 'index.html');
   if (fs.existsSync(indexContentPath)) {
@@ -204,6 +215,9 @@ export function applyIndexTemplate(indexTemplate) {
     '<!-- SITE_TOPLEVEL_END -->',
     renderTopLevelHtml('light', { includeIndexLink: false, extraClass: 'site-toplevel' })
   );
+  if (injectStaticManifest && !/rel=["']manifest["']/i.test(out)) {
+    out = out.replace('</head>', '    <link rel="manifest" href="./manifest.webmanifest" />\n  </head>');
+  }
   return out;
 }
 
@@ -271,7 +285,11 @@ export function buildSite() {
   }
 
   const indexTemplate = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
-  fs.writeFileSync(path.join(OUT_DIR, 'index.html'), applyIndexTemplate(indexTemplate), 'utf8');
+  fs.writeFileSync(
+    path.join(OUT_DIR, 'index.html'),
+    applyIndexTemplate(indexTemplate, { injectStaticManifest: true }),
+    'utf8'
+  );
 
   const builtBooks = buildPublishedBooksInto(OUT_DIR, { indexHref: './' });
   console.log(`Built _site/ with index.html and ${builtBooks} book(s).`);

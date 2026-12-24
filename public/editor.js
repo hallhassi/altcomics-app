@@ -11324,7 +11324,7 @@
     (async () => {
       const msg = document.createElement('div');
       msg.className = 'share-message';
-      msg.textContent = 'Loading...';
+      msg.textContent = '';
       booksContainer.replaceChildren(msg);
 
       try {
@@ -11553,6 +11553,20 @@
           forPublish: true,
         });
         if (!bookClone) return;
+        const win = parseYYMMDDWindow(getBookTitle(sourceEl));
+        const releaseAt = sourceEl.dataset.timedRelease || (win ? win.releaseIso : '');
+        const expiresAt = sourceEl.dataset.timedExpires || (win ? win.expiresIso : '');
+        if (releaseAt && expiresAt) {
+          bookClone.dataset.timedRelease = releaseAt;
+          bookClone.dataset.timedExpires = expiresAt;
+        }
+        const st = getBookStatus(sourceEl);
+        const isPerm =
+          sourceEl.dataset.bookPermanent === '1' ||
+          (st === 'published' && !isBookInActiveTimedWindow(sourceEl));
+        if (isPerm) {
+          bookClone.dataset.bookPermanent = '1';
+        }
       } else {
         sourceEl = target.sigEl;
         await storage.uploadLocalImagesInRoot(sourceEl);

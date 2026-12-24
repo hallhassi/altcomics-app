@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>261225 - altcomics</title>
     <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="altcomics" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <script>
       (() => {
         try {
@@ -73,6 +82,14 @@
           const seconds = totalSec % 60;
           return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
         };
+        const format24hRemaining = (ms) => {
+          const totalSec = Math.max(0, Math.ceil(ms / 1000));
+          if (totalSec > 86400) return formatRemaining(ms);
+          const hours = Math.floor(totalSec / 3600);
+          const minutes = Math.floor((totalSec % 3600) / 60);
+          const seconds = totalSec % 60;
+          return `${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+        };
 
         const sanitizeBookFragment = (rawHtml) => {
           if (window.BookApp && window.BookApp.reader) {
@@ -108,9 +125,13 @@
         const syncCountdown = () => {
           const now = Date.now();
           if (now < releaseMs) {
-            countdownEl.textContent = formatRemaining(releaseMs - now);
+            if (activeIsOwner && loadedBookRendered && expireMs > releaseMs) {
+              countdownEl.textContent = format24hRemaining(expireMs - releaseMs);
+            } else {
+              countdownEl.textContent = formatRemaining(releaseMs - now);
+            }
           } else if (now < expireMs) {
-            countdownEl.textContent = formatRemaining(expireMs - now);
+            countdownEl.textContent = format24hRemaining(expireMs - now);
             if (!loadedBookRendered && !refetchTriggeredForOpen) {
               refetchTriggeredForOpen = true;
               void loadTimedBook();

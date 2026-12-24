@@ -520,7 +520,247 @@
 
   installErrorFallback();
 
+  // Triple-tap anywhere on screen (outside edit mode and interactive controls) opens /?edit
+  let tripleTapInstalled = false;
+  function installTripleTapToEdit() {
+    if (tripleTapInstalled || typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (window.__ALTCOMICS_MODE__ === 'edit') return;
+    tripleTapInstalled = true;
+
+    const MAX_TAP_INTERVAL_MS = 450;
+    const MAX_TAP_HOLD_MS = 320;
+    const MAX_TAP_MOVE_PX = 18;
+    const MAX_TAP_DIST_PX = 80;
+    const IGNORE_SELECTOR = 'a, button, input, textarea, select, [role="button"], .pwa-ios-modal';
+
+    const activePointers = new Map();
+    let maxConcurrentPointers = 0;
+    let tapHistory = [];
+
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (window.__ALTCOMICS_MODE__ === 'edit') return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        activePointers.set(e.pointerId, {
+          x: e.clientX,
+          y: e.clientY,
+          t: Date.now(),
+          target: e.target,
+        });
+        if (activePointers.size > maxConcurrentPointers) {
+          maxConcurrentPointers = activePointers.size;
+        }
+      },
+      { passive: true, capture: true }
+    );
+
+    const handlePointerEnd = (e, cancelled) => {
+      const start = activePointers.get(e.pointerId);
+      activePointers.delete(e.pointerId);
+      const wasMultiTouch = maxConcurrentPointers > 1;
+      if (activePointers.size === 0) {
+        maxConcurrentPointers = 0;
+      }
+
+      if (cancelled || wasMultiTouch || !start) {
+        if (wasMultiTouch) tapHistory = [];
+        return;
+      }
+      if (window.__ALTCOMICS_MODE__ === 'edit') return;
+
+      const targetEl = e.target instanceof Element ? e.target : null;
+      if (targetEl && targetEl.closest(IGNORE_SELECTOR)) {
+        tapHistory = [];
+        return;
+      }
+
+      const now = Date.now();
+      const dt = now - start.t;
+      const moveDist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+      if (dt > MAX_TAP_HOLD_MS || moveDist > MAX_TAP_MOVE_PX) {
+        tapHistory = [];
+        return;
+      }
+
+      const prev = tapHistory.length > 0 ? tapHistory[tapHistory.length - 1] : null;
+      if (
+        prev &&
+        (now - prev.t > MAX_TAP_INTERVAL_MS ||
+          Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > MAX_TAP_DIST_PX)
+      ) {
+        tapHistory = [];
+      }
+
+      tapHistory.push({ t: now, x: e.clientX, y: e.clientY });
+      if (tapHistory.length >= 3) {
+        tapHistory = [];
+        window.location.href = `${window.location.origin}/?edit`;
+      }
+    };
+
+    document.addEventListener('pointerup', (e) => handlePointerEnd(e, false), {
+      passive: true,
+      capture: true,
+    });
+    document.addEventListener('pointercancel', (e) => handlePointerEnd(e, true), {
+      passive: true,
+      capture: true,
+    });
+  }
+
+  // PWA install prompt controller (handles beforeinstallprompt, standalone detection, and iOS guide)
+  function createPwaInstallController() {
+    let deferredPrompt = null;
+    let isInstalled = false;
+    let iosModalEl = null;
+    const listeners = new Set();
+
+    const detectStandalone = () =>
+      typeof window !== 'undefined' &&
+      ((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+        window.navigator.standalone === true);
+
+    const detectIOS = () =>
+      typeof navigator !== 'undefined' &&
+      /iphone|ipad|ipod/i.test(navigator.userAgent || '') &&
+      !(window.MSStream);
+
+    isInstalled = detectStandalone();
+    const isIOS = detectIOS();
+
+    const notify = () => {
+      for (const fn of listeners) {
+        try {
+          fn();
+        } catch (_) {}
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        notify();
+      });
+
+      window.addEventListener('appinstalled', () => {
+        isInstalled = true;
+        deferredPrompt = null;
+        closeIOSGuide();
+        notify();
+      });
+    }
+
+    const closeIOSGuide = () => {
+      if (iosModalEl && iosModalEl.parentNode) {
+        iosModalEl.parentNode.removeChild(iosModalEl);
+      }
+      iosModalEl = null;
+    };
+
+    const openIOSGuide = () => {
+      if (typeof document === 'undefined') return;
+      closeIOSGuide();
+      const overlay = document.createElement('div');
+      overlay.className = 'pwa-ios-modal';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', 'Install app on iOS');
+      overlay.style.cssText =
+        'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(0,0,0,0.55);';
+
+      const card = document.createElement('div');
+      card.style.cssText =
+        'max-width:320px;width:100%;padding:18px;background:Canvas;color:CanvasText;border:1px solid rgba(128,128,128,0.5);font-family:monospace;font-size:13px;line-height:1.6;';
+
+      const title = document.createElement('p');
+      title.textContent = 'save altcomics as an app';
+      title.style.cssText = 'margin:0 0 10px;font-weight:bold;';
+
+      const steps = document.createElement('p');
+      steps.textContent = '1. tap share in safari. 2. tap "add to home screen".';
+      steps.style.cssText = 'margin:0 0 14px;';
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = 'close';
+      closeBtn.style.cssText =
+        'font:inherit;color:inherit;background:transparent;border:1px solid currentColor;padding:5px 12px;cursor:pointer;';
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeIOSGuide();
+      });
+
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) closeIOSGuide();
+      });
+
+      card.append(title, steps, closeBtn);
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+      iosModalEl = overlay;
+    };
+
+    const promptInstall = async () => {
+      if (isInstalled) return false;
+      if (deferredPrompt) {
+        const promptEvent = deferredPrompt;
+        deferredPrompt = null;
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice.catch(() => ({ outcome: 'dismissed' }));
+        if (choice && choice.outcome === 'accepted') {
+          isInstalled = true;
+        }
+        notify();
+        return Boolean(choice && choice.outcome === 'accepted');
+      }
+      if (isIOS) {
+        openIOSGuide();
+        return true;
+      }
+      return false;
+    };
+
+    const canShow = () => !isInstalled && (Boolean(deferredPrompt) || isIOS);
+
+    const wireButton = (btn) => {
+      if (!btn) return () => {};
+      const sync = () => {
+        const visible = canShow();
+        btn.hidden = !visible;
+        btn.style.display = visible ? '' : 'none';
+      };
+      const onClick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void promptInstall();
+      };
+      btn.addEventListener('click', onClick);
+      listeners.add(sync);
+      sync();
+      return () => {
+        btn.removeEventListener('click', onClick);
+        listeners.delete(sync);
+      };
+    };
+
+    return {
+      canShow,
+      isInstalled: () => isInstalled,
+      isIOS: () => isIOS,
+      promptInstall,
+      openIOSGuide,
+      closeIOSGuide,
+      wireButton,
+    };
+  }
+
+  const pwa = createPwaInstallController();
+  installTripleTapToEdit();
+
   window.BookApp = window.BookApp || {};
+  window.BookApp.pwa = pwa;
   window.BookApp.reader = {
     DEFAULT_WIDTH,
     SPREAD_WIDTH,
