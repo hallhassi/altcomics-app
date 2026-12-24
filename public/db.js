@@ -114,6 +114,22 @@
     }
   }
 
+  function formatResizedImageUrl(url, width) {
+    const raw = normalizeRawR2Url(url);
+    if (!raw) return url;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.hostname.endsWith('.r2.dev')) return raw;
+      if (parsed.pathname.startsWith('/cdn-cgi/image/')) return raw;
+      const cleanPath = parsed.pathname.replace(/^\/+/, '');
+      if (!cleanPath) return raw;
+      const w = Number.isFinite(width) && width > 0 ? Math.round(width) : 800;
+      return `${parsed.origin}/cdn-cgi/image/width=${w},format=auto/${cleanPath}${parsed.search}`;
+    } catch (_) {
+      return url;
+    }
+  }
+
   function formatThumbImageUrl(url) {
     return formatAutoImageUrl(url);
   }
@@ -942,6 +958,10 @@
 
     getDisplayUrl(url) {
       return formatAutoImageUrl(url);
+    }
+
+    getPublishedDisplayUrl(url, { spread = false } = {}) {
+      return formatResizedImageUrl(url, spread ? 1600 : 800);
     }
 
     getThumbUrl(url) {

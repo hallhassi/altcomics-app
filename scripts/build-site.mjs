@@ -17,6 +17,7 @@ export const RESERVED_SLUGS = new Set([
   'editor',
   'db',
   'pdf',
+  'reader',
   'firebase',
   'firebase-applet-config',
   'cname',
@@ -55,46 +56,63 @@ export function renderTopLevelHtml(
     </div>`;
 }
 
-function renderPublishedRuntimeScript() {
-  return `<script>
-      (() => {
-        const meta = document.querySelector('meta[name="color-scheme"]');
-        const btn = document.querySelector('.toplevel .darkmode');
-        if (meta && btn) {
-          const syncBtn = () => {
-            const isDark = meta.content.trim().toLowerCase() === 'dark';
-            btn.textContent = isDark ? '☀︎' : '☾';
-            btn.setAttribute('aria-label', isDark ? 'Light mode' : 'Dark mode');
-            btn.title = isDark ? 'Light' : 'Dark';
-          };
-          syncBtn();
-          btn.addEventListener('click', () => {
-            const isDark = meta.content.trim().toLowerCase() === 'dark';
-            const next = isDark ? 'light' : 'dark';
-            meta.content = next;
-            try {
-              localStorage.setItem('altcomics-color-scheme', next);
-            } catch (_) {}
-            syncBtn();
-          });
-        }
-        document.addEventListener(
-          'error',
-          (e) => {
-            const img = e.target;
-            if (!(img instanceof HTMLImageElement)) return;
-            const rawUrl = img.dataset.r2Url;
-            if (!rawUrl || img.dataset.r2RawFallback === '1') return;
-            const cur = img.getAttribute('src') || '';
-            if (cur.includes('/cdn-cgi/image/') && cur !== rawUrl) {
-              img.dataset.r2RawFallback = '1';
-              img.src = rawUrl;
-            }
-          },
-          true
-        );
-      })();
-    </script>`;
+function normalizeRawR2Url(url) {
+  if (typeof url !== 'string') return '';
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return '';
+    const cgiPrefix = '/cdn-cgi/image/';
+    if (parsed.pathname.startsWith(cgiPrefix)) {
+      const rest = parsed.pathname.slice(cgiPrefix.length);
+      const slashIdx = rest.indexOf('/');
+      if (slashIdx > 0) {
+        const innerPath = rest.slice(slashIdx + 1).replace(/^\/+/, '');
+        if (innerPath) return `${parsed.origin}/${innerPath}${parsed.search}`;
+      }
+    }
+    return `${parsed.origin}${parsed.pathname}${parsed.search}`;
+  } catch (_) {
+    return '';
+  }
+}
+
+function formatPublishedImageUrl(url, spread = false) {
+  const raw = normalizeRawR2Url(url);
+  if (!raw) return url;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.hostname.endsWith('.r2.dev')) return raw;
+    const cleanPath = parsed.pathname.replace(/^\/+/, '');
+    if (!cleanPath) return raw;
+    const width = spread ? 1600 : 800;
+    return `${parsed.origin}/cdn-cgi/image/width=${width},format=auto/${cleanPath}${parsed.search}`;
+  } catch (_) {
+    return url;
+  }
+}
+
+export function applyPublishedImageTransformsToHtml(html) {
+  return String(html || '').replace(/<img\b[^>]*>/gi, (tag) => {
+    const classMatch = tag.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const cls = classMatch ? classMatch[1] || classMatch[2] || '' : '';
+    const isSpread = /\bspread-(?:left|right)\b/i.test(cls);
+
+    const r2Match = tag.match(/\bdata-r2-url\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const srcMatch = tag.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const rawCandidate = (r2Match && (r2Match[1] || r2Match[2])) || (srcMatch && (srcMatch[1] || srcMatch[2])) || '';
+    if (!rawCandidate) return tag;
+
+    const isCdnOrR2 = Boolean(r2Match) || rawCandidate.includes('/cdn-cgi/image/');
+    if (!isCdnOrR2) return tag;
+
+    const transformed = formatPublishedImageUrl(rawCandidate, isSpread);
+    if (!transformed) return tag;
+
+    if (srcMatch) {
+      return tag.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*')/i, `src="${escapeHtml(transformed)}"`);
+    }
+    return tag.replace(/\/?>$/, ` src="${escapeHtml(transformed)}"$&`);
+  });
 }
 
 export function renderPublishedBookPage({
@@ -105,10 +123,11 @@ export function renderPublishedBookPage({
   colorScheme,
   indexHref = './',
 }) {
+  void indexHref;
   const scheme = colorScheme === 'dark' ? 'dark' : 'light';
   const safeTitle = escapeHtml(title || slug);
   const safeCss = String(classesCss || '').replace(/<\/style/gi, '<\\/style');
-  const safeBookHtml = stripScriptTags(bookHtml);
+  const safeBookHtml = applyPublishedImageTransformsToHtml(stripScriptTags(bookHtml));
 
   return `<!doctype html>
 <html lang="en">
@@ -132,9 +151,8 @@ export function renderPublishedBookPage({
     <style id="user-classes-style">${safeCss}</style>
   </head>
   <body class="share-preview">
-    ${renderTopLevelHtml(scheme, { includeIndexLink: true, indexHref })}
     <div class="books">${safeBookHtml}</div>
-    ${renderPublishedRuntimeScript()}
+    <script src="./reader.js"></script>
   </body>
 </html>
 `;

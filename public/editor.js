@@ -4493,7 +4493,12 @@
       migrateLegacyPageNumbers(flatBook);
       flatBook.querySelectorAll('img').forEach((img) => {
         if (img.dataset.r2Url) {
-          img.setAttribute('src', storage.getDisplayUrl(img.dataset.r2Url));
+          const isSpread =
+            img.classList.contains('spread-left') || img.classList.contains('spread-right');
+          img.setAttribute(
+            'src',
+            storage.getPublishedDisplayUrl(img.dataset.r2Url, { spread: isSpread })
+          );
         } else if (img.dataset.extFull || img.dataset.extThumb) {
           img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
         }
@@ -11328,6 +11333,9 @@
           msg.textContent = 'Shared book not found.';
           return;
         }
+        if (data.title) {
+          document.title = `${data.title} - altcomics`;
+        }
         if (!getSavedColorScheme()) {
           setColorScheme(data.colorScheme || 'light');
         }
@@ -11393,10 +11401,26 @@
           }
         }
 
-        booksContainer.replaceChildren(bookEl);
-        storage.hydrateImages(bookEl);
         migrateLegacyPageNumbers(bookEl);
         syncBookPageLayout(bookEl);
+        booksContainer.replaceChildren(bookEl);
+        if (window.BookApp && window.BookApp.reader) {
+          window.BookApp.reader.applyPublishedImageUrls(bookEl);
+          window.BookApp.reader.attachZoomHighResLoader(booksContainer);
+        } else {
+          bookEl.querySelectorAll('img').forEach((img) => {
+            if (img.dataset.r2Url) {
+              const isSpread =
+                img.classList.contains('spread-left') || img.classList.contains('spread-right');
+              img.setAttribute(
+                'src',
+                storage.getPublishedDisplayUrl(img.dataset.r2Url, { spread: isSpread })
+              );
+            } else if (img.dataset.extFull || img.dataset.extThumb) {
+              img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
+            }
+          });
+        }
       } catch (err) {
         console.error('Failed to load shared book:', err);
         msg.textContent = 'Unable to load shared book.';
@@ -11524,9 +11548,11 @@
       if (target.kind === 'book') {
         sourceEl = target.bookEl;
         await storage.uploadLocalImagesInRoot(sourceEl);
-        bookClone = buildFlattenedBookElement(sourceEl, { includeSignatureMarkers: true });
+        bookClone = buildFlattenedBookElement(sourceEl, {
+          includeSignatureMarkers: true,
+          forPublish: true,
+        });
         if (!bookClone) return;
-        storage.dehydrateImages(bookClone);
       } else {
         sourceEl = target.sigEl;
         await storage.uploadLocalImagesInRoot(sourceEl);
@@ -11545,7 +11571,31 @@
         bookClone
           .querySelectorAll(':scope > .book-meta, :scope > .new, :scope > .url, :scope > .publish, .page.ghost')
           .forEach((n) => n.remove());
-        storage.dehydrateImages(bookClone);
+        migrateLegacyPageNumbers(bookClone);
+        bookClone.querySelectorAll('img').forEach((img) => {
+          if (img.dataset.r2Url) {
+            const isSpread =
+              img.classList.contains('spread-left') || img.classList.contains('spread-right');
+            img.setAttribute(
+              'src',
+              storage.getPublishedDisplayUrl(img.dataset.r2Url, { spread: isSpread })
+            );
+          } else if (img.dataset.extFull || img.dataset.extThumb) {
+            img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
+          }
+          delete img.dataset.imgId;
+          delete img.dataset.r2Key;
+          delete img.dataset.r2RawFallback;
+          delete img.dataset.extThumb;
+          delete img.dataset.extFull;
+          delete img.dataset.extSource;
+          delete img.dataset.extFallbackTried;
+          delete img.dataset.filename;
+          img.removeAttribute('draggable');
+        });
+        bookClone.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
+          delete el.dataset.filenameLabel;
+        });
       }
 
       const ownerBook = sourceEl.classList.contains('book') ? sourceEl : sourceEl.closest('.book');
