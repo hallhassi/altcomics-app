@@ -67,58 +67,79 @@
     }
   }
 
+  function deriveExternalGalleryPairFromUrl(rawUrl) {
+    if (!isSafeHttpUrl(rawUrl)) return null;
+    const trimmed = rawUrl.trim();
+    // Match common 300w thumbnail markers (e.g. /300w/, -300w.jpg, _300w.webp, w=300, width=300)
+    const match300w = /([/_=-])300w(?=[/._?#&-]|$)/i;
+    if (match300w.test(trimmed)) {
+      const upgraded = trimmed.replace(match300w, '$13000w');
+      if (upgraded !== trimmed && isSafeHttpUrl(upgraded)) {
+        return { extThumb: trimmed, extFull: upgraded };
+      }
+    }
+    const match3000w = /([/_=-])3000w(?=[/._?#&-]|$)/i;
+    if (match3000w.test(trimmed)) {
+      const thumb = trimmed.replace(match3000w, '$1300w');
+      if (thumb !== trimmed && isSafeHttpUrl(thumb)) {
+        return { extThumb: thumb, extFull: trimmed };
+      }
+    }
+    return null;
+  }
+
+  function parseSrcsetCandidates(srcsetValue) {
+    if (!srcsetValue || typeof srcsetValue !== 'string') return [];
+    const out = [];
+    for (const part of srcsetValue.split(',')) {
+      const tokens = part.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) continue;
+      const url = tokens[0];
+      if (!isSafeHttpUrl(url)) continue;
+      const desc = tokens[1] || '';
+      const wMatch = /^(\d+(?:\.\d+)?)w$/i.exec(desc);
+      const xMatch = /^(\d+(?:\.\d+)?)x$/i.exec(desc);
+      const weight = wMatch ? Number(wMatch[1]) : xMatch ? Number(xMatch[1]) * 1000 : 0;
+      out.push({ url, weight });
+    }
+    out.sort((a, b) => a.weight - b.weight);
+    return out;
+  }
+
   function extractExternalGalleryImagesFromDataTransfer(dt) {
     if (!dt || typeof dt.getData !== 'function') return [];
     const html = dt.getData('text/html') || '';
-    if (!html) return [];
-    if (
-      !html.includes('data-external-gallery') &&
-      !html.includes('data-thumb-src') &&
-      !html.includes('data-full-src') &&
-      !html.includes('data-ext-thumb') &&
-      !html.includes('data-ext-full')
-    ) {
-      return [];
-    }
-
-    const temp = inertUtilDoc.createElement('div');
-    temp.innerHTML = html;
-
-    const containers = Array.from(temp.querySelectorAll('[data-external-gallery]'));
     const imgEntries = [];
-    const seen = new Set();
+    const seenUrls = new Set();
 
-    const collectImg = (img, fallbackSource) => {
-      if (!img || img.tagName !== 'IMG' || seen.has(img)) return;
-      seen.add(img);
-      const rawFull = (
-        img.getAttribute('data-full-src') ||
-        img.getAttribute('data-ext-full') ||
-        img.getAttribute('src') ||
-        ''
-      ).trim();
-      const rawThumb = (
-        img.getAttribute('data-thumb-src') ||
-        img.getAttribute('data-ext-thumb') ||
-        ''
-      ).trim();
+    const pushEntry = ({ rawFull, rawThumb, rawSource, alt = '', filename = '' }) => {
+      let fullUrl = isSafeHttpUrl(rawFull) ? rawFull.trim() : '';
+      let thumbUrl = isSafeHttpUrl(rawThumb) ? rawThumb.trim() : '';
 
-      const fullValid = isSafeHttpUrl(rawFull);
-      const thumbValid = isSafeHttpUrl(rawThumb);
-      if (!fullValid && !thumbValid) return;
+      // If only a 300w URL was provided (or both full & thumb point to 300w), upgrade full to 3000w
+      const pairFromFull = fullUrl ? deriveExternalGalleryPairFromUrl(fullUrl) : null;
+      const pairFromThumb = thumbUrl ? deriveExternalGalleryPairFromUrl(thumbUrl) : null;
 
-      const extFull = fullValid ? rawFull : rawThumb;
-      const extThumb = thumbValid ? rawThumb : extFull;
-      const rawSource = (
-        img.getAttribute('data-ext-source') ||
-        fallbackSource ||
-        'kevin'
-      ).trim();
-      const extSource = rawSource || 'kevin';
-      const alt = (img.getAttribute('alt') || '').trim();
-      const filename = (
-        img.getAttribute('data-filename') ||
-        alt ||
+      if (pairFromFull && (!thumbUrl || thumbUrl === fullUrl)) {
+        thumbUrl = pairFromFull.extThumb;
+        fullUrl = pairFromFull.extFull;
+      } else if (pairFromThumb && (!fullUrl || fullUrl === thumbUrl)) {
+        thumbUrl = pairFromThumb.extThumb;
+        fullUrl = pairFromThumb.extFull;
+      }
+
+      if (!fullUrl && !thumbUrl) return;
+      const extFull = fullUrl || thumbUrl;
+      const extThumb = thumbUrl || extFull;
+      const dedupeKey = `${extThumb}|${extFull}`;
+      if (seenUrls.has(dedupeKey)) return;
+      seenUrls.add(dedupeKey);
+
+      const extSource = (rawSource || 'kevin').trim() || 'kevin';
+      const cleanAlt = String(alt || '').trim();
+      const cleanFilename = (
+        String(filename || '').trim() ||
+        cleanAlt ||
         extractFilenameFromUrl(extFull) ||
         ''
       ).trim();
@@ -130,30 +151,126 @@
         extFull,
         extSource,
         src: extFull,
-        alt,
-        filename,
+        alt: cleanAlt,
+        filename: cleanFilename,
         mirrorToR2: false,
       });
     };
 
-    for (const container of containers) {
-      const containerSource = (container.getAttribute('data-external-gallery') || '').trim() || 'kevin';
-      if (container.tagName === 'IMG') {
-        collectImg(container, containerSource);
-      } else {
-        container.querySelectorAll('img').forEach((img) => collectImg(img, containerSource));
-      }
-    }
+    if (html) {
+      const temp = inertUtilDoc.createElement('div');
+      temp.innerHTML = html;
+      const seenEls = new Set();
 
-    temp
-      .querySelectorAll('img[data-thumb-src][data-full-src], img[data-ext-thumb][data-ext-full]')
-      .forEach((img) => {
+      const collectImg = (img, fallbackSource, forceCollect = false) => {
+        if (!img || img.tagName !== 'IMG' || seenEls.has(img)) return;
+
+        const attrFull = (
+          img.getAttribute('data-full-src') ||
+          img.getAttribute('data-ext-full') ||
+          ''
+        ).trim();
+        const attrThumb = (
+          img.getAttribute('data-thumb-src') ||
+          img.getAttribute('data-ext-thumb') ||
+          ''
+        ).trim();
+        const attrSrc = (img.getAttribute('src') || '').trim();
+
+        const srcsetList = [
+          ...parseSrcsetCandidates(img.getAttribute('srcset') || ''),
+          ...(img.parentElement && img.parentElement.tagName === 'PICTURE'
+            ? Array.from(img.parentElement.querySelectorAll('source[srcset]')).flatMap((s) =>
+                parseSrcsetCandidates(s.getAttribute('srcset') || '')
+              )
+            : []),
+        ].sort((a, b) => a.weight - b.weight);
+
+        const parentLink = img.closest ? img.closest('a[href]') : null;
+        const linkHref =
+          parentLink && isSafeHttpUrl(parentLink.getAttribute('href') || '')
+            ? parentLink.getAttribute('href').trim()
+            : '';
+        const linkIsImage =
+          linkHref &&
+          (IMG_SRC_START.test(linkHref) || /3000w/i.test(linkHref));
+
+        const hasExplicitGalleryAttrs = Boolean(
+          forceCollect || attrFull || attrThumb || img.getAttribute('data-ext-source')
+        );
+        const hasSrcsetPair = srcsetList.length >= 2 && srcsetList[0].url !== srcsetList[srcsetList.length - 1].url;
+        const hasLinkUpgrade = Boolean(linkIsImage && attrSrc && linkHref !== attrSrc);
+        const has300wUrl = Boolean(
+          deriveExternalGalleryPairFromUrl(attrSrc) ||
+            deriveExternalGalleryPairFromUrl(attrThumb) ||
+            deriveExternalGalleryPairFromUrl(attrFull)
+        );
+
+        if (!hasExplicitGalleryAttrs && !hasSrcsetPair && !hasLinkUpgrade && !has300wUrl) {
+          return;
+        }
+        seenEls.add(img);
+
+        let rawFull =
+          attrFull ||
+          (hasSrcsetPair ? srcsetList[srcsetList.length - 1].url : '') ||
+          (hasLinkUpgrade ? linkHref : '') ||
+          attrSrc;
+        let rawThumb =
+          attrThumb ||
+          (hasSrcsetPair ? srcsetList[0].url : '') ||
+          (attrSrc && attrSrc !== rawFull ? attrSrc : '') ||
+          '';
+
+        pushEntry({
+          rawFull,
+          rawThumb,
+          rawSource: img.getAttribute('data-ext-source') || fallbackSource || 'kevin',
+          alt: img.getAttribute('alt') || '',
+          filename: img.getAttribute('data-filename') || '',
+        });
+      };
+
+      const containers = Array.from(temp.querySelectorAll('[data-external-gallery]'));
+      for (const container of containers) {
+        const containerSource =
+          (container.getAttribute('data-external-gallery') || '').trim() || 'kevin';
+        if (container.tagName === 'IMG') {
+          collectImg(container, containerSource, true);
+        } else {
+          container.querySelectorAll('img').forEach((img) => collectImg(img, containerSource, true));
+        }
+      }
+
+      temp.querySelectorAll('img').forEach((img) => {
         const parentGallery = img.closest ? img.closest('[data-external-gallery]') : null;
         const source =
           (parentGallery && (parentGallery.getAttribute('data-external-gallery') || '').trim()) ||
           'kevin';
-        collectImg(img, source);
+        collectImg(img, source, false);
       });
+
+      if (imgEntries.length > 0) return imgEntries;
+    }
+
+    // Also check plain URL / URI-list paste of 300w/3000w gallery URLs
+    const uriList = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
+    if (uriList && /3000?w/i.test(uriList)) {
+      const lines = uriList
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#'));
+      for (const line of lines) {
+        const pair = deriveExternalGalleryPairFromUrl(line);
+        if (pair) {
+          pushEntry({
+            rawFull: pair.extFull,
+            rawThumb: pair.extThumb,
+            rawSource: 'kevin',
+          });
+        }
+      }
+    }
 
     return imgEntries;
   }

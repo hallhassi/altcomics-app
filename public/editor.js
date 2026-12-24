@@ -141,6 +141,7 @@
     newSpreadBtn,
     newPageBtn,
     newUploadBtn,
+    mobileUploadBtn,
     imageFileInput,
     classesBtn,
     spreadBtn,
@@ -256,6 +257,36 @@
         : false
     );
   }
+
+  function getSpreadZoomScale() {
+    return customZoomApi && typeof customZoomApi.getSpreadZoomScale === 'function'
+      ? customZoomApi.getSpreadZoomScale()
+      : 1;
+  }
+
+  function resetSpreadZoom() {
+    return Boolean(
+      customZoomApi && typeof customZoomApi.resetSpreadZoom === 'function'
+        ? customZoomApi.resetSpreadZoom()
+        : false
+    );
+  }
+
+  function isCoarseOrMobileViewport() {
+    return Boolean(
+      (window.matchMedia &&
+        window.matchMedia('(max-width: 768px), (hover: none) and (pointer: coarse)').matches) ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+    );
+  }
+
+  let leftPageSinceInternalCopy = false;
+  window.addEventListener('blur', () => {
+    leftPageSinceInternalCopy = true;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) leftPageSinceInternalCopy = true;
+  });
 
   const {
     inertDoc,
@@ -517,6 +548,11 @@
     const uploadAllowed = !isBackups && !isShares;
     newUploadBtn.classList.toggle('disabled', !uploadAllowed);
     newUploadBtn.setAttribute('aria-disabled', uploadAllowed ? 'false' : 'true');
+    if (mobileUploadBtn) {
+      mobileUploadBtn.disabled = !uploadAllowed;
+      mobileUploadBtn.classList.toggle('disabled', !uploadAllowed);
+      mobileUploadBtn.setAttribute('aria-disabled', uploadAllowed ? 'false' : 'true');
+    }
   }
 
   function openTopMenu() {
@@ -787,12 +823,17 @@
         syncModifierButtonsUI();
       }
     }
-    const hasClip =
-      Boolean(currentClipboardId && clipboardPool[currentClipboardId]) &&
-      !document.body.classList.contains('trash-open') &&
-      !document.body.classList.contains('backups-open') &&
-      !document.body.classList.contains('shares-open');
-    document.body.classList.toggle('has-clipboard', hasClip);
+    const inBlockedPasteOverlay =
+      document.body.classList.contains('trash-open') ||
+      document.body.classList.contains('backups-open') ||
+      document.body.classList.contains('shares-open');
+    const hasInternalClip =
+      Boolean(currentClipboardId && clipboardPool[currentClipboardId]) && !inBlockedPasteOverlay;
+    const hasMobileSystemPaste =
+      isCoarseOrMobileViewport() &&
+      !inBlockedPasteOverlay &&
+      Boolean(resolvePasteAnchor('after')?.anchorEl);
+    document.body.classList.toggle('has-clipboard', hasInternalClip || hasMobileSystemPaste);
     pasteBeforeBtn.disabled = !canPasteAt('before');
     pasteBtn.disabled = !canPasteAt('after');
     const effectiveTargets = getEffectiveActionTargets().targets;
@@ -988,6 +1029,7 @@
     const id = 'clip_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     clipboardPool[id] = data;
     currentClipboardId = id;
+    leftPageSinceInternalCopy = false;
     syncSelectionActionsUI();
     return id;
   }
@@ -1141,7 +1183,25 @@
   }
 
   function getBooks() {
-    return Array.from(booksContainer.querySelectorAll(':scope > .book'));
+    return Array.from(booksContainer.querySelectorAll(':scope > .book:not(.pending-new-book)'));
+  }
+
+  function getPendingNewBooks() {
+    return Array.from(booksContainer.querySelectorAll(':scope > .book.pending-new-book'));
+  }
+
+  function getActivePendingNewBook() {
+    return (
+      booksContainer.querySelector(':scope > .book.pending-new-book.currentbook') ||
+      getPendingNewBooks()[0] ||
+      null
+    );
+  }
+
+  function getBookModeBooks() {
+    return Array.from(booksContainer.querySelectorAll(':scope > .book')).filter(
+      (b) => b.classList.contains('pending-new-book') || isBookVisibleInCurrentView(b)
+    );
   }
 
   function getSignatures(bookEl) {
@@ -2152,7 +2212,7 @@
     const bookEl = document.createElement('div');
     bookEl.className = 'book';
     bookEl.dataset.bookId = generateBookDocId();
-    const resolvedTitle = title !== undefined ? String(title).trim() : getTodayYYMMDD();
+    const resolvedTitle = title !== undefined ? String(title).trim() : '~990000';
     if (resolvedTitle) {
       bookEl.dataset.bookTitle = resolvedTitle;
     }
@@ -2277,7 +2337,12 @@
       if (!ta && !tb) return 0;
       if (!ta) return 1;
       if (!tb) return -1;
-      return tb.localeCompare(ta, undefined, { numeric: true, sensitivity: 'base' });
+      const aTilde = ta.startsWith('~');
+      const bTilde = tb.startsWith('~');
+      if (aTilde !== bTilde) return aTilde ? -1 : 1;
+      const aKey = aTilde ? ta.slice(1) : ta;
+      const bKey = bTilde ? tb.slice(1) : tb;
+      return bKey.localeCompare(aKey, undefined, { numeric: true, sensitivity: 'base' });
     });
     let changed = false;
     for (let i = 0; i < sorted.length; i++) {
@@ -2288,8 +2353,13 @@
     }
     if (!changed) return false;
     const activeEl = document.activeElement;
+    const trailingPending = booksContainer.querySelector(':scope > .book.pending-new-book:last-child');
     for (const b of sorted) {
-      booksContainer.appendChild(b);
+      if (trailingPending && trailingPending.parentElement === booksContainer) {
+        trailingPending.before(b);
+      } else {
+        booksContainer.appendChild(b);
+      }
     }
     if (activeEl && booksContainer.contains(activeEl) && typeof activeEl.focus === 'function') {
       activeEl.focus({ preventScroll: true });
@@ -3168,6 +3238,148 @@
     return pendingSig;
   }
 
+  function discardPendingNewBooks({ preserveScroll = false } = {}) {
+    const pending = getPendingNewBooks();
+    if (pending.length === 0) return false;
+    const realBooks = getVisibleBooks();
+    const firstReal = realBooks[0] || null;
+    const lastReal = realBooks[realBooks.length - 1] || null;
+    const hadLeading = Boolean(
+      firstReal &&
+        pending.some(
+          (p) => Boolean(p.compareDocumentPosition(firstReal) & Node.DOCUMENT_POSITION_FOLLOWING)
+        )
+    );
+    const hadCurrentPending = pending.some((p) => p.classList.contains('currentbook'));
+    const beforeLeft =
+      preserveScroll && hadLeading && firstReal ? firstReal.getBoundingClientRect().left : null;
+
+    for (const bookEl of pending) {
+      if (selectedEls.includes(bookEl)) {
+        setSelected(null);
+      }
+      bookEl.remove();
+    }
+
+    if (beforeLeft !== null && firstReal && booksContainer.contains(firstReal)) {
+      const afterLeft = firstReal.getBoundingClientRect().left;
+      const diff = afterLeft - beforeLeft;
+      if (Math.abs(diff) > 0.5) {
+        markProgrammaticScroll(120);
+        booksContainer.scrollLeft = Math.max(0, booksContainer.scrollLeft + diff);
+      }
+    }
+
+    if (hadCurrentPending && !getVisibleBooks().some((b) => b.classList.contains('currentbook'))) {
+      const fallback = hadLeading ? firstReal : lastReal || firstReal;
+      if (fallback && booksContainer.contains(fallback)) {
+        setCurrentBook(fallback);
+        clearBookSubunitPreselect(fallback);
+      }
+    }
+    return true;
+  }
+
+  function showPendingNewBookAtStart() {
+    if (!isBookMode() || isOverlayOpen() || isClassMode()) return null;
+    setBeforeFirst(false);
+    const allBooks = getBookModeBooks();
+    const firstBook = allBooks[0] || null;
+    let pendingBook =
+      firstBook && firstBook.classList.contains('pending-new-book') ? firstBook : null;
+    if (!pendingBook) {
+      discardPendingNewBooks({ preserveScroll: true });
+      const topReal = getVisibleBooks()[0] || null;
+      pendingBook = document.createElement('div');
+      pendingBook.className = 'book pending-new-book';
+      if (topReal && booksContainer.contains(topReal)) {
+        topReal.before(pendingBook);
+      } else {
+        booksContainer.appendChild(pendingBook);
+      }
+    }
+    getBooks().forEach((b) => b.classList.remove('currentbook'));
+    pendingBook.classList.add('currentbook');
+    setSelected(null);
+    markProgrammaticScroll(260);
+    scrollBookCenteredHorizontalInstant(pendingBook);
+    syncSelectionActionsUI();
+    return pendingBook;
+  }
+
+  function showPendingNewBookAtEnd() {
+    if (!isBookMode() || isOverlayOpen() || isClassMode()) return null;
+    setBeforeFirst(false);
+    const allBooks = getBookModeBooks();
+    const lastBook = allBooks[allBooks.length - 1] || null;
+    let pendingBook =
+      lastBook && lastBook.classList.contains('pending-new-book') ? lastBook : null;
+    if (!pendingBook) {
+      discardPendingNewBooks({ preserveScroll: true });
+      const realBooks = getVisibleBooks();
+      const endReal = realBooks[realBooks.length - 1] || null;
+      pendingBook = document.createElement('div');
+      pendingBook.className = 'book pending-new-book';
+      if (endReal && booksContainer.contains(endReal)) {
+        endReal.after(pendingBook);
+      } else {
+        booksContainer.appendChild(pendingBook);
+      }
+    }
+    getBooks().forEach((b) => b.classList.remove('currentbook'));
+    pendingBook.classList.add('currentbook');
+    setSelected(null);
+    markProgrammaticScroll(260);
+    scrollBookCenteredHorizontalInstant(pendingBook);
+    syncSelectionActionsUI();
+    return pendingBook;
+  }
+
+  function commitPendingNewBook({ enterLayout = false, selectCommitted = false } = {}) {
+    const pending = getPendingNewBooks();
+    if (pending.length === 0) return null;
+    let createdBook = null;
+    recordChange(
+      () => {
+        discardPendingNewBooks();
+        createdBook = createBook(true);
+        applyActiveShelfClass(createdBook);
+        booksContainer.appendChild(createdBook);
+      },
+      () => {
+        if (createdBook && booksContainer.contains(createdBook)) {
+          if (enterLayout) {
+            setViewMode('layout', { targetBook: createdBook });
+          } else {
+            setCurrentBook(createdBook);
+            clearBookSubunitPreselect(createdBook);
+            if (selectCommitted) setSelected(createdBook);
+            else setSelected(null);
+            scrollBookCenteredHorizontalInstant(createdBook);
+            syncSelectionActionsUI();
+          }
+        }
+      }
+    );
+    return createdBook;
+  }
+
+  function switchBookInLayout(delta) {
+    if (!isLayoutMode() || isOverlayOpen() || !delta) return false;
+    const books = getVisibleBooks();
+    if (books.length <= 1) return false;
+    const curBook = getCurrentBook();
+    const curIdx = curBook ? books.indexOf(curBook) : 0;
+    const safeIdx = curIdx >= 0 ? curIdx : 0;
+    const nextIdx = Math.max(0, Math.min(books.length - 1, safeIdx + (delta > 0 ? 1 : -1)));
+    if (nextIdx === safeIdx) return false;
+    const nextBook = books[nextIdx];
+    if (!nextBook) return false;
+    discardPendingNewSignatures();
+    setViewMode('layout', { targetBook: nextBook });
+    return true;
+  }
+
   function addPendingNewSignature(position = 'after', forceFirst = false) {
     const bookEl = getCurrentBook();
     if (!bookEl) return;
@@ -3604,6 +3816,12 @@
     if (viewMode === 'layout' && nextMode !== 'layout') {
       discardPendingNewSignatures();
     }
+    if (viewMode === 'book' && nextMode !== 'book') {
+      discardPendingNewBooks();
+    }
+    if (nextMode !== 'spread') {
+      resetSpreadZoom();
+    }
     if (nextMode !== 'page') {
       resetCustomZoom({ preserveScroll: true });
     }
@@ -3967,6 +4185,14 @@
               targetSig = selectedEl.closest('.signature:not(.newsignature)');
             }
           }
+        }
+        const activePendingBook = getActivePendingNewBook();
+        if (
+          (targetBook && targetBook.classList.contains('pending-new-book')) ||
+          (!targetBook && activePendingBook)
+        ) {
+          commitPendingNewBook({ enterLayout: true });
+          return true;
         }
         const resolvedBook = targetBook || curBook;
         if (resolvedBook && !targetSig && !targetPage) {
@@ -4761,7 +4987,7 @@
     };
 
     if (isBookMode()) {
-      const books = getVisibleBooks();
+      const books = getBookModeBooks();
       if (books.length === 0) return;
       let bestBook = null;
       let bestDist = Infinity;
@@ -4775,6 +5001,15 @@
         }
       }
       if (bestBook) {
+        if (bestBook.classList.contains('pending-new-book')) {
+          getBooks().forEach((b) => b.classList.remove('currentbook'));
+          bestBook.classList.add('currentbook');
+          syncSelectionActionsUI();
+          return;
+        }
+        if (getPendingNewBooks().length > 0) {
+          discardPendingNewBooks({ preserveScroll: true });
+        }
         if (bestBook !== getCurrentBook()) {
           clearStaleClassModeSelection();
           setCurrentBook(bestBook);
@@ -4782,10 +5017,11 @@
           syncSelectionActionsUI();
         }
         if (stickyShift) {
-          const idx = books.indexOf(bestBook);
+          const realBooks = getVisibleBooks();
+          const idx = realBooks.indexOf(bestBook);
           if (idx !== -1) {
             applyShiftScrollUnits(
-              books.map((b) => [b]),
+              realBooks.map((b) => [b]),
               idx,
               () => {
                 setCurrentBook(bestBook);
@@ -4878,6 +5114,18 @@
             bestUnitIdx,
             restoreUnitCursor
           );
+        }
+        const pendingSigs = getPendingNewSignatures(curBook);
+        if (
+          pendingSigs.length > 0 &&
+          !(bestUnit.kind === 'group' && bestUnit.el && bestUnit.el.classList.contains('pending-new-sig'))
+        ) {
+          const pendingRect = pendingSigs[0].getBoundingClientRect();
+          const pendingCenter = pendingRect.top + pendingRect.height / 2;
+          if (Math.abs(pendingCenter - centerY) > (window.innerHeight || 600) * 0.45) {
+            discardPendingNewSignatures(curBook);
+            syncSelectionActionsUI();
+          }
         }
       }
       return;
@@ -5088,7 +5336,7 @@
     migrateLegacyPageNumbers(clone);
     storage.dehydrateImages(clone);
     clone
-      .querySelectorAll('.book > .book-meta, .book > .url, .book > .publish, .signature > .url, .signature > .publish, .new, .signature.pending-new-sig')
+      .querySelectorAll('.book.pending-new-book, .book > .book-meta, .book > .url, .book > .publish, .signature > .url, .signature > .publish, .new, .signature.pending-new-sig')
       .forEach((n) => n.remove());
     clone.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
       el.contentEditable = 'false';
@@ -6761,11 +7009,11 @@
 
   function getActiveViewHitUnits() {
     if (isBookMode()) {
-      return getVisibleBooks().map((bookEl) => ({
+      return getBookModeBooks().map((bookEl) => ({
         outerEls: [bookEl],
         outerRect: bookEl.getBoundingClientRect(),
-        innerItems: getGroupViewItems(bookEl),
-        hasOuterPad: true,
+        innerItems: bookEl.classList.contains('pending-new-book') ? [] : getGroupViewItems(bookEl),
+        hasOuterPad: !bookEl.classList.contains('pending-new-book'),
         allowInnerEmptyAsOuter: true,
       }));
     }
@@ -7164,6 +7412,7 @@
     { position = 'after', preserveEmptySelection = true, onBeforeCommit = null } = {}
   ) {
     if (!Array.isArray(pages) || pages.length === 0) return false;
+    discardPendingNewBooks();
     const forceFirst = isBeforeFirst;
     const effectivePos = forceFirst ? 'before' : position === 'before' ? 'before' : 'after';
     const refBook = forceFirst ? getVisibleBooks()[0] || null : getCurrentBook();
@@ -7438,6 +7687,12 @@
       !storageContainer.contains(target)
     ) {
       target = isStorageTarget ? storageContainer : booksContainer;
+      beforeNode = null;
+    }
+
+    if (target && target.classList && target.classList.contains('pending-new-book')) {
+      discardPendingNewBooks();
+      target = booksContainer;
       beforeNode = null;
     }
 
@@ -8027,6 +8282,7 @@
       'droppable',
       'moving',
       'newbook',
+      'pending-new-book',
       'newsignature',
       'pending-new-sig',
       'published',
@@ -8092,6 +8348,7 @@
     }
 
     if (target.classList.contains('book') && booksContainer.contains(target)) {
+      if (target.classList.contains('pending-new-book')) return null;
       return { type: 'book', html: cloneCleanElement(target).outerHTML, isCut };
     }
 
@@ -8879,6 +9136,9 @@
       if (firstAnchors[0] && isManagedElement(firstAnchors[0])) {
         return { anchorEl: firstAnchors[0], hasExplicitSelection: false, forceBefore: true };
       }
+    }
+    if (isBookMode() && getActivePendingNewBook()) {
+      return { anchorEl: booksContainer, hasExplicitSelection: false, forceBefore: false };
     }
     const currentTargets = getCurrentActionElements();
     if (currentTargets.length > 0) {
@@ -9715,6 +9975,7 @@
     const books = getVisibleBooks();
     if (books.length === 0) return false;
     if (extend) {
+      discardPendingNewBooks({ preserveScroll: true });
       setBeforeFirst(false);
       const hasBookSelection =
         selectedEls.length > 0 &&
@@ -9739,6 +10000,32 @@
       }
       return true;
     }
+    const activePending = getActivePendingNewBook();
+    if (activePending) {
+      const isLeading = Boolean(
+        books[0] &&
+          (activePending.compareDocumentPosition(books[0]) & Node.DOCUMENT_POSITION_FOLLOWING)
+      );
+      if (isLeading && delta > 0) {
+        discardPendingNewBooks();
+        setCurrentBook(books[0]);
+        clearBookSubunitPreselect(books[0]);
+        scrollBookCenteredHorizontalInstant(books[0]);
+        syncSelectionActionsUI();
+        return true;
+      }
+      if (!isLeading && delta < 0) {
+        discardPendingNewBooks();
+        const lastBook = books[books.length - 1];
+        setCurrentBook(lastBook);
+        clearBookSubunitPreselect(lastBook);
+        scrollBookCenteredHorizontalInstant(lastBook);
+        syncSelectionActionsUI();
+        return true;
+      }
+      scrollBookCenteredHorizontalInstant(activePending);
+      return true;
+    }
     if (isBeforeFirst) {
       if (delta > 0) {
         setBeforeFirst(false);
@@ -9756,8 +10043,19 @@
     const curIdx = refBook ? books.indexOf(refBook) : 0;
     const safeIdx = curIdx >= 0 ? curIdx : 0;
     if (safeIdx === 0 && delta < 0) {
-      if (!isClassMode()) setBeforeFirst(true);
+      if (!isClassMode()) {
+        showPendingNewBookAtStart();
+        return true;
+      }
       scrollBookCenteredHorizontalInstant(books[0]);
+      return true;
+    }
+    if (safeIdx === books.length - 1 && delta > 0) {
+      if (!isClassMode()) {
+        showPendingNewBookAtEnd();
+        return true;
+      }
+      scrollBookCenteredHorizontalInstant(books[books.length - 1]);
       return true;
     }
     const nextBook = books[Math.max(0, Math.min(books.length - 1, safeIdx + delta))];
@@ -12539,12 +12837,14 @@
   }
 
   function canPasteAt(position = 'after') {
-    const hasClip =
-      Boolean(currentClipboardId && clipboardPool[currentClipboardId]) &&
-      !document.body.classList.contains('trash-open') &&
-      !document.body.classList.contains('backups-open') &&
-      !document.body.classList.contains('shares-open');
-    return hasClip && Boolean(resolvePasteAnchor(position)?.anchorEl);
+    const inBlockedOverlay =
+      document.body.classList.contains('trash-open') ||
+      document.body.classList.contains('backups-open') ||
+      document.body.classList.contains('shares-open');
+    if (inBlockedOverlay) return false;
+    const hasInternalClip = Boolean(currentClipboardId && clipboardPool[currentClipboardId]);
+    if (!hasInternalClip && !isCoarseOrMobileViewport()) return false;
+    return Boolean(resolvePasteAnchor(position)?.anchorEl);
   }
 
   const COMMANDS = {
@@ -12803,6 +13103,9 @@
     runCommand('newItem', { kind: 'page', position: isEffectiveShift(e) ? 'before' : 'after' })
   );
   bindActionButton(newUploadBtn, () => runCommand('upload'));
+  if (mobileUploadBtn) {
+    bindActionButton(mobileUploadBtn, () => runCommand('upload'));
+  }
 
   function preventModifierBlur(e) {
     e.preventDefault();
@@ -13427,13 +13730,351 @@
     return imgNodes;
   }
 
+  let mobilePasteCatcher = null;
+  let mobilePasteContext = null;
+  let suppressNextPasteBtnClickUntil = 0;
+
+  function closeMobilePasteCatcher() {
+    if (mobilePasteCatcher) {
+      try {
+        mobilePasteCatcher.remove();
+      } catch (_) {}
+      mobilePasteCatcher = null;
+    }
+    mobilePasteContext = null;
+  }
+
+  function openMobilePasteCatcher({ x, y, position = 'after', anchorEl = null, hasExplicitSelection = false, forceBefore = false } = {}) {
+    closeMobilePasteCatcher();
+    const resolved = anchorEl
+      ? { anchorEl, hasExplicitSelection, forceBefore }
+      : resolvePasteAnchor(position);
+    if (!resolved || !resolved.anchorEl) return false;
+
+    mobilePasteContext = {
+      position: resolved.forceBefore ? 'before' : position,
+      anchorEl: resolved.anchorEl,
+      hasExplicitSelection: Boolean(resolved.hasExplicitSelection),
+      forceBefore: Boolean(resolved.forceBefore),
+    };
+
+    const el = document.createElement('div');
+    el.className = 'mobile-paste-catcher';
+    el.contentEditable = 'true';
+    el.setAttribute('inputmode', 'none');
+    el.setAttribute('role', 'textbox');
+    el.setAttribute('aria-label', 'Paste from clipboard');
+    el.dataset.placeholder = 'tap & paste';
+    const vw = window.innerWidth || 375;
+    const vh = window.innerHeight || 667;
+    const clampedX = Math.max(76, Math.min(vw - 76, typeof x === 'number' ? x : vw / 2));
+    const clampedY = Math.max(56, Math.min(vh - 140, typeof y === 'number' ? y : vh - 170));
+    el.style.left = `${Math.round(clampedX)}px`;
+    el.style.top = `${Math.round(clampedY)}px`;
+
+    el.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (mobilePasteCatcher === el && document.activeElement !== el) {
+          closeMobilePasteCatcher();
+        }
+      }, 120);
+    });
+    el.addEventListener('input', () => {
+      // Clear any accidental typing if user taps keyboard
+      if (el.textContent) el.textContent = '';
+    });
+
+    document.body.appendChild(el);
+    mobilePasteCatcher = el;
+    try {
+      el.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (mobilePasteCatcher && e.target !== mobilePasteCatcher && !mobilePasteCatcher.contains(e.target)) {
+        closeMobilePasteCatcher();
+      }
+    },
+    true
+  );
+
+  function pasteTextOrImagesIntoAnchor(
+    target,
+    { extImgs = [], plainText = '', internalClipId = '', position = 'after', hasExplicitSelection = false, forceBefore = false }
+  ) {
+    if (!target || trashContainer.contains(target)) return false;
+    const effectivePosition = forceBefore ? 'before' : position;
+
+    if (internalClipId && clipboardPool[internalClipId]) {
+      if (
+        pasteFromClipboardId(target, internalClipId, {
+          preserveEmptySelection: !hasExplicitSelection,
+          hasExplicitSelection,
+          position: effectivePosition,
+        })
+      ) {
+        if (forceBefore) setBeforeFirst(false);
+        return true;
+      }
+    }
+
+    if (extImgs && extImgs.length > 0) {
+      materializeExternalClipboardImages(extImgs)
+        .then((imgNodes) => {
+          if (imgNodes.length === 0) return;
+          if (
+            pasteImagesAsPages(target, imgNodes, {
+              position: effectivePosition,
+              preserveEmptySelection: !hasExplicitSelection,
+              hasExplicitSelection,
+            }) &&
+            forceBefore
+          ) {
+            setBeforeFirst(false);
+          }
+          if (imgNodes.some((n) => n.dataset && n.dataset.imgId && !n.dataset.r2Url)) {
+            enqueueBackgroundR2Upload();
+          }
+        })
+        .catch((err) => console.warn('Paste image failed:', err));
+      return true;
+    }
+
+    const trimmedText = (plainText || '').trim();
+    if (!trimmedText) return false;
+
+    const isBooksBox = target === booksContainer;
+    const isBookTarget = target.classList && target.classList.contains('book');
+    const isSigTarget =
+      target.classList &&
+      target.classList.contains('signature') &&
+      !target.classList.contains('newsignature');
+    const isPendingSigTarget = isSigTarget && target.classList.contains('pending-new-sig');
+    const isPage =
+      target.classList &&
+      target.classList.contains('page') &&
+      !target.classList.contains('ghost');
+    const isImg = target.tagName === 'IMG';
+    const isInput = target.matches && target.matches(INPUT_SELECTOR);
+    const isStorageTarget = target === storageContainer || storageContainer.contains(target);
+
+    if (isBooksBox && isBookMode()) {
+      const page = createPage();
+      const input = createInputDiv();
+      input.textContent = plainText;
+      page.appendChild(input);
+      return insertNewBookWithPagesAtPreselected([page], {
+        position: effectivePosition,
+        preserveEmptySelection: !hasExplicitSelection,
+      });
+    }
+
+    if (!isStorageTarget && (isBookTarget || isSigTarget || isPage || isImg || isInput)) {
+      const usingViewportFallback = !hasExplicitSelection && arePagesInView();
+      const viewportFallbackPages = usingViewportFallback ? getCurrentEditableSpreadPagesInView() : [];
+      const textTarget =
+        usingViewportFallback && viewportFallbackPages.length > 0
+          ? viewportFallbackPages[0]
+          : target;
+      const beforeNode = isPage && !usingViewportFallback ? selectedInsertBefore : null;
+      let createdInput = null;
+      recordChange(
+        () => {
+          const input = createInputDiv();
+          input.textContent = plainText;
+          placeContentAtTarget(textTarget, input, selectedHalf, beforeNode);
+          if (!isBookTarget && !isSigTarget) setSelected(null);
+          createdInput = input;
+        },
+        isPendingSigTarget
+          ? () => {
+              setCurrentSignature(target);
+              if (hasExplicitSelection) setSelected(target);
+            }
+          : undefined
+      );
+      if (createdInput && !isBookTarget && !isSigTarget) setWritable(createdInput, 'end');
+      return true;
+    }
+
+    return false;
+  }
+
+  async function readSystemClipboardPayload() {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) {
+      return { ok: false, blocked: true, extImgs: [], plainText: '', internalClipId: '' };
+    }
+    let htmlText = '';
+    let plainText = '';
+    let uriList = '';
+    let internalClipId = '';
+    const files = [];
+
+    if (typeof navigator.clipboard.read === 'function') {
+      try {
+        const clipItems = await navigator.clipboard.read();
+        for (const item of clipItems) {
+          const types = Array.from(item.types || []);
+          if (types.includes(CLIPBOARD_MIME) && !internalClipId) {
+            try {
+              const b = await item.getType(CLIPBOARD_MIME);
+              internalClipId = (await b.text()).trim();
+            } catch (_) {}
+          }
+          if (types.includes('text/html') && !htmlText) {
+            try {
+              const b = await item.getType('text/html');
+              htmlText = await b.text();
+            } catch (_) {}
+          }
+          if (types.includes('text/uri-list') && !uriList) {
+            try {
+              const b = await item.getType('text/uri-list');
+              uriList = await b.text();
+            } catch (_) {}
+          }
+          if (types.includes('text/plain') && !plainText) {
+            try {
+              const b = await item.getType('text/plain');
+              plainText = await b.text();
+            } catch (_) {}
+          }
+          const imgType = types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            try {
+              const blob = await item.getType(imgType);
+              if (blob && blob.size > 0) {
+                const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+                const file =
+                  typeof File === 'function'
+                    ? new File([blob], `pasted.${ext}`, { type: imgType })
+                    : blob;
+                files.push(file);
+              }
+            } catch (_) {}
+          }
+        }
+        const dtLike = {
+          getData(mime) {
+            if (mime === 'text/html') return htmlText;
+            if (mime === 'text/plain') return plainText;
+            if (mime === 'text/uri-list') return uriList;
+            if (mime === CLIPBOARD_MIME) return internalClipId;
+            return '';
+          },
+          files,
+          items: [],
+        };
+        const extImgs = extractExternalImagesFromClipboard(dtLike);
+        return { ok: true, blocked: false, extImgs, plainText, internalClipId };
+      } catch (_) {
+        // Fall back to readText below
+      }
+    }
+
+    if (typeof navigator.clipboard.readText === 'function') {
+      try {
+        plainText = (await navigator.clipboard.readText()) || '';
+        const dtLike = {
+          getData(mime) {
+            if (mime === 'text/plain') return plainText;
+            return '';
+          },
+          files: [],
+          items: [],
+        };
+        const extImgs = extractExternalImagesFromClipboard(dtLike);
+        return { ok: true, blocked: false, extImgs, plainText, internalClipId: '' };
+      } catch (_) {
+        return { ok: false, blocked: true, extImgs: [], plainText: '', internalClipId: '' };
+      }
+    }
+
+    return { ok: false, blocked: true, extImgs: [], plainText: '', internalClipId: '' };
+  }
+
   function pasteFromToolbar(position) {
+    if (Date.now() < suppressNextPasteBtnClickUntil) return false;
     setWritable(null);
-    const clipId = currentClipboardId;
-    if (!clipId || !clipboardPool[clipId]) return false;
     const resolved = resolvePasteAnchor(position);
     if (!resolved || !resolved.anchorEl) return false;
     const effectivePos = resolved.forceBefore ? 'before' : position;
+    const clipId = currentClipboardId;
+    const hasInternal = Boolean(clipId && clipboardPool[clipId]);
+    const preferSystem = !hasInternal || leftPageSinceInternalCopy;
+
+    if (preferSystem && typeof navigator !== 'undefined' && navigator.clipboard) {
+      readSystemClipboardPayload().then((payload) => {
+        const hasSystemContent = Boolean(
+          payload &&
+            (payload.internalClipId ||
+              (payload.extImgs && payload.extImgs.length > 0) ||
+              (payload.plainText && payload.plainText.trim()))
+        );
+        if (hasSystemContent) {
+          pasteTextOrImagesIntoAnchor(resolved.anchorEl, {
+            extImgs: payload.extImgs,
+            plainText: payload.plainText,
+            internalClipId: payload.internalClipId,
+            position: effectivePos,
+            hasExplicitSelection: resolved.hasExplicitSelection,
+            forceBefore: resolved.forceBefore,
+          });
+          return;
+        }
+        if (hasInternal && currentClipboardId && clipboardPool[currentClipboardId]) {
+          const didPaste = pasteFromClipboardId(resolved.anchorEl, currentClipboardId, {
+            forceCopy: true,
+            preserveEmptySelection: !resolved.hasExplicitSelection,
+            hasExplicitSelection: resolved.hasExplicitSelection,
+            position: effectivePos,
+          });
+          if (didPaste && resolved.forceBefore) setBeforeFirst(false);
+          return;
+        }
+        if (payload && payload.blocked && isCoarseOrMobileViewport()) {
+          const btnEl = position === 'before' ? pasteBeforeBtn : pasteBtn;
+          const rect = btnEl ? btnEl.getBoundingClientRect() : null;
+          openMobilePasteCatcher({
+            x: rect ? rect.left + rect.width / 2 : window.innerWidth / 2,
+            y: rect ? rect.top - 48 : window.innerHeight - 160,
+            position: effectivePos,
+            anchorEl: resolved.anchorEl,
+            hasExplicitSelection: resolved.hasExplicitSelection,
+            forceBefore: resolved.forceBefore,
+          });
+        }
+      });
+      return true;
+    }
+
+    if (!hasInternal) {
+      if (isCoarseOrMobileViewport()) {
+        const btnEl = position === 'before' ? pasteBeforeBtn : pasteBtn;
+        const rect = btnEl ? btnEl.getBoundingClientRect() : null;
+        return openMobilePasteCatcher({
+          x: rect ? rect.left + rect.width / 2 : window.innerWidth / 2,
+          y: rect ? rect.top - 48 : window.innerHeight - 160,
+          position: effectivePos,
+          anchorEl: resolved.anchorEl,
+          hasExplicitSelection: resolved.hasExplicitSelection,
+          forceBefore: resolved.forceBefore,
+        });
+      }
+      return false;
+    }
+
     const didPaste = pasteFromClipboardId(resolved.anchorEl, clipId, {
       forceCopy: true,
       preserveEmptySelection: !resolved.hasExplicitSelection,
@@ -13445,6 +14086,83 @@
     }
     return didPaste;
   }
+
+  function attachLongHoldMobilePaste(el, getOpts) {
+    if (!el) return;
+    let holdTimer = 0;
+    let startX = 0;
+    let startY = 0;
+    let triggered = false;
+
+    const cancel = () => {
+      if (holdTimer) {
+        clearTimeout(holdTimer);
+        holdTimer = 0;
+      }
+    };
+
+    el.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!isCoarseOrMobileViewport() || isSharePreview) return;
+        if (!e.touches || e.touches.length !== 1) {
+          cancel();
+          return;
+        }
+        const t = e.touches[0];
+        if (
+          t.target &&
+          t.target.closest &&
+          t.target.closest('input, textarea, [contenteditable="true"], .userclass, .book-meta, .mobile-paste-catcher')
+        ) {
+          return;
+        }
+        startX = t.clientX;
+        startY = t.clientY;
+        triggered = false;
+        cancel();
+        holdTimer = setTimeout(() => {
+          holdTimer = 0;
+          if (isTextInsertionMode()) return;
+          const opts = typeof getOpts === 'function' ? getOpts(startX, startY) : { position: 'after' };
+          if (!opts) return;
+          triggered = openMobilePasteCatcher({ x: startX, y: startY - 44, ...opts });
+          if (triggered && (el === pasteBtn || el === pasteBeforeBtn)) {
+            suppressNextPasteBtnClickUntil = Date.now() + 650;
+          }
+        }, 420);
+      },
+      { passive: true }
+    );
+
+    el.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!holdTimer) return;
+        if (!e.touches || e.touches.length !== 1) {
+          cancel();
+          return;
+        }
+        const t = e.touches[0];
+        if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
+          cancel();
+        }
+      },
+      { passive: true }
+    );
+
+    el.addEventListener('touchend', cancel, { passive: true });
+    el.addEventListener('touchcancel', cancel, { passive: true });
+  }
+
+  attachLongHoldMobilePaste(pasteBtn, () => ({ position: 'after' }));
+  attachLongHoldMobilePaste(pasteBeforeBtn, () => ({ position: 'before' }));
+  attachLongHoldMobilePaste(booksContainer, () =>
+    !isOverlayOpen() ? { position: 'after' } : null
+  );
+  attachLongHoldMobilePaste(storageContainer, () =>
+    document.body.classList.contains('storage-open') ? { position: 'after' } : null
+  );
 
   bindActionButton(copyBtn, () => runCommand('copy'), { combo: { ctrl: true } });
   bindActionButton(cutBtn, () => runCommand('cut'), { combo: { ctrl: true } });
@@ -13559,6 +14277,10 @@
 
     if (!mod && !isOverlayOpen()) {
       if (isBookMode() && !shift) {
+        if (getActivePendingNewBook()) {
+          commitPendingNewBook({ enterLayout: true });
+          return true;
+        }
         let targetBook = null;
         let targetSig = null;
         let targetPage = null;
@@ -13575,6 +14297,10 @@
           }
         }
         targetBook = targetBook || getCurrentBook();
+        if (targetBook && targetBook.classList.contains('pending-new-book')) {
+          commitPendingNewBook({ enterLayout: true });
+          return true;
+        }
         if (targetBook && !targetSig && !targetPage) {
           const sub =
             getExplicitBookSubunit(targetBook) ||
@@ -14624,6 +15350,9 @@
     const ordered = getSelectedElementsInDomOrder().filter((el) => booksContainer.contains(el));
 
     if (isBookMode()) {
+      if (getActivePendingNewBook()) {
+        return { insertTarget: booksContainer, pos: 'after', beforeNode: null };
+      }
       const selBook = ordered.find((el) => el.classList.contains('book')) || getCurrentBook();
       return { insertTarget: selBook || null, pos: 'after', beforeNode: null };
     }
@@ -15455,6 +16184,14 @@
     const target = hit.primary;
 
     if (target.classList.contains('book') && isBookMode()) {
+      if (target.classList.contains('pending-new-book')) {
+        setWritable(null);
+        commitPendingNewBook({ enterLayout: false, selectCommitted: false });
+        return;
+      }
+      if (getPendingNewBooks().length > 0) {
+        discardPendingNewBooks({ preserveScroll: true });
+      }
       setWritable(null);
       if (!hasClickModifier) {
         setCurrentBook(target);
@@ -15561,6 +16298,10 @@
         (e.target && e.target.closest && e.target.closest('.book'));
       if (bookEl && bookEl.classList.contains('book') && booksContainer.contains(bookEl)) {
         e.preventDefault();
+        if (bookEl.classList.contains('pending-new-book')) {
+          commitPendingNewBook({ enterLayout: true });
+          return;
+        }
         const targetSig =
           hitTarget && isGroupedSignature(hitTarget)
             ? hitTarget
@@ -15717,13 +16458,46 @@
   });
 
   document.addEventListener('paste', (e) => {
+    const dt = e.clipboardData;
+
+    if (
+      mobilePasteCatcher &&
+      (e.target === mobilePasteCatcher ||
+        mobilePasteCatcher.contains(e.target) ||
+        document.activeElement === mobilePasteCatcher)
+    ) {
+      e.preventDefault();
+      const ctx = mobilePasteContext || resolvePasteAnchor('after');
+      closeMobilePasteCatcher();
+      if (!ctx || !ctx.anchorEl) return;
+      const internalClipId = dt ? dt.getData(CLIPBOARD_MIME) : '';
+      const extImgs = extractExternalImagesFromClipboard(dt);
+      const plainText = dt ? dt.getData('text/plain') : '';
+      const handled = pasteTextOrImagesIntoAnchor(ctx.anchorEl, {
+        extImgs,
+        plainText,
+        internalClipId,
+        position: ctx.position || 'after',
+        hasExplicitSelection: Boolean(ctx.hasExplicitSelection),
+        forceBefore: Boolean(ctx.forceBefore),
+      });
+      if (!handled && currentClipboardId && clipboardPool[currentClipboardId]) {
+        pasteFromClipboardId(ctx.anchorEl, currentClipboardId, {
+          forceCopy: true,
+          preserveEmptySelection: !ctx.hasExplicitSelection,
+          hasExplicitSelection: Boolean(ctx.hasExplicitSelection),
+          position: ctx.forceBefore ? 'before' : ctx.position || 'after',
+        });
+      }
+      return;
+    }
+
     if (
       document.activeElement &&
       (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')
     ) {
       return;
     }
-    const dt = e.clipboardData;
 
     const activeClass = getActiveEditableClass();
     if (activeClass) {
@@ -16244,6 +17018,18 @@
       }
       if (newDrawer.classList.contains('open')) {
         closeNewDrawer();
+        return;
+      }
+      if (mobilePasteCatcher) {
+        e.preventDefault();
+        closeMobilePasteCatcher();
+        return;
+      }
+      if (isBookMode() && !isOverlayOpen() && getPendingNewBooks().length > 0) {
+        e.preventDefault();
+        discardPendingNewBooks({ preserveScroll: true });
+        ensureCurrentElement();
+        syncSelectionActionsUI();
         return;
       }
       if (isSigMode() && !isOverlayOpen() && getPendingNewSignatures().length > 0) {
@@ -16807,7 +17593,7 @@
       cancelBookWheelSnap();
       return;
     }
-    const books = getVisibleBooks();
+    const books = getBookModeBooks();
     if (books.length === 0) {
       cancelBookWheelSnap();
       return;
@@ -16847,6 +17633,39 @@
     bookWheelReleaseTimer = setTimeout(finishBookWheelSnap, 280);
   }
 
+  let edgeOverscrollAccum = 0;
+  let edgeOverscrollDir = 0;
+  let edgeOverscrollResetTimer = 0;
+  let edgeOverscrollCooldownUntil = 0;
+
+  function resetEdgeOverscroll() {
+    edgeOverscrollAccum = 0;
+    edgeOverscrollDir = 0;
+    if (edgeOverscrollResetTimer) {
+      clearTimeout(edgeOverscrollResetTimer);
+      edgeOverscrollResetTimer = 0;
+    }
+  }
+
+  function feedEdgeOverscroll(dir, amount, onTrigger) {
+    const now = Date.now();
+    if (now < edgeOverscrollCooldownUntil || !dir || amount <= 0) return false;
+    if (edgeOverscrollDir !== dir) {
+      edgeOverscrollDir = dir;
+      edgeOverscrollAccum = 0;
+    }
+    edgeOverscrollAccum += amount;
+    if (edgeOverscrollResetTimer) clearTimeout(edgeOverscrollResetTimer);
+    edgeOverscrollResetTimer = setTimeout(resetEdgeOverscroll, 220);
+    if (edgeOverscrollAccum >= 90) {
+      resetEdgeOverscroll();
+      edgeOverscrollCooldownUntil = now + 480;
+      onTrigger();
+      return true;
+    }
+    return false;
+  }
+
   booksContainer.addEventListener(
     'scrollend',
     () => {
@@ -16865,14 +17684,45 @@
     'wheel',
     (e) => {
       if (!isBookMode() || isOverlayOpen() || e.ctrlKey || e.metaKey) return;
+      const useVertical = Math.abs(e.deltaY) >= Math.abs(e.deltaX);
+      let delta = useVertical ? e.deltaY : e.deltaX;
+      if (delta === 0) return;
+      if (e.deltaMode === 1) delta *= 40;
+      else if (e.deltaMode === 2) delta *= booksContainer.clientWidth || 400;
+
+      const maxScrollLeft = Math.max(0, booksContainer.scrollWidth - booksContainer.clientWidth);
+      const atLeft = booksContainer.scrollLeft <= 4;
+      const atRight = booksContainer.scrollLeft >= maxScrollLeft - 4;
+      if (!isClassMode()) {
+        const allBooks = getBookModeBooks();
+        const hasLeadingPending = Boolean(allBooks[0] && allBooks[0].classList.contains('pending-new-book'));
+        const hasTrailingPending = Boolean(
+          allBooks.length > 0 && allBooks[allBooks.length - 1].classList.contains('pending-new-book')
+        );
+        if (atLeft && delta < 0 && !hasLeadingPending) {
+          if (useVertical) e.preventDefault();
+          const triggered = feedEdgeOverscroll(-1, -delta, () => {
+            cancelBookWheelSnap();
+            showPendingNewBookAtStart();
+          });
+          if (triggered) return;
+        } else if (atRight && delta > 0 && !hasTrailingPending) {
+          if (useVertical) e.preventDefault();
+          const triggered = feedEdgeOverscroll(1, delta, () => {
+            cancelBookWheelSnap();
+            showPendingNewBookAtEnd();
+          });
+          if (triggered) return;
+        } else {
+          resetEdgeOverscroll();
+        }
+      }
+
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
         e.preventDefault();
-        let delta = e.deltaY;
-        if (e.deltaMode === 1) delta *= 40;
-        else if (e.deltaMode === 2) delta *= booksContainer.clientWidth || 400;
         if (!bookWheelGestureActive) {
           bookWheelGestureActive = true;
-          bookWheelStartBook = getCurrentBook();
+          bookWheelStartBook = getActivePendingNewBook() || getCurrentBook();
           bookWheelDeltaAccum = 0;
           booksContainer.classList.add('wheel-scrolling');
         }
@@ -16888,6 +17738,166 @@
     },
     { passive: false }
   );
+
+  // Desktop wheel edge-overscroll in Layout mode to create pending '+' group
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (
+        !isGroupMode() ||
+        isOverlayOpen() ||
+        isClassMode() ||
+        isTextInsertionMode() ||
+        e.ctrlKey ||
+        e.metaKey
+      ) {
+        return;
+      }
+      if (Math.abs(e.deltaY) < Math.abs(e.deltaX) || e.deltaY === 0) return;
+      const curBook = getCurrentBook();
+      if (!curBook) return;
+      let delta = e.deltaY;
+      if (e.deltaMode === 1) delta *= 40;
+      else if (e.deltaMode === 2) delta *= window.innerHeight || 600;
+      const docEl = document.documentElement;
+      const maxScrollY = Math.max(0, (docEl ? docEl.scrollHeight : 0) - (window.innerHeight || 0));
+      const atTop = window.scrollY <= 4;
+      const atBottom = window.scrollY >= maxScrollY - 4;
+      const realSigs = getRealSignatures(curBook);
+      const hasTopPending = Boolean(realSigs[0] && realSigs[0].classList.contains('pending-new-sig'));
+      const hasBottomPending = Boolean(
+        realSigs.length > 0 && realSigs[realSigs.length - 1].classList.contains('pending-new-sig')
+      );
+      if (atTop && delta < 0 && !hasTopPending) {
+        feedEdgeOverscroll(-1, -delta, () => showPendingNewSignatureAtTop(curBook));
+      } else if (atBottom && delta > 0 && !hasBottomPending) {
+        feedEdgeOverscroll(1, delta, () => showPendingNewSignatureAtBottom(curBook));
+      } else {
+        resetEdgeOverscroll();
+      }
+    },
+    { passive: true }
+  );
+
+  // Touch edge-pull overscroll in Book mode & Layout mode to create pending '+'
+  let touchEdgePull = null;
+  window.addEventListener(
+    'touchstart',
+    (e) => {
+      if (
+        isSharePreview ||
+        isOverlayOpen() ||
+        isClassMode() ||
+        isTextInsertionMode() ||
+        !e.touches ||
+        e.touches.length !== 1
+      ) {
+        touchEdgePull = null;
+        return;
+      }
+      const t = e.touches[0];
+      if (
+        t.target &&
+        ((bottomDock && bottomDock.contains(t.target)) ||
+          (topLeftBar && topLeftBar.contains(t.target)) ||
+          (toolsContainer && toolsContainer.contains(t.target)))
+      ) {
+        touchEdgePull = null;
+        return;
+      }
+      if (isBookMode()) {
+        const maxScrollLeft = Math.max(0, booksContainer.scrollWidth - booksContainer.clientWidth);
+        touchEdgePull = {
+          mode: 'book',
+          startX: t.clientX,
+          startY: t.clientY,
+          atStart: booksContainer.scrollLeft <= 4,
+          atEnd: booksContainer.scrollLeft >= maxScrollLeft - 4,
+          fired: false,
+        };
+      } else if (isGroupMode()) {
+        const docEl = document.documentElement;
+        const maxScrollY = Math.max(0, (docEl ? docEl.scrollHeight : 0) - (window.innerHeight || 0));
+        touchEdgePull = {
+          mode: 'layout',
+          startX: t.clientX,
+          startY: t.clientY,
+          atStart: window.scrollY <= 4,
+          atEnd: window.scrollY >= maxScrollY - 4,
+          fired: false,
+        };
+      } else {
+        touchEdgePull = null;
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!touchEdgePull || touchEdgePull.fired || !e.touches || e.touches.length !== 1) {
+        if (e.touches && e.touches.length !== 1) touchEdgePull = null;
+        return;
+      }
+      if (Date.now() < edgeOverscrollCooldownUntil) return;
+      const t = e.touches[0];
+      const dx = t.clientX - touchEdgePull.startX;
+      const dy = t.clientY - touchEdgePull.startY;
+      if (touchEdgePull.mode === 'book' && isBookMode()) {
+        if (Math.abs(dx) <= Math.abs(dy) * 1.25) return;
+        const allBooks = getBookModeBooks();
+        const hasLeadingPending = Boolean(allBooks[0] && allBooks[0].classList.contains('pending-new-book'));
+        const hasTrailingPending = Boolean(
+          allBooks.length > 0 && allBooks[allBooks.length - 1].classList.contains('pending-new-book')
+        );
+        if (touchEdgePull.atStart && dx > 56 && !hasLeadingPending) {
+          touchEdgePull.fired = true;
+          edgeOverscrollCooldownUntil = Date.now() + 480;
+          showPendingNewBookAtStart();
+        } else if (touchEdgePull.atEnd && dx < -56 && !hasTrailingPending) {
+          touchEdgePull.fired = true;
+          edgeOverscrollCooldownUntil = Date.now() + 480;
+          showPendingNewBookAtEnd();
+        }
+      } else if (touchEdgePull.mode === 'layout' && isGroupMode()) {
+        if (Math.abs(dy) <= Math.abs(dx) * 1.25) return;
+        const curBook = getCurrentBook();
+        if (!curBook) return;
+        const realSigs = getRealSignatures(curBook);
+        const hasTopPending = Boolean(realSigs[0] && realSigs[0].classList.contains('pending-new-sig'));
+        const hasBottomPending = Boolean(
+          realSigs.length > 0 && realSigs[realSigs.length - 1].classList.contains('pending-new-sig')
+        );
+        if (touchEdgePull.atStart && dy > 56 && !hasTopPending) {
+          touchEdgePull.fired = true;
+          edgeOverscrollCooldownUntil = Date.now() + 480;
+          showPendingNewSignatureAtTop(curBook);
+        } else if (touchEdgePull.atEnd && dy < -56 && !hasBottomPending) {
+          touchEdgePull.fired = true;
+          edgeOverscrollCooldownUntil = Date.now() + 480;
+          showPendingNewSignatureAtBottom(curBook);
+        }
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchend',
+    () => {
+      touchEdgePull = null;
+    },
+    { passive: true }
+  );
+  window.addEventListener(
+    'touchcancel',
+    () => {
+      touchEdgePull = null;
+    },
+    { passive: true }
+  );
+
   window.addEventListener('resize', positionR2Tooltip, { passive: true });
 
   if (!isSharePreview && typeof attachEditorZoom === 'function') {
@@ -16900,6 +17910,7 @@
       isTextInsertionMode,
       isShiftHeld: () => stickyShift,
       stepViewMode,
+      switchBookInLayout,
       getViewportZoomScale,
       setBaseDevicePixelRatio,
       setLowResMode,

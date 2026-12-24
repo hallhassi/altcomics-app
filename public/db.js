@@ -1342,12 +1342,20 @@
       }
 
       if (img.dataset.extFull || img.dataset.extThumb) {
-        const extUrl =
-          targetTier === 'full'
-            ? img.dataset.extFull || img.dataset.extThumb
-            : img.dataset.extThumb || img.dataset.extFull;
+        const inCloseUp =
+          !isTrayThumb &&
+          typeof document !== 'undefined' &&
+          document.body &&
+          (document.body.classList.contains('mode-spread') ||
+            document.body.classList.contains('mode-page') ||
+            document.body.classList.contains('custom-zoomed') ||
+            document.body.classList.contains('share-preview'));
+        const useFull = targetTier === 'full' || inCloseUp;
+        const extUrl = useFull
+          ? img.dataset.extFull || img.dataset.extThumb
+          : img.dataset.extThumb || img.dataset.extFull;
         if (extUrl) {
-          applyResolvedSrc(extUrl, targetTier);
+          applyResolvedSrc(extUrl, useFull ? 'full' : targetTier);
         }
       }
     }

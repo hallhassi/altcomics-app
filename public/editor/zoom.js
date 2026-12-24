@@ -8,6 +8,7 @@
     isTextInsertionMode,
     isShiftHeld = () => false,
     stepViewMode,
+    switchBookInLayout = null,
     getViewportZoomScale,
     setBaseDevicePixelRatio,
     setLowResMode,
@@ -29,9 +30,12 @@
     let singlePanActive = false;
     let singlePanLastX = 0;
     let singlePanLastY = 0;
+    let layoutSwipe = null;
     let lastModeZoomStepAt = 0;
     let pageZoomInPauseUntil = 0;
     let pageZoomOutPauseUntil = 0;
+    let spreadZoomOutPauseUntil = 0;
+    let spreadZoomInPauseUntil = 0;
     let wheelZoomAccum = 0;
     let wheelZoomResetTimer = null;
     let wheelGestureActive = false;
@@ -43,15 +47,120 @@
     let customZoomScale = 1;
     let customZoomPanX = 0;
     let customZoomPanY = 0;
+    let spreadZoomScale = 1;
 
     const MODE_ZOOM_COOLDOWN_MS = 220;
     const PAGE_ZOOM_PAUSE_MS = 380;
+    const SPREAD_ZOOM_PAUSE_MS = 280;
+    const SPREAD_ZOOM_MIN = 0.35;
+    const SPREAD_ZOOM_EPSILON = 0.992;
     const CUSTOM_ZOOM_EPSILON = 1.005;
     const CUSTOM_ZOOM_MAX = 4;
     const PINCH_IN_THRESHOLD = 1.24;
     const PINCH_OUT_THRESHOLD = 0.78;
     const WHEEL_IN_THRESHOLD = 1.22;
     const WHEEL_OUT_THRESHOLD = 0.8;
+
+    function isSpreadMode() {
+      return getViewMode() === 'spread';
+    }
+
+    function isSpreadZoomed() {
+      return spreadZoomScale < SPREAD_ZOOM_EPSILON;
+    }
+
+    function findSpreadAnchorPage(anchorViewportY) {
+      const targetY =
+        typeof anchorViewportY === 'number' && Number.isFinite(anchorViewportY)
+          ? anchorViewportY
+          : (window.innerHeight || 600) / 2;
+      const curBook =
+        booksContainer.querySelector('.book.currentbook') ||
+        booksContainer.querySelector('.book:not(.pending-new-book)');
+      if (!curBook) return null;
+      const pages = Array.from(curBook.querySelectorAll('.signature:not(.pending-new-sig) .page'));
+      if (!pages.length) return null;
+      let best = null;
+      let bestDist = Infinity;
+      for (const page of pages) {
+        const rect = page.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        const centerY = rect.top + rect.height / 2;
+        const dist = Math.abs(centerY - targetY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = { page, rect };
+        }
+      }
+      if (!best) return null;
+      const relY = (targetY - best.rect.top) / Math.max(1, best.rect.height);
+      return { page: best.page, relY, targetY };
+    }
+
+    function applySpreadZoomScale(nextScale, anchorViewportY) {
+      if (!isSpreadMode()) {
+        resetSpreadZoom();
+        return false;
+      }
+      const clamped = Math.max(SPREAD_ZOOM_MIN, Math.min(1, nextScale));
+      const finalScale = clamped >= SPREAD_ZOOM_EPSILON ? 1 : clamped;
+      if (Math.abs(finalScale - spreadZoomScale) < 0.0005) return isSpreadZoomed();
+
+      const anchor = findSpreadAnchorPage(anchorViewportY);
+      spreadZoomScale = finalScale;
+      if (spreadZoomScale < SPREAD_ZOOM_EPSILON) {
+        document.documentElement.style.setProperty('--spread-zoom', spreadZoomScale.toFixed(4));
+        document.body.classList.add('spread-zoomed');
+      } else {
+        document.documentElement.style.removeProperty('--spread-zoom');
+        document.body.classList.remove('spread-zoomed');
+      }
+
+      if (anchor && anchor.page && anchor.page.isConnected) {
+        const nextRect = anchor.page.getBoundingClientRect();
+        if (nextRect.height > 0) {
+          const desiredY = nextRect.top + anchor.relY * nextRect.height;
+          const deltaY = desiredY - anchor.targetY;
+          if (Math.abs(deltaY) > 0.5) {
+            window.scrollBy(0, deltaY);
+          }
+        }
+      }
+      scheduleZoomCheck(80);
+      return isSpreadZoomed();
+    }
+
+    function resetSpreadZoom() {
+      const had = spreadZoomScale < SPREAD_ZOOM_EPSILON;
+      spreadZoomScale = 1;
+      spreadZoomOutPauseUntil = 0;
+      spreadZoomInPauseUntil = 0;
+      document.documentElement.style.removeProperty('--spread-zoom');
+      document.body.classList.remove('spread-zoomed');
+      return had;
+    }
+
+    function cancelLayoutSwipe(animateReset = false) {
+      if (!layoutSwipe) return;
+      const wasHorizontal = layoutSwipe.locked === 'h';
+      layoutSwipe = null;
+      if (!wasHorizontal || isCustomZoomed() || liveZoomActive) return;
+      if (animateReset) {
+        booksContainer.classList.add('zoom-settling');
+        booksContainer.style.transform = 'translate3d(0px, 0px, 0)';
+        if (zoomSettleTimer) clearTimeout(zoomSettleTimer);
+        zoomSettleTimer = setTimeout(() => {
+          zoomSettleTimer = null;
+          booksContainer.classList.remove('zoom-settling');
+          if (!isCustomZoomed() && !liveZoomActive) {
+            booksContainer.style.transform = '';
+          }
+        }, 160);
+      } else {
+        booksContainer.classList.remove('zoom-settling');
+        booksContainer.style.transform = '';
+      }
+    }
 
     function isCustomZoomed() {
       return customZoomScale > CUSTOM_ZOOM_EPSILON;
@@ -63,6 +172,13 @@
         (bottomDock && bottomDock.contains(target)) ||
           (topLeftBar && topLeftBar.contains(target)) ||
           (toolsContainer && toolsContainer.contains(target))
+      );
+    }
+
+    function isEditableTarget(target) {
+      if (!target || !(target instanceof Element)) return false;
+      return Boolean(
+        target.closest('input, textarea, select, [contenteditable="true"], .mobile-paste-catcher')
       );
     }
 
@@ -289,6 +405,56 @@
             }
           }
 
+          if (isSpreadMode()) {
+            if (e.deltaY === 0) return;
+            const zoomDivisor = e.deltaMode === 0 && Math.abs(e.deltaY) < 40 ? 110 : 220;
+            const factor = Math.exp(-e.deltaY / zoomDivisor);
+
+            if (!zoomingIn) {
+              if (spreadZoomScale > SPREAD_ZOOM_MIN + 0.005) {
+                wheelZoomAccum = 0;
+                wheelGestureActive = false;
+                resetLiveZoomTransform(false);
+                const nextScale = spreadZoomScale * factor;
+                if (nextScale <= SPREAD_ZOOM_MIN + 0.005) {
+                  applySpreadZoomScale(SPREAD_ZOOM_MIN, e.clientY);
+                  spreadZoomOutPauseUntil = Math.max(
+                    spreadZoomOutPauseUntil,
+                    now + SPREAD_ZOOM_PAUSE_MS
+                  );
+                } else {
+                  applySpreadZoomScale(nextScale, e.clientY);
+                }
+                return;
+              }
+              if (now < spreadZoomOutPauseUntil) {
+                wheelZoomAccum = 0;
+                return;
+              }
+            } else {
+              if (isSpreadZoomed()) {
+                wheelZoomAccum = 0;
+                wheelGestureActive = false;
+                resetLiveZoomTransform(false);
+                const nextScale = spreadZoomScale * factor;
+                if (nextScale >= SPREAD_ZOOM_EPSILON) {
+                  applySpreadZoomScale(1, e.clientY);
+                  spreadZoomInPauseUntil = Math.max(
+                    spreadZoomInPauseUntil,
+                    now + SPREAD_ZOOM_PAUSE_MS
+                  );
+                } else {
+                  applySpreadZoomScale(nextScale, e.clientY);
+                }
+                return;
+              }
+              if (now < spreadZoomInPauseUntil) {
+                wheelZoomAccum = 0;
+                return;
+              }
+            }
+          }
+
           if (!wheelGestureActive) {
             wheelGestureActive = true;
             setZoomOriginFromViewport(e.clientX, e.clientY);
@@ -314,7 +480,9 @@
           ) {
             const dir = rawScale >= WHEEL_IN_THRESHOLD ? 1 : -1;
             const wasPage = isPageMode();
+            const wasSpread = isSpreadMode();
             resetLiveZoomTransform(false);
+            if (wasSpread) resetSpreadZoom();
             wheelZoomAccum = 0;
             if (stepViewMode(dir, e.clientX, e.clientY, { anchorViewportY: e.clientY })) {
               lastModeZoomStepAt = now;
@@ -352,6 +520,7 @@
           dockTouchActive = true;
           pinchActive = false;
           singlePanActive = false;
+          cancelLayoutSwipe(false);
           pinchStartDist = 0;
           pinchEnteredElements = false;
           resetLiveZoomTransform(false);
@@ -359,6 +528,7 @@
         }
         if (e.touches && e.touches.length === 2) {
           singlePanActive = false;
+          cancelLayoutSwipe(false);
           pinchActive = true;
           pinchEnteredElements = false;
           const { dist, midX, midY } = getTouchDistanceAndMid(e.touches);
@@ -379,11 +549,32 @@
           !isTextInsertionMode() &&
           !isTargetInUiChrome(e.touches[0].target)
         ) {
+          cancelLayoutSwipe(false);
           singlePanActive = true;
           singlePanLastX = e.touches[0].clientX;
           singlePanLastY = e.touches[0].clientY;
+        } else if (
+          e.touches &&
+          e.touches.length === 1 &&
+          getViewMode() === 'layout' &&
+          typeof switchBookInLayout === 'function' &&
+          !isOverlayOpen() &&
+          !isTextInsertionMode() &&
+          !isTargetInUiChrome(e.touches[0].target) &&
+          !isEditableTarget(e.touches[0].target)
+        ) {
+          singlePanActive = false;
+          layoutSwipe = {
+            startX: e.touches[0].clientX,
+            startY: e.touches[0].clientY,
+            lastX: e.touches[0].clientX,
+            startTime: Date.now(),
+            locked: null,
+            dx: 0,
+          };
         } else {
           singlePanActive = false;
+          cancelLayoutSwipe(false);
         }
       },
       { passive: true }
@@ -407,8 +598,33 @@
           return;
         }
 
+        if (e.touches && e.touches.length === 1 && layoutSwipe) {
+          if (getViewMode() !== 'layout' || isOverlayOpen() || isTextInsertionMode()) {
+            cancelLayoutSwipe(false);
+            return;
+          }
+          const t = e.touches[0];
+          const dx = t.clientX - layoutSwipe.startX;
+          const dy = t.clientY - layoutSwipe.startY;
+          if (layoutSwipe.locked === null) {
+            if (Math.hypot(dx, dy) >= 12) {
+              layoutSwipe.locked = Math.abs(dx) > Math.abs(dy) * 1.35 ? 'h' : 'v';
+            }
+          }
+          if (layoutSwipe.locked === 'h') {
+            e.preventDefault();
+            layoutSwipe.dx = dx;
+            layoutSwipe.lastX = t.clientX;
+            const damped = Math.max(-72, Math.min(72, dx * 0.32));
+            booksContainer.classList.remove('zoom-settling');
+            booksContainer.style.transform = `translate3d(${damped.toFixed(1)}px, 0, 0)`;
+          }
+          return;
+        }
+
         if (!e.touches || e.touches.length !== 2) return;
         singlePanActive = false;
+        cancelLayoutSwipe(false);
         if (hasDockTouch(e.touches)) {
           dockTouchActive = true;
           e.preventDefault();
@@ -488,15 +704,70 @@
           }
         }
 
+        if (isSpreadMode()) {
+          if (isSpreadZoomed()) {
+            const nextScale = spreadZoomScale * stepFactor;
+            if (stepFactor < 1 && spreadZoomScale <= SPREAD_ZOOM_MIN + 0.005) {
+              if (now < spreadZoomOutPauseUntil) {
+                pinchStartDist = dist;
+                pinchStartMidX = midX;
+                pinchStartMidY = midY;
+                return;
+              }
+              // Fall through to standard stepViewMode(-1) below
+            } else if (nextScale <= SPREAD_ZOOM_MIN + 0.005) {
+              applySpreadZoomScale(SPREAD_ZOOM_MIN, midY);
+              spreadZoomOutPauseUntil = Math.max(
+                spreadZoomOutPauseUntil,
+                now + SPREAD_ZOOM_PAUSE_MS
+              );
+              pinchStartDist = dist;
+              pinchStartMidX = midX;
+              pinchStartMidY = midY;
+              return;
+            } else if (nextScale >= SPREAD_ZOOM_EPSILON) {
+              applySpreadZoomScale(1, midY);
+              spreadZoomInPauseUntil = Math.max(
+                spreadZoomInPauseUntil,
+                now + SPREAD_ZOOM_PAUSE_MS
+              );
+              pinchStartDist = dist;
+              pinchStartMidX = midX;
+              pinchStartMidY = midY;
+              return;
+            } else {
+              applySpreadZoomScale(nextScale, midY);
+              pinchStartDist = dist;
+              pinchStartMidX = midX;
+              pinchStartMidY = midY;
+              return;
+            }
+          } else if (ratio < 1) {
+            resetLiveZoomTransform(false);
+            applySpreadZoomScale(Math.max(SPREAD_ZOOM_MIN, stepFactor), midY);
+            pinchStartDist = dist;
+            pinchStartMidX = midX;
+            pinchStartMidY = midY;
+            return;
+          } else if (ratio > 1 && now < spreadZoomInPauseUntil) {
+            pinchStartDist = dist;
+            pinchStartMidX = midX;
+            pinchStartMidY = midY;
+            return;
+          }
+        }
+
         const canStepIn = !isPageMode();
         const canStepOut = getViewMode() !== 'book';
 
         if (now - lastModeZoomStepAt >= MODE_ZOOM_COOLDOWN_MS) {
           if (ratio >= PINCH_IN_THRESHOLD && canStepIn) {
             const wasPage = isPageMode();
+            const wasSpread = isSpreadMode();
             const hitX = midX - panX;
             const hitY = midY - panY;
             resetLiveZoomTransform(false);
+            if (wasSpread) resetSpreadZoom();
             if (stepViewMode(1, hitX, hitY, { anchorViewportY: midY })) {
               lastModeZoomStepAt = now;
               pinchStartDist = dist;
@@ -514,9 +785,11 @@
               return;
             }
           } else if (ratio <= PINCH_OUT_THRESHOLD && canStepOut) {
+            const wasSpread = isSpreadMode();
             const hitX = midX - panX;
             const hitY = midY - panY;
             resetLiveZoomTransform(false);
+            if (wasSpread) resetSpreadZoom();
             if (stepViewMode(-1, hitX, hitY, { anchorViewportY: midY })) {
               lastModeZoomStepAt = now;
               pinchStartDist = dist;
@@ -551,6 +824,23 @@
 
     const handleTouchEnd = (e) => {
       dockTouchActive = hasDockTouch(e.touches);
+      if (layoutSwipe && (!e.touches || e.touches.length === 0)) {
+        const swipe = layoutSwipe;
+        const wasHorizontal = swipe.locked === 'h';
+        const dt = Math.max(1, Date.now() - swipe.startTime);
+        const velocity = Math.abs(swipe.dx) / dt;
+        const shouldSwitch =
+          wasHorizontal &&
+          getViewMode() === 'layout' &&
+          typeof switchBookInLayout === 'function' &&
+          (Math.abs(swipe.dx) >= 56 || (Math.abs(swipe.dx) >= 28 && velocity >= 0.35));
+        if (shouldSwitch) {
+          cancelLayoutSwipe(false);
+          switchBookInLayout(swipe.dx < 0 ? 1 : -1);
+        } else {
+          cancelLayoutSwipe(wasHorizontal);
+        }
+      }
       if (!e.touches || e.touches.length === 0) {
         singlePanActive = false;
       }
@@ -602,6 +892,11 @@
           resetCustomZoom({ preserveScroll: true });
           return;
         }
+        if (isSpreadZoomed()) {
+          e.preventDefault();
+          resetSpreadZoom();
+          return;
+        }
         if (!isPageMode()) setLowResMode(true);
         setTimeout(() => {
           if (typeof window.devicePixelRatio === 'number' && window.devicePixelRatio > 0) {
@@ -613,6 +908,9 @@
         e.preventDefault();
         if (isPageMode()) {
           zoomCustomAtPoint(customZoomScale * 1.25, vw / 2, vh / 2);
+        } else if (isSpreadMode() && isSpreadZoomed()) {
+          const next = spreadZoomScale * 1.25;
+          applySpreadZoomScale(next >= 0.95 ? 1 : next, vh / 2);
         } else {
           stepViewMode(1, vw / 2, vh / 2, { anchorViewportY: vh / 2 });
         }
@@ -621,7 +919,11 @@
         if (isPageMode() && isCustomZoomed()) {
           const next = customZoomScale / 1.25;
           zoomCustomAtPoint(next <= 1.05 ? 1 : next, vw / 2, vh / 2);
+        } else if (isSpreadMode() && spreadZoomScale > SPREAD_ZOOM_MIN + 0.01) {
+          const next = spreadZoomScale / 1.25;
+          applySpreadZoomScale(next <= SPREAD_ZOOM_MIN + 0.02 ? SPREAD_ZOOM_MIN : next, vh / 2);
         } else {
+          if (isSpreadMode()) resetSpreadZoom();
           stepViewMode(-1, vw / 2, vh / 2, { anchorViewportY: vh / 2 });
         }
       }
@@ -631,6 +933,9 @@
       getCustomZoomScale: () => customZoomScale,
       isCustomZoomed,
       resetCustomZoom,
+      getSpreadZoomScale: () => spreadZoomScale,
+      isSpreadZoomed,
+      resetSpreadZoom,
     };
   }
 

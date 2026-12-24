@@ -242,14 +242,21 @@
             img.removeAttribute('src');
           }
         });
+        const inCloseUp =
+          typeof document !== 'undefined' &&
+          document.body &&
+          (document.body.classList.contains('mode-spread') ||
+            document.body.classList.contains('mode-page') ||
+            document.body.classList.contains('custom-zoomed') ||
+            document.body.classList.contains('share-preview'));
         inertDiv.querySelectorAll('img[data-ext-full], img[data-ext-thumb]').forEach((img) => {
           if (img.dataset.imgId || img.dataset.r2Url) return;
-          const extUrl =
-            targetTier === 'full'
-              ? img.dataset.extFull || img.dataset.extThumb
-              : img.dataset.extThumb || img.dataset.extFull;
+          const useFull = targetTier === 'full' || inCloseUp;
+          const extUrl = useFull
+            ? img.dataset.extFull || img.dataset.extThumb
+            : img.dataset.extThumb || img.dataset.extFull;
           if (extUrl) {
-            img.dataset.imgTier = targetTier;
+            img.dataset.imgTier = useFull ? 'full' : targetTier;
             img.setAttribute('src', extUrl);
           }
         });
@@ -450,10 +457,23 @@
       });
     }
 
+    function syncExternalGalleryImagesInView() {
+      const scope =
+        getViewMode() === 'book'
+          ? booksContainer
+          : booksContainer.querySelector(':scope > .book.currentbook') || booksContainer;
+      if (!scope) return;
+      scope.querySelectorAll('img[data-ext-full], img[data-ext-thumb]').forEach((img) => {
+        if (img.dataset.imgId || img.dataset.r2Url) return;
+        storage.hydrateImage(img, false);
+      });
+    }
+
     function setImageQualityTier(tier) {
       const next = isSharePreview ? 'full' : tier;
       if (storage.imageTier === next) {
         if (next === 'full') hydrateMissingFullResVisibleImages();
+        syncExternalGalleryImagesInView();
         return;
       }
       storage.setImageTier(next);

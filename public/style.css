@@ -468,6 +468,10 @@ body.trash-open .location-option.emptytrash {
   text-align: left;
 }
 
+.bottom-new-row .mobile-upload-btn {
+  display: none;
+}
+
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
   body.editing-class .bottom-class-toggle-row,
   body.class-mode .bottom-class-toggle-row {
@@ -494,24 +498,21 @@ body.trash-open .location-option.emptytrash {
   }
 
   .bottom-new-row .new-drawer {
-    grid-column: 4;
-    width: 100%;
+    display: none !important;
   }
 
-  .bottom-new-row .new-toggle {
+  .bottom-new-row .mobile-upload-btn {
+    grid-column: 4;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 100%;
     min-width: 0;
     height: 39px;
     padding: 12px 4px;
-  }
-
-  .bottom-new-row .new-body {
-    max-width: calc(100vw - 16px);
-  }
-
-  .bottom-new-row .new-option {
-    padding: 10px 12px;
     text-align: center;
+    background: Canvas;
+    pointer-events: auto;
   }
 
   body.class-mode .bottom-delete-row,
@@ -923,7 +924,7 @@ body.mode-spread .book.currentbook {
   align-items: center;
   width: 100%;
   margin-inline: auto;
-  gap: 40px;
+  gap: calc(40px * var(--spread-zoom, 1));
   padding: 50vh calc(var(--outer-pad-x, 24px) + 12px);
   padding: calc(var(--stable-vh, 100svh) * 0.5) calc(var(--outer-pad-x, 24px) + 12px);
   box-sizing: border-box;
@@ -934,10 +935,10 @@ body.mode-spread .book.currentbook > .signature:not(.newsignature):not(.pending-
 body.mode-spread .book.currentbook > .signature.ungrouped:not(.newsignature):not(.pending-new-sig) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  row-gap: 40px;
+  row-gap: calc(40px * var(--spread-zoom, 1));
   width: 100%;
-  max-width: min(100%, 800px, calc(84vh * 17 / 11));
-  max-width: min(100%, 800px, calc(var(--stable-vh, 100svh) * 0.84 * 17 / 11));
+  max-width: calc(min(100%, 800px, calc(84vh * 17 / 11)) * var(--spread-zoom, 1));
+  max-width: calc(min(100%, 800px, calc(var(--stable-vh, 100svh) * 0.84 * 17 / 11)) * var(--spread-zoom, 1));
   margin-inline: auto;
   padding: 0;
   box-sizing: border-box;
@@ -950,6 +951,10 @@ body.mode-spread .book.currentbook .page {
   overflow: visible;
   isolation: auto;
   pointer-events: auto;
+}
+
+body.mode-spread .book.currentbook .page > p {
+  font-size: calc(1em * var(--spread-zoom, 1));
 }
 
 /* Page view: single-column pages limited to the same height as books in book mode (excluding outer negative space) */
@@ -1159,6 +1164,61 @@ body.mode-book .book {
   scroll-snap-align: center;
   scroll-snap-stop: normal;
   cursor: pointer;
+}
+
+body.mode-book .book.pending-new-book {
+  justify-content: center;
+  border: 2px dotted rgba(128, 128, 128, 0.75);
+  height: 112px;
+  align-self: center;
+}
+
+body.mode-book .book.pending-new-book.currentbook,
+body.mode-book .book.pending-new-book.selected {
+  border-color: CanvasText;
+}
+
+body.mode-book .book.pending-new-book::before {
+  content: "+";
+  position: static;
+  inset: auto;
+  border: none !important;
+  font-family: monospace;
+  font-size: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.mode-book .book.pending-new-book > * {
+  display: none !important;
+}
+
+.mobile-paste-catcher {
+  position: fixed;
+  z-index: 200;
+  min-width: 72px;
+  min-height: 36px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  border: 1px dotted CanvasText;
+  background: Canvas;
+  color: CanvasText;
+  font-family: monospace;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+  transform: translate(-50%, -120%);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+.mobile-paste-catcher:empty::before {
+  content: "tap & paste";
+  opacity: 0.6;
+  pointer-events: none;
 }
 
 .book > .book-meta {

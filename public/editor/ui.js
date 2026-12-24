@@ -207,6 +207,10 @@
     newBody.append(newBookBtn, newGroupBtn, newSpreadBtn, newPageBtn, newUploadBtn);
     newDrawer.append(newToggle, newBody);
 
+    const mobileUploadBtn = createDivButton('tool-btn mobile-upload-btn', 'upload', {
+      'aria-label': 'Upload images',
+    });
+
     const imageFileInput = document.createElement('input');
     imageFileInput.type = 'file';
     imageFileInput.accept = 'image/*';
@@ -272,7 +276,7 @@
       topLeftRow.append(darkModeBtn, locationSwitcher);
       topLeftCol.append(topLeftRow, classesDrawer);
       topLeftBar.append(topLeftCol);
-      bottomNewRow.append(newDrawer);
+      bottomNewRow.append(newDrawer, mobileUploadBtn);
       toolsContainer.append(
         topLevel,
         undoBtn,
@@ -422,6 +426,7 @@
       newSpreadBtn,
       newPageBtn,
       newUploadBtn,
+      mobileUploadBtn,
       imageFileInput,
       classesBtn,
       spreadBtn,
