@@ -2149,6 +2149,11 @@
     return String(bookEl.dataset.bookTitle || '').trim();
   }
 
+  function getBookDescription(bookEl) {
+    if (!bookEl || !bookEl.dataset) return '';
+    return String(bookEl.dataset.bookDescription || '').trim();
+  }
+
   function getBookStatus(bookEl) {
     if (!bookEl) return 'unpublished';
     if (bookEl.classList.contains('private') || bookEl.dataset.bookStatus === 'private') return 'private';
@@ -4515,6 +4520,14 @@
       flatBook.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
         delete el.dataset.filenameLabel;
       });
+      const bookDesc = getBookDescription(bookEl);
+      if (bookDesc) {
+        flatBook.dataset.bookDescription = bookDesc;
+        const descEl = document.createElement('div');
+        descEl.className = 'book-description';
+        descEl.textContent = bookDesc;
+        flatBook.appendChild(descEl);
+      }
     } else {
       storage.hydrateImages(flatBook);
     }
@@ -11403,6 +11416,18 @@
 
         migrateLegacyPageNumbers(bookEl);
         syncBookPageLayout(bookEl);
+        const existingDescEl = bookEl.querySelector(':scope > .book-description');
+        const descText = String(
+          (existingDescEl ? existingDescEl.textContent : '') || bookEl.dataset.bookDescription || ''
+        ).trim();
+        if (descText) {
+          const descNode = existingDescEl || document.createElement('div');
+          descNode.className = 'book-description';
+          descNode.textContent = descText;
+          bookEl.appendChild(descNode);
+        } else if (existingDescEl) {
+          existingDescEl.remove();
+        }
         booksContainer.replaceChildren(bookEl);
         if (window.BookApp && window.BookApp.reader) {
           window.BookApp.reader.applyPublishedImageUrls(bookEl);
@@ -11744,7 +11769,7 @@
     clone.querySelectorAll(':scope > .book-meta, :scope > .signature.newsignature, :scope > .signature.pending-new-sig').forEach((n) => n.remove());
     stripTransientClasses(clone);
     storage.dehydrateImages(clone);
-    return `${getBookTitle(bookEl)}||${clone.innerHTML}||${userClassesStyle.textContent || ''}`;
+    return `${getBookTitle(bookEl)}||${getBookDescription(bookEl)}||${clone.innerHTML}||${userClassesStyle.textContent || ''}`;
   }
 
   function snapshotBookSyncedSignatures() {
@@ -12029,9 +12054,86 @@
       titleInput.value = title;
     }
 
-    // Remove everything after titleInput and rebuild lightweight status/actions
-    while (titleInput.nextSibling) {
-      titleInput.nextSibling.remove();
+    const description = getBookDescription(bookEl);
+    let descInput = metaEl.querySelector(':scope > .book-meta-description');
+    const descFocused = Boolean(descInput && document.activeElement === descInput);
+    const syncDescHeight = (el) => {
+      if (!el) return;
+      el.style.height = 'auto';
+      if (el.scrollHeight > 0) {
+        el.style.height = `${el.scrollHeight}px`;
+      }
+    };
+    if (!descInput) {
+      descInput = document.createElement('textarea');
+      descInput.className = 'book-meta-description';
+      descInput.rows = 1;
+      descInput.placeholder = 'description';
+      descInput.autocomplete = 'off';
+      descInput.setAttribute('aria-label', 'Book description');
+      descInput.addEventListener('focus', () => {
+        descInput._initialDesc = getBookDescription(bookEl);
+        syncDescHeight(descInput);
+      });
+      descInput.addEventListener('input', () => {
+        syncDescHeight(descInput);
+        const liveDesc = descInput.value.replace(/\r\n?/g, '\n').trim().slice(0, 2000);
+        if (liveDesc) bookEl.dataset.bookDescription = liveDesc;
+        else delete bookEl.dataset.bookDescription;
+      });
+      descInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          const revertDesc =
+            typeof descInput._initialDesc === 'string' ? descInput._initialDesc : getBookDescription(bookEl);
+          descInput.value = revertDesc;
+          if (revertDesc) bookEl.dataset.bookDescription = revertDesc;
+          else delete bookEl.dataset.bookDescription;
+          syncDescHeight(descInput);
+          descInput.blur();
+        } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          descInput.blur();
+        }
+      });
+      descInput.addEventListener('keyup', (e) => e.stopPropagation());
+      descInput.addEventListener('blur', () => {
+        const prevDesc =
+          typeof descInput._initialDesc === 'string' ? descInput._initialDesc : getBookDescription(bookEl);
+        delete descInput._initialDesc;
+        const nextDesc = descInput.value.replace(/\r\n?/g, '\n').trim().slice(0, 2000);
+        descInput.value = nextDesc;
+        syncDescHeight(descInput);
+        if (nextDesc === prevDesc) return;
+        if (prevDesc) bookEl.dataset.bookDescription = prevDesc;
+        else delete bookEl.dataset.bookDescription;
+        recordChange(
+          () => {
+            if (nextDesc) bookEl.dataset.bookDescription = nextDesc;
+            else delete bookEl.dataset.bookDescription;
+          },
+          () => {
+            if (booksContainer.contains(bookEl)) {
+              if (getBookStatus(bookEl) === 'staged') {
+                scheduleStagedAutoSync(bookEl);
+              }
+            }
+          }
+        );
+      });
+      titleInput.insertAdjacentElement('afterend', descInput);
+    } else if (titleInput.nextElementSibling !== descInput) {
+      titleInput.insertAdjacentElement('afterend', descInput);
+    }
+    if (!descFocused && descInput.value !== description) {
+      descInput.value = description;
+    }
+    syncDescHeight(descInput);
+
+    // Remove everything after descInput and rebuild lightweight status/actions
+    while (descInput.nextSibling) {
+      descInput.nextSibling.remove();
     }
 
     if (status !== 'unpublished') {
@@ -12857,6 +12959,13 @@
     pubBook.className = ['book', 'published', ...bookCustomClasses].join(' ');
     pubBook.dataset.publishSlug = slug;
     pubBook.dataset.bookTitle = slug;
+    const rawDescNode = rawBook.querySelector(':scope > .book-description');
+    const rawDesc = String(
+      rawBook.dataset.bookDescription || (rawDescNode ? rawDescNode.textContent : '') || ''
+    ).trim();
+    if (rawDesc) {
+      pubBook.dataset.bookDescription = rawDesc;
+    }
     pubBook.dataset.bookPermanent = '1';
     setBookStatus(pubBook, 'published');
 

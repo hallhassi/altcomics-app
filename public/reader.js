@@ -211,6 +211,23 @@
     }
 
     restoreSignatureGroups(doc.body, doc);
+    if (book) {
+      let descEl = book.querySelector(':scope > .book-description');
+      const descText =
+        (descEl ? descEl.textContent : '') ||
+        (book.dataset && book.dataset.bookDescription ? book.dataset.bookDescription : '');
+      const cleanDesc = String(descText || '').trim();
+      if (cleanDesc) {
+        if (!descEl) {
+          descEl = doc.createElement('div');
+          descEl.className = 'book-description';
+        }
+        descEl.textContent = cleanDesc;
+        book.appendChild(descEl);
+      } else if (descEl) {
+        descEl.remove();
+      }
+    }
     applyPublishedImageUrls(doc.body);
 
     const frag = document.createDocumentFragment();

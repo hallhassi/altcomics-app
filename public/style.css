@@ -1249,10 +1249,38 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   text-align: center;
   outline: none;
   box-sizing: border-box;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .book-meta-title:hover,
 .book-meta-title:focus {
+  border-bottom-color: rgba(128, 128, 128, 0.6);
+}
+
+.book-meta-description {
+  width: 100%;
+  max-width: 144px;
+  min-height: 18px;
+  padding: 2px 4px;
+  border: none;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.35;
+  text-align: center;
+  outline: none;
+  box-sizing: border-box;
+  resize: none;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.book-meta-description:hover,
+.book-meta-description:focus {
   border-bottom-color: rgba(128, 128, 128, 0.6);
 }
 
@@ -2347,6 +2375,25 @@ body.share-preview,
 .share-preview .page > p,
 .share-preview img {
   cursor: default;
+}
+
+body:not(.share-preview) .book > .book-description {
+  display: none;
+}
+
+.share-preview .book-description {
+  grid-column: 1 / -1;
+  max-width: 560px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 20px;
+  box-sizing: border-box;
+  text-align: center;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  font-family: monospace;
+  font-size: 13px;
 }
 
 .share-message {

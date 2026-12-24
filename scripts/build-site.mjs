@@ -128,6 +128,7 @@ export function applyPublishedImageTransformsToHtml(html) {
 export function renderPublishedBookPage({
   slug,
   title,
+  description = '',
   bookHtml,
   classesCss,
   colorScheme,
@@ -138,6 +139,11 @@ export function renderPublishedBookPage({
   const safeTitle = escapeHtml(title || slug);
   const safeCss = String(classesCss || '').replace(/<\/style/gi, '<\\/style');
   const safeBookHtml = applyPublishedImageTransformsToHtml(stripScriptTags(bookHtml));
+  const cleanDesc = String(description || '').trim();
+  const extraDescHtml =
+    cleanDesc && !/class\s*=\s*["'][^"']*\bbook-description\b/i.test(safeBookHtml)
+      ? `<div class="book-description">${escapeHtml(cleanDesc)}</div>`
+      : '';
 
   return `<!doctype html>
 <html lang="en">
@@ -170,7 +176,7 @@ export function renderPublishedBookPage({
     <style id="user-classes-style">${safeCss}</style>
   </head>
   <body class="share-preview">
-    <div class="books">${safeBookHtml}</div>
+    <div class="books">${safeBookHtml}${extraDescHtml}</div>
     <script src="./reader.js"></script>
   </body>
 </html>
@@ -186,6 +192,7 @@ export function readBookBySlug(slug) {
   return {
     slug,
     title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : slug,
+    description: typeof data.description === 'string' ? data.description.trim() : '',
     bookHtml: typeof data.bookHtml === 'string' ? data.bookHtml : '',
     classesCss: typeof data.classesCss === 'string' ? data.classesCss : '',
     colorScheme: data.colorScheme === 'dark' ? 'dark' : 'light',
