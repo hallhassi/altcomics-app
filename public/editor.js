@@ -13015,7 +13015,11 @@
           clearSelectionKeepCursor();
         }
         if (isClassMode()) {
-          if (fromButton && getActiveClassName() !== ALL_CLASSES_MODE) {
+          if (
+            fromButton &&
+            !isCoarseOrMobileViewport() &&
+            getActiveClassName() !== ALL_CLASSES_MODE
+          ) {
             setActiveClassMode(ALL_CLASSES_MODE);
             clampDropdownAboveBottomDock(topLeftRow, classesBody, true);
             syncSelectionActionsUI();
@@ -16093,6 +16097,9 @@
     if (!hit) {
       clearShiftToggle();
       setBeforeFirst(false);
+      if (isBookMode() && getPendingNewBooks().length > 0) {
+        discardPendingNewBooks({ preserveScroll: true });
+      }
       if (isSigMode() && getPendingNewSignatures().length > 0) {
         discardPendingNewSignatures();
       }
@@ -16117,6 +16124,9 @@
         }
       } else {
         resetToViewLevelPreselect();
+      }
+      if (!clickedInsideEmptyPage && isClassMode()) {
+        closeClassesDrawer(true);
       }
       syncSelectionActionsUI();
       return;
@@ -17093,6 +17103,12 @@
       if (!isBookMode()) {
         e.preventDefault();
         stepViewMode(-1);
+        return;
+      }
+      if (isClassMode()) {
+        e.preventDefault();
+        closeClassesDrawer(true);
+        syncSelectionActionsUI();
         return;
       }
       if (document.activeElement && document.activeElement !== document.body) {
