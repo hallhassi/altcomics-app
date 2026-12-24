@@ -98,6 +98,8 @@
       } else if (!curSrc && (img.dataset.extFull || img.dataset.extThumb)) {
         img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
       }
+      img.setAttribute('loading', 'eager');
+      img.loading = 'eager';
       if (!img.getAttribute('decoding')) {
         img.setAttribute('decoding', 'async');
       }

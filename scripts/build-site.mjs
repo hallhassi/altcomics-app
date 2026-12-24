@@ -110,10 +110,18 @@ export function applyPublishedImageTransformsToHtml(html) {
     const transformed = formatPublishedImageUrl(rawCandidate, isSpread);
     if (!transformed) return tag;
 
+    let updated = tag;
     if (srcMatch) {
-      return tag.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*')/i, `src="${escapeHtml(transformed)}"`);
+      updated = updated.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*')/i, `src="${escapeHtml(transformed)}"`);
+    } else {
+      updated = updated.replace(/\/?>$/, ` src="${escapeHtml(transformed)}"$&`);
     }
-    return tag.replace(/\/?>$/, ` src="${escapeHtml(transformed)}"$&`);
+    if (/\bloading\s*=/i.test(updated)) {
+      updated = updated.replace(/\bloading\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, 'loading="eager"');
+    } else {
+      updated = updated.replace(/\/?>$/, ' loading="eager"$&');
+    }
+    return updated;
   });
 }
 
