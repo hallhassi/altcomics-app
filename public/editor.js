@@ -2395,14 +2395,7 @@
     const noRealSigs = getRealSignatures(bookEl).length === 0;
     const contentEmpty = noRealSigs || isBookContentEmpty(bookEl);
 
-    if (hasTitle) {
-      if (noRealSigs) {
-        ensureTrailingSignature(bookEl);
-      }
-      return false;
-    }
-
-    if (contentEmpty) {
+    if (noRealSigs || (!hasTitle && contentEmpty)) {
       if (getBooks().length > 1) {
         bookEl.remove();
         return true;
@@ -8584,6 +8577,7 @@
     if (target.classList.contains('userclass')) return true;
 
     if (target.classList.contains('book')) {
+      if (target.classList.contains('pending-new-book')) return false;
       return booksContainer.contains(target);
     }
 
@@ -8773,6 +8767,8 @@
     if (targets.every((t) => t.classList.contains('page') && !t.classList.contains('ghost'))) {
       const parentBook = targets[0].closest('.book');
       if (!parentBook) return { removed: false };
+      const visibleBooks = getVisibleBooks();
+      const firstBookIdx = visibleBooks.indexOf(parentBook);
       const allBookPages = getBookPages(parentBook);
       const firstBookPageIdx = Math.min(
         ...targets.map((t) => allBookPages.indexOf(t)).filter((i) => i >= 0)
@@ -8827,7 +8823,7 @@
           const otherSigs = getRealSignatures(parentBook).filter(
             (s) => s !== sigEl && !s.classList.contains('pending-new-sig')
           );
-          if (otherSigs.length > 0) {
+          if (otherSigs.length > 0 || ((isGroupMode() || isBookMode()) && getBooks().length > 1)) {
             sigEl.remove();
           } else {
             sigEl.classList.remove('start-spread');
@@ -8837,6 +8833,12 @@
       }
       normalizeAdjacentUngroupedSignatures(parentBook);
       ensureImgsInStorage(removedImgs);
+      if (isGroupMode() || isBookMode()) {
+        removeBookIfEmpty(parentBook);
+        if (!booksContainer.contains(parentBook)) {
+          return { removed: true, deletedBookIdx: firstBookIdx >= 0 ? firstBookIdx : 0, fromViewport };
+        }
+      }
       if (isGroupMode()) {
         return {
           removed: true,
@@ -16028,8 +16030,10 @@
         return;
       }
 
+      const hadBookSelection =
+        selectedEls.some((el) => booksContainer.contains(el)) || getSelectedClassTargets().length > 0;
       const hasModifier = isEffectiveShift(e) || isEffectiveMod(e);
-      if (hasModifier) {
+      if (hasModifier && !hadBookSelection) {
         setWritable(null);
         handleItemClickSelection(clickedClassItem, e);
         return;
@@ -16038,10 +16042,14 @@
       const className = clickedClassItem.dataset.className;
       if (className) {
         setWritable(null);
-        const hadBookSelection = getSelectedClassTargets().length > 0;
         setActiveClassMode(className);
         const applied = toggleActiveClassOnElements();
         if (applied && hadBookSelection) {
+          clearShiftToggle();
+          if (stickyCtrl) {
+            stickyCtrl = false;
+            syncModifierButtonsUI();
+          }
           clearSelectionKeepCursor({ preserveToggleCycle: true });
         }
         clampDropdownAboveBottomDock(topLeftRow, classesBody, true);
