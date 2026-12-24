@@ -186,7 +186,6 @@
             window.BookApp.pwa.wireButton(siteInstallBtn);
           }
 
-          const DAY_MS = 24 * 60 * 60 * 1000;
           const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
           const formatRemaining = (ms) => {
             const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -194,7 +193,10 @@
             const hours = Math.floor((totalSec % 86400) / 3600);
             const minutes = Math.floor((totalSec % 3600) / 60);
             const seconds = totalSec % 60;
-            return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+            if (days > 0) return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+            if (hours > 0) return `${hours}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+            if (minutes > 0) return `${minutes}m ${pad2(seconds)}s`;
+            return `${seconds}s`;
           };
           const format24hRemaining = (ms) => {
             const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -202,7 +204,9 @@
             const hours = Math.floor(totalSec / 3600);
             const minutes = Math.floor((totalSec % 3600) / 60);
             const seconds = totalSec % 60;
-            return `${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+            if (hours > 0) return `${hours}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+            if (minutes > 0) return `${minutes}m ${pad2(seconds)}s`;
+            return `${seconds}s`;
           };
           const chicagoMidnightPlusOneSecMs = (year, month, day) => {
             let guess = Date.UTC(year, month - 1, day, 6, 0, 1);
@@ -379,8 +383,6 @@
             const bookEl = booksEl.querySelector('.book');
             let releaseMs = Date.parse((data && data.releaseAt) || (bookEl && bookEl.dataset.timedRelease) || '');
             let expireMs = Date.parse((data && data.expiresAt) || (bookEl && bookEl.dataset.timedExpires) || '');
-            const isPermanent =
-              Boolean(data && data.permanent) || Boolean(bookEl && bookEl.dataset.bookPermanent === '1');
 
             if ((!Number.isFinite(releaseMs) || !Number.isFinite(expireMs)) && isShare) {
               const win = parseYYMMDDWindow((data && (data.title || data.slug)) || '');
@@ -393,10 +395,13 @@
             const now = Date.now();
             if (Number.isFinite(releaseMs) && Number.isFinite(expireMs) && expireMs > releaseMs) {
               if (now < releaseMs) {
-                countdownEl.textContent = format24hRemaining(expireMs - releaseMs);
-                if (typeof onStart === 'function') {
-                  scheduleRefreshAt(releaseMs, onStart);
-                }
+                startCountdownTick(releaseMs, () => {
+                  if (typeof onStart === 'function') {
+                    onStart();
+                  } else {
+                    syncBookCountdown(data, { onStart, onExpire, isShare });
+                  }
+                });
                 return;
               }
               if (now < expireMs) {
@@ -404,11 +409,6 @@
                 return;
               }
               countdownEl.textContent = '';
-              return;
-            }
-
-            if (isShare && !isPermanent) {
-              countdownEl.textContent = format24hRemaining(DAY_MS);
               return;
             }
 

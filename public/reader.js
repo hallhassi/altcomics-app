@@ -301,6 +301,37 @@
     if (partner) upgradeSingleImageToHighRes(partner);
   }
 
+  function upgradeSingleImageImmediately(img) {
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.dataset.highResLoaded === '1') return;
+
+    const curSrc = img.getAttribute('src') || '';
+    const rawUrl = normalizeRawR2Url(img.dataset.r2Url || curSrc);
+    let highResUrl = '';
+    if (rawUrl) {
+      if (!img.dataset.r2Url) img.dataset.r2Url = rawUrl;
+      highResUrl =
+        img.dataset.r2RawFallback === '1'
+          ? rawUrl
+          : formatPublishedImageUrl(rawUrl, { highRes: true });
+    } else if (img.dataset.extFull) {
+      highResUrl = img.dataset.extFull;
+    }
+
+    if (!highResUrl || curSrc === highResUrl) {
+      img.dataset.highResLoaded = '1';
+      delete img.dataset.highResLoading;
+      return;
+    }
+
+    delete img.dataset.highResLoading;
+    img.dataset.highResLoaded = '1';
+    img.src = highResUrl;
+
+    const partner = findSpreadPartner(img);
+    if (partner) upgradeSingleImageToHighRes(partner);
+  }
+
   function attachZoomHighResLoader(rootEl) {
     installErrorFallback();
     const root = rootEl || document.querySelector('.books') || document.body;
@@ -513,6 +544,77 @@
     }
     window.addEventListener('resize', scheduleViewportUpgradeCheck, { passive: true });
     window.addEventListener('scroll', scheduleViewportUpgradeCheck, { passive: true });
+
+    // 5. Right-click / long-press: synchronously switch img.src to high-res before the browser
+    // reads it for "Open image in new tab", "Save image as...", or "Copy image address".
+    const handleContextUpgrade = (target) => {
+      if (!(target instanceof HTMLImageElement) || !root.contains(target)) return;
+      upgradeSingleImageImmediately(target);
+    };
+
+    root.addEventListener(
+      'mousedown',
+      (e) => {
+        if (e.button === 2 || (e.button === 0 && e.ctrlKey)) handleContextUpgrade(e.target);
+      },
+      { passive: true, capture: true }
+    );
+    root.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.button === 2 || (e.button === 0 && e.ctrlKey)) handleContextUpgrade(e.target);
+      },
+      { passive: true, capture: true }
+    );
+    root.addEventListener(
+      'contextmenu',
+      (e) => {
+        handleContextUpgrade(e.target);
+      },
+      { passive: true, capture: true }
+    );
+
+    let longPressTimer = null;
+    let longPressStartX = 0;
+    let longPressStartY = 0;
+    const cancelLongPress = () => {
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+    root.addEventListener(
+      'touchstart',
+      (e) => {
+        cancelLongPress();
+        if (!e.touches || e.touches.length !== 1) return;
+        const target = e.target;
+        if (!(target instanceof HTMLImageElement) || !root.contains(target)) return;
+        longPressStartX = e.touches[0].clientX;
+        longPressStartY = e.touches[0].clientY;
+        longPressTimer = setTimeout(() => {
+          longPressTimer = null;
+          upgradeSingleImageImmediately(target);
+        }, 220);
+      },
+      { passive: true, capture: true }
+    );
+    root.addEventListener(
+      'touchmove',
+      (e) => {
+        if (longPressTimer === null) return;
+        if (!e.touches || e.touches.length !== 1) {
+          cancelLongPress();
+          return;
+        }
+        const dx = e.touches[0].clientX - longPressStartX;
+        const dy = e.touches[0].clientY - longPressStartY;
+        if (Math.hypot(dx, dy) > 10) cancelLongPress();
+      },
+      { passive: true, capture: true }
+    );
+    root.addEventListener('touchend', cancelLongPress, { passive: true, capture: true });
+    root.addEventListener('touchcancel', cancelLongPress, { passive: true, capture: true });
 
     // If page opened already zoomed in, upgrade visible images immediately
     if (isZoomedIn()) {

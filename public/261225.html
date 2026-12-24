@@ -80,7 +80,10 @@
           const hours = Math.floor((totalSec % 86400) / 3600);
           const minutes = Math.floor((totalSec % 3600) / 60);
           const seconds = totalSec % 60;
-          return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+          if (days > 0) return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+          if (hours > 0) return `${hours}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+          if (minutes > 0) return `${minutes}m ${pad2(seconds)}s`;
+          return `${seconds}s`;
         };
         const format24hRemaining = (ms) => {
           const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -88,7 +91,9 @@
           const hours = Math.floor(totalSec / 3600);
           const minutes = Math.floor((totalSec % 3600) / 60);
           const seconds = totalSec % 60;
-          return `${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+          if (hours > 0) return `${hours}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+          if (minutes > 0) return `${minutes}m ${pad2(seconds)}s`;
+          return `${seconds}s`;
         };
 
         const sanitizeBookFragment = (rawHtml) => {
@@ -125,11 +130,7 @@
         const syncCountdown = () => {
           const now = Date.now();
           if (now < releaseMs) {
-            if (activeIsOwner && loadedBookRendered && expireMs > releaseMs) {
-              countdownEl.textContent = format24hRemaining(expireMs - releaseMs);
-            } else {
-              countdownEl.textContent = formatRemaining(releaseMs - now);
-            }
+            countdownEl.textContent = formatRemaining(releaseMs - now);
           } else if (now < expireMs) {
             countdownEl.textContent = format24hRemaining(expireMs - now);
             if (!loadedBookRendered && !refetchTriggeredForOpen) {
