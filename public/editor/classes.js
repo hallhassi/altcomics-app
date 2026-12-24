@@ -775,18 +775,46 @@
       ensureNewClass();
     }
 
+    function getClassScopeWithSiblings(scopeEls) {
+      if (!scopeEls || scopeEls.length === 0) return [];
+      const seen = new Set();
+      const result = [];
+      const add = (node) => {
+        if (node && !seen.has(node)) {
+          seen.add(node);
+          result.push(node);
+        }
+      };
+      for (const el of scopeEls) {
+        add(el);
+        const parent = getParentUnit(el);
+        if (!parent) {
+          for (const bookEl of getVisibleBooks()) {
+            add(bookEl);
+          }
+        } else {
+          for (const sib of getDirectSubunits(parent, null)) {
+            add(sib);
+          }
+        }
+      }
+      return result;
+    }
+
     function syncUserClassUnusedState() {
       syncClassGroupsUI();
 
       const scopeEls = getClassScopeElements();
+      const siblingScopeEls = getClassScopeWithSiblings(scopeEls);
       const selectedSet = new Set(getSelectedEls());
       const writableEl = getWritableEl();
       const inClassMode = isClassMode();
 
       if (spreadBtn) {
         const spreadApplies = isSpreadAppliedToScope(scopeEls);
+        const spreadAppliesToSiblings = spreadApplies || isSpreadAppliedToScope(siblingScopeEls);
         spreadBtn.classList.toggle('class-unapplied', !spreadApplies);
-        const showSpread = inClassMode || spreadApplies;
+        const showSpread = inClassMode || spreadAppliesToSiblings;
         spreadBtn.classList.toggle('class-out-of-scope', !showSpread);
       }
 
@@ -804,8 +832,10 @@
         const isSelected = selectedSet.has(el);
         const isActive = Boolean(activeClassName && cls === activeClassName);
         const appliesToCurrent = isClassAppliedToScope(cls, targetInfo, scopeEls);
+        const appliesToSiblings =
+          appliesToCurrent || isClassAppliedToScope(cls, targetInfo, siblingScopeEls);
         el.classList.toggle('class-unapplied', !appliesToCurrent);
-        const inScope = inClassMode || isEditing || isSelected || isActive || appliesToCurrent;
+        const inScope = inClassMode || isEditing || isSelected || isActive || appliesToSiblings;
         el.classList.toggle('class-out-of-scope', !inScope);
       }
     }

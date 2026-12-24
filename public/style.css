@@ -473,8 +473,7 @@ body.trash-open .location-option.emptytrash {
 }
 
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  body.editing-class .bottom-class-toggle-row,
-  body.class-mode .bottom-class-toggle-row {
+  body.editing-class:not(.class-mode) .bottom-class-toggle-row {
     display: grid;
   }
 
@@ -517,14 +516,9 @@ body.trash-open .location-option.emptytrash {
 
   body.class-mode .bottom-delete-row,
   body.class-mode .bottom-new-row,
-  body.class-mode:not(.has-clipboard) .bottom-action-row {
+  body.class-mode .bottom-action-row,
+  body.class-mode .bottom-class-toggle-row {
     display: none;
-  }
-
-  body.class-mode .bottom-action-row .cutbtn,
-  body.class-mode .bottom-action-row .copybtn {
-    visibility: hidden !important;
-    pointer-events: none !important;
   }
 }
 
