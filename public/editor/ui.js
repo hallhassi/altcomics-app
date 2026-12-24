@@ -258,8 +258,6 @@
 
     if (isSharePreview) {
       document.body.classList.add('share-preview');
-      topLevelButtons.append(darkModeBtn, indexLink);
-      topLevel.append(topLevelButtons);
     } else {
       document.body.classList.add('mode-book');
       topLevelButtons.append(
@@ -349,7 +347,6 @@
 
     if (isSharePreview) {
       document.body.prepend(
-        topLevel,
         toolsContainer,
         booksContainer,
         storageContainer,

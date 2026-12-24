@@ -1190,8 +1190,8 @@
       }).join('|');
     }
 
-    function toggleActiveClassOnElements(rawTargets = null) {
-      const cls = getActiveClassName();
+    function toggleActiveClassOnElements(rawTargets = null, overrideClassName = null) {
+      const cls = overrideClassName || getActiveClassName();
       if (!cls || isOverlayOpen()) return false;
       if (cls === ALL_CLASSES_MODE) return false;
       if (cls === NEW_CLASS_MODE) {

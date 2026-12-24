@@ -994,10 +994,8 @@
     };
   }
 
-  const NORMAL_PAGE_CONTAINER_COND =
-    ':not(.start-spread):not(:has(> .page:first-child > img.spread-left))';
-  const SPREAD_PAGE_CONTAINER_COND =
-    ':is(.start-spread, :has(> .page:first-child > img.spread-left))';
+  const NORMAL_PAGE_CONTAINER_COND = ':not(.start-spread)';
+  const SPREAD_PAGE_CONTAINER_COND = '.start-spread';
 
   function splitCssValueTokens(rawVal) {
     const tokens = [];

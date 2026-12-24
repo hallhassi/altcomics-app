@@ -900,9 +900,9 @@ body .page > img.spread-right.spread-right.spread-right,
 }
 
 /* Pure CSS Grid 2-column layout: every group/block starts its 1st page on the right unless leading spread */
-body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread):not(:has(> .page:first-child > img.spread-left)) > .page:first-child,
-body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread):not(:has(> .page:first-child > img.spread-left)) > .page:first-child,
-body.mode-spread .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread):not(:has(> .page:first-child > img.spread-left)) > .page:first-child {
+body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread) > .page:first-child,
+body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread) > .page:first-child,
+body.mode-spread .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread) > .page:first-child {
   grid-column: 2;
 }
 
@@ -2316,27 +2316,23 @@ body.shares-open .shares {
   row-gap: 80px;
 }
 
-.share-preview .book:not(:has(> .signature)):not(.start-spread):not(:has(> .page:first-child > img.spread-left)) > .page:first-child,
-.share-preview .book > .signature:not(.start-spread):not(:has(> .page:first-child > img.spread-left)) > .page:first-child {
+.share-preview .book:not(:has(> .signature)):not(.start-spread) > .page:first-child,
+.share-preview .book > .signature:not(.start-spread) > .page:first-child {
   grid-column: 2;
 }
 
-.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"]:not([data-signature-start-spread="1"]):not(:has(> img.spread-left)) {
+.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"]:not([data-signature-start-spread="1"]) {
   grid-column: 2;
 }
 
-.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"][data-signature-start-spread="1"],
-.share-preview .book > .page:has(> img.spread-left),
-.share-preview .book > .signature > .page:has(> img.spread-left) {
+.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"][data-signature-start-spread="1"] {
   grid-column: 1;
 }
 
-.share-preview .book:not(:has(> .signature)):not(.start-spread):not(:has(> .page:first-child > img.spread-left)) > .page:nth-child(odd):not(:first-child),
+.share-preview .book:not(:has(> .signature)):not(.start-spread) > .page:nth-child(odd):not(:first-child),
 .share-preview .book:not(:has(> .signature)).start-spread > .page:nth-child(even),
-.share-preview .book:not(:has(> .signature)):has(> .page:first-child > img.spread-left) > .page:nth-child(even),
-.share-preview .book > .signature:not(.start-spread):not(:has(> .page:first-child > img.spread-left)) > .page:nth-child(odd):not(:first-child),
+.share-preview .book > .signature:not(.start-spread) > .page:nth-child(odd):not(:first-child),
 .share-preview .book > .signature.start-spread > .page:nth-child(even),
-.share-preview .book > .signature:has(> .page:first-child > img.spread-left) > .page:nth-child(even),
 .share-preview .page:has(> img.spread-left) + .page:has(> img.spread-right) {
   border-left: none;
 }

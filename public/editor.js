@@ -1306,12 +1306,10 @@
   }
 
   function hasLeadingSpread(pages) {
-    return (
-      Array.isArray(pages) &&
-      pages.length >= 2 &&
-      Boolean(pages[0] && pages[0].querySelector(':scope > img.spread-left')) &&
-      Boolean(pages[1] && pages[1].querySelector(':scope > img.spread-right'))
-    );
+    if (!Array.isArray(pages) || pages.length < 2) return false;
+    const leftImg = pages[0] && pages[0].querySelector(':scope > img.spread-left');
+    const rightImg = pages[1] && pages[1].querySelector(':scope > img.spread-right');
+    return Boolean(leftImg && rightImg && imagesMatch(leftImg, rightImg));
   }
 
   function getPageGridCol(pageEl) {
@@ -2514,6 +2512,74 @@
   }
 
   let storageKevinActive = false;
+  const storageViewMemory = {
+    default: { scrollY: 0, cursorEl: null },
+    kevin: { scrollY: 0, cursorEl: null },
+  };
+
+  function getStorageShelfMemoryKey() {
+    return storageKevinActive ? 'kevin' : 'default';
+  }
+
+  function saveCurrentStorageViewMemory() {
+    if (
+      !document.body.classList.contains('storage-open') ||
+      document.body.classList.contains('storage-class-filter')
+    ) {
+      return;
+    }
+    const key = getStorageShelfMemoryKey();
+    const curCursor =
+      overlayCursorEl &&
+      storageContainer.contains(overlayCursorEl) &&
+      !overlayCursorEl.classList.contains('storage-shelf-hidden')
+        ? overlayCursorEl
+        : null;
+    storageViewMemory[key] = {
+      scrollY: window.scrollY,
+      cursorEl: curCursor,
+    };
+  }
+
+  function restoreStorageViewMemory() {
+    if (
+      !document.body.classList.contains('storage-open') ||
+      document.body.classList.contains('storage-class-filter')
+    ) {
+      return;
+    }
+    const key = getStorageShelfMemoryKey();
+    const mem = storageViewMemory[key];
+    const targetScrollY = mem && typeof mem.scrollY === 'number' ? Math.max(0, mem.scrollY) : 0;
+    const savedCursor =
+      mem &&
+      mem.cursorEl &&
+      storageContainer.contains(mem.cursorEl) &&
+      !mem.cursorEl.classList.contains('storage-shelf-hidden')
+        ? mem.cursorEl
+        : null;
+    if (savedCursor) {
+      setOverlayCursor(savedCursor);
+    } else {
+      setOverlayCursor(null);
+      ensureCurrentElement();
+    }
+    markProgrammaticScroll(240);
+    window.scrollTo({ top: targetScrollY, behavior: 'instant' });
+    requestAnimationFrame(() => {
+      if (
+        document.body.classList.contains('storage-open') &&
+        !document.body.classList.contains('storage-class-filter') &&
+        getStorageShelfMemoryKey() === key
+      ) {
+        if (Math.abs(window.scrollY - targetScrollY) > 2) {
+          markProgrammaticScroll(160);
+          window.scrollTo({ top: targetScrollY, behavior: 'instant' });
+        }
+        hydrateVisibleTrayImages(storageContainer);
+      }
+    });
+  }
 
   function syncStorageShelfFilter() {
     for (const child of Array.from(storageContainer.children)) {
@@ -2527,6 +2593,9 @@
   function setStorageKevinActive(active, { hydrate = true } = {}) {
     const next = Boolean(active);
     const changed = storageKevinActive !== next;
+    if (changed && document.body.classList.contains('storage-open')) {
+      saveCurrentStorageViewMemory();
+    }
     storageKevinActive = next;
     document.body.classList.toggle('storage-kevin-open', storageKevinActive);
     syncViewModeButtons();
@@ -2543,8 +2612,7 @@
       document.body.classList.contains('storage-open') &&
       !document.body.classList.contains('storage-class-filter')
     ) {
-      ensureCurrentElement();
-      requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
+      restoreStorageViewMemory();
     }
   }
 
@@ -2570,29 +2638,33 @@
       itemEl: curItem,
       pageEl: curPage,
       subEl: curSub,
+      scrollY: window.scrollY,
+      scrollLeft: booksContainer.scrollLeft,
     };
   }
 
   function closeStorageToSavedView() {
+    saveCurrentStorageViewMemory();
     lastBookShelf = 'home';
     setOverlayCursor(null);
     closeStorageClassFilter();
     document.body.classList.remove('storage-open', 'trash-open', 'backups-open', 'shares-open');
     applyShelfBodyClasses();
 
+    const savedReturn = storageReturnState;
     const targetMode =
-      (storageReturnState && storageReturnState.viewMode) || viewMode || determineInitialViewMode();
+      (savedReturn && savedReturn.viewMode) || viewMode || determineInitialViewMode();
     const targetBook =
-      storageReturnState &&
-      storageReturnState.bookEl &&
-      booksContainer.contains(storageReturnState.bookEl)
-        ? storageReturnState.bookEl
+      savedReturn &&
+      savedReturn.bookEl &&
+      booksContainer.contains(savedReturn.bookEl)
+        ? savedReturn.bookEl
         : null;
     const targetSubpage =
-      storageReturnState &&
-      storageReturnState.subEl &&
-      booksContainer.contains(storageReturnState.subEl)
-        ? storageReturnState.subEl
+      savedReturn &&
+      savedReturn.subEl &&
+      booksContainer.contains(savedReturn.subEl)
+        ? savedReturn.subEl
         : null;
     const mem = modeMemory[targetMode];
     const hasValidPageMem =
@@ -2605,11 +2677,11 @@
     const fallbackPage =
       !hasValidPageMem &&
       (targetMode === 'spread' || targetMode === 'page') &&
-      storageReturnState &&
-      storageReturnState.pageEl &&
+      savedReturn &&
+      savedReturn.pageEl &&
       targetBook &&
-      targetBook.contains(storageReturnState.pageEl)
-        ? storageReturnState.pageEl
+      targetBook.contains(savedReturn.pageEl)
+        ? savedReturn.pageEl
         : null;
 
     setViewMode(targetMode, {
@@ -2617,7 +2689,20 @@
       targetPage: fallbackPage,
       targetSubpage,
       useMemory: true,
+      skipSaveMemory: true,
     });
+    if (savedReturn && targetBook && booksContainer.contains(targetBook)) {
+      if (targetMode === 'book' && typeof savedReturn.scrollLeft === 'number') {
+        markProgrammaticScroll(240);
+        booksContainer.scrollTo({ left: savedReturn.scrollLeft, behavior: 'instant' });
+      } else if (
+        (targetMode === 'layout' || targetMode === 'spread' || targetMode === 'page') &&
+        typeof savedReturn.scrollY === 'number'
+      ) {
+        markProgrammaticScroll(240);
+        window.scrollTo({ top: savedReturn.scrollY, behavior: 'instant' });
+      }
+    }
     syncViewModeButtons();
     syncClassSelectionUI();
   }
@@ -3818,7 +3903,9 @@
     if (nextMode !== 'page') {
       resetCustomZoom({ preserveScroll: true });
     }
-    saveCurrentModeMemory();
+    if (!opts.skipSaveMemory) {
+      saveCurrentModeMemory();
+    }
 
     document.body.classList.remove(
       'trash-open',
@@ -7405,21 +7492,27 @@
     { position = 'after', preserveEmptySelection = true, onBeforeCommit = null } = {}
   ) {
     if (!Array.isArray(pages) || pages.length === 0) return false;
-    discardPendingNewBooks();
-    const forceFirst = isBeforeFirst;
+    const activePending = getActivePendingNewBook();
+    const forceFirst = !activePending && isBeforeFirst;
     const effectivePos = forceFirst ? 'before' : position === 'before' ? 'before' : 'after';
-    const refBook = forceFirst ? getVisibleBooks()[0] || null : getCurrentBook();
+    const refBook = activePending ? null : forceFirst ? getVisibleBooks()[0] || null : getCurrentBook();
     let createdBook = null;
     recordChange(
       () => {
         createdBook = createBook(false);
         applyActiveShelfClass(createdBook);
         createSignatureInBookWithPages(createdBook, pages);
-        if (refBook && booksContainer.contains(refBook)) {
-          if (effectivePos === 'before') refBook.before(createdBook);
-          else refBook.after(createdBook);
+        if (activePending && booksContainer.contains(activePending)) {
+          activePending.replaceWith(createdBook);
+          discardPendingNewBooks();
         } else {
-          booksContainer.appendChild(createdBook);
+          discardPendingNewBooks();
+          if (refBook && booksContainer.contains(refBook)) {
+            if (effectivePos === 'before') refBook.before(createdBook);
+            else refBook.after(createdBook);
+          } else {
+            booksContainer.appendChild(createdBook);
+          }
         }
         if (onBeforeCommit) onBeforeCommit();
       },
@@ -8811,10 +8904,7 @@
             oldRealPages.length >= 3 &&
             targetSet.has(oldRealPages[0]) &&
             !hasLeadingSpread(oldRealPages);
-          const nextPairIsSpread =
-            remainingPages.length >= 2 &&
-            Boolean(remainingPages[0].querySelector(':scope > img.spread-left')) &&
-            Boolean(remainingPages[1].querySelector(':scope > img.spread-right'));
+          const nextPairIsSpread = hasLeadingSpread(remainingPages);
           if (deletedFirstSoloPage && nextPairIsSpread) {
             sigEl.classList.add('start-spread');
           }
@@ -9229,20 +9319,30 @@
     const preferBeforeOnCut = Boolean(opts.preferBeforeOnCut);
     const onBeforeCommit = typeof opts.onBeforeCommit === 'function' ? opts.onBeforeCommit : null;
 
-    if (anchorEl === booksContainer) {
+    if (anchorEl === booksContainer || anchorEl.classList.contains('pending-new-book')) {
       let createdBook = null;
       recordChange(
         () => {
+          const pendingBook = anchorEl.classList.contains('pending-new-book')
+            ? anchorEl
+            : getActivePendingNewBook();
           createdBook = createBook(false);
           applyActiveShelfClass(createdBook);
           createSignatureInBookWithPages(createdBook, pages);
-          booksContainer.appendChild(createdBook);
+          if (pendingBook && booksContainer.contains(pendingBook)) {
+            pendingBook.replaceWith(createdBook);
+          } else {
+            booksContainer.appendChild(createdBook);
+          }
+          discardPendingNewBooks();
           if (onBeforeCommit) onBeforeCommit();
         },
         () => {
           if (createdBook && booksContainer.contains(createdBook)) {
             setCurrentBook(createdBook);
+            clearBookSubunitPreselect(createdBook);
             if (!preserveEmptySelection && isBookMode()) setSelected(createdBook);
+            else setSelected(null);
             if (isBookMode()) scrollBookCenteredHorizontalInstant(createdBook);
           }
         }
@@ -9596,23 +9696,29 @@
       return true;
     }
 
-    const anchorIsBook = anchorEl.classList.contains('book');
+    const anchorIsPendingBook = anchorEl.classList.contains('pending-new-book');
+    const anchorIsNewBookSlot = anchorEl === booksContainer || anchorIsPendingBook;
+    const anchorIsBook = anchorEl.classList.contains('book') && !anchorIsPendingBook;
     const anchorIsSig = anchorEl.classList.contains('signature');
     const anchorIsPendingSig = anchorIsSig && anchorEl.classList.contains('pending-new-sig');
 
     if (items.every((it) => it.type === 'book')) {
-      const refBook =
-        anchorEl === booksContainer
-          ? null
-          : anchorIsBook
-            ? anchorEl
-            : anchorEl.closest('.book');
-      if (anchorEl !== booksContainer && !refBook) return false;
+      const refBook = anchorIsNewBookSlot
+        ? null
+        : anchorIsBook
+          ? anchorEl
+          : anchorEl.closest('.book');
+      if (!anchorIsNewBookSlot && !refBook) return false;
       if (!items.some((it) => it.html)) return false;
 
       const createdBooks = [];
       recordChange(
         () => {
+          const pendingBook = anchorIsPendingBook
+            ? anchorEl
+            : anchorEl === booksContainer
+              ? getActivePendingNewBook()
+              : null;
           const insertBefore = explicitPosition === 'before';
           let cursorBook = refBook;
           for (const it of items) {
@@ -9637,7 +9743,11 @@
               bookToInsert = wrapped;
             }
             if (!refBook) {
-              booksContainer.appendChild(bookToInsert);
+              if (pendingBook && booksContainer.contains(pendingBook)) {
+                pendingBook.before(bookToInsert);
+              } else {
+                booksContainer.appendChild(bookToInsert);
+              }
             } else if (insertBefore) {
               refBook.before(bookToInsert);
             } else {
@@ -9652,6 +9762,7 @@
             ensureTrailingSignature(bookToInsert);
             createdBooks.push(bookToInsert);
           }
+          if (anchorIsNewBookSlot) discardPendingNewBooks();
           consumeCutClipboard(clipId, clip);
         },
         () => {
@@ -9660,8 +9771,11 @@
               if (!preserveEmptySelection) {
                 selectionLockedForMulti = false;
                 setSelectedMany(createdBooks.filter((b) => booksContainer.contains(b)));
+              } else {
+                setSelected(null);
               }
               setCurrentBook(createdBooks[0]);
+              clearBookSubunitPreselect(createdBooks[0]);
               scrollBookCenteredHorizontalInstant(createdBooks[0]);
             } else {
               setCurrentBook(createdBooks[0]);
@@ -9673,6 +9787,42 @@
     }
 
     if (items.every((it) => it.type === 'signature')) {
+      if (anchorIsNewBookSlot) {
+        if (!items.some((it) => it.html)) return false;
+        let createdBook = null;
+        recordChange(
+          () => {
+            const pendingBook = anchorIsPendingBook ? anchorEl : getActivePendingNewBook();
+            const blocks = items.map((it) => materializeSignatureElement(it.html)).filter(Boolean);
+            if (blocks.length === 0) return;
+            createdBook = createBook(false);
+            applyActiveShelfClass(createdBook);
+            const trailing = createdBook.querySelector(':scope > .signature.newsignature');
+            for (const block of blocks) {
+              if (trailing) trailing.before(block);
+              else createdBook.appendChild(block);
+            }
+            if (pendingBook && booksContainer.contains(pendingBook)) {
+              pendingBook.replaceWith(createdBook);
+            } else {
+              booksContainer.appendChild(createdBook);
+            }
+            discardPendingNewBooks();
+            consumeCutClipboard(clipId, clip);
+          },
+          () => {
+            if (createdBook && booksContainer.contains(createdBook)) {
+              setCurrentBook(createdBook);
+              clearBookSubunitPreselect(createdBook);
+              if (!preserveEmptySelection && isBookMode()) setSelected(createdBook);
+              else setSelected(null);
+              if (isBookMode()) scrollBookCenteredHorizontalInstant(createdBook);
+            }
+          }
+        );
+        return Boolean(createdBook);
+      }
+
       const refBook = anchorIsBook ? anchorEl : anchorEl.closest('.book');
       if (!refBook || !items.some((it) => it.html)) return false;
 
@@ -9733,36 +9883,76 @@
     }
 
     if (items.every((it) => it.type === 'signature' || it.type === 'page' || it.type === 'spread')) {
+      const buildMixedBlocks = () => {
+        const blocks = [];
+        let pendingPages = [];
+        const flushPages = () => {
+          if (pendingPages.length === 0) return;
+          const ungroupedSig = document.createElement('div');
+          ungroupedSig.className = 'signature ungrouped';
+          layoutPages(ungroupedSig, pendingPages);
+          blocks.push(ungroupedSig);
+          pendingPages = [];
+        };
+        for (const it of items) {
+          if (it.type === 'signature' && it.html) {
+            flushPages();
+            const newSig = materializeSignatureElement(it.html);
+            if (newSig) blocks.push(newSig);
+          } else if (it.type === 'page' && it.html) {
+            const p = parseHydratedElement(it.html);
+            if (p) pendingPages.push(p);
+          } else if (it.type === 'spread') {
+            const parsed = (it.pageHTMLs || []).map(parseHydratedElement).filter(Boolean);
+            pendingPages.push(...(parsed.length > 0 ? parsed : [createPage(), createPage()]));
+          }
+        }
+        flushPages();
+        return blocks;
+      };
+
+      if (anchorIsNewBookSlot) {
+        let createdBook = null;
+        recordChange(
+          () => {
+            const pendingBook = anchorIsPendingBook ? anchorEl : getActivePendingNewBook();
+            const blocks = buildMixedBlocks();
+            if (blocks.length === 0) return;
+            createdBook = createBook(false);
+            applyActiveShelfClass(createdBook);
+            const trailing = createdBook.querySelector(':scope > .signature.newsignature');
+            for (const block of blocks) {
+              if (trailing) trailing.before(block);
+              else createdBook.appendChild(block);
+            }
+            if (pendingBook && booksContainer.contains(pendingBook)) {
+              pendingBook.replaceWith(createdBook);
+            } else {
+              booksContainer.appendChild(createdBook);
+            }
+            discardPendingNewBooks();
+            consumeCutClipboard(clipId, clip);
+          },
+          () => {
+            if (createdBook && booksContainer.contains(createdBook)) {
+              setCurrentBook(createdBook);
+              clearBookSubunitPreselect(createdBook);
+              if (!preserveEmptySelection && isBookMode()) setSelected(createdBook);
+              else setSelected(null);
+              if (isBookMode()) scrollBookCenteredHorizontalInstant(createdBook);
+            }
+          }
+        );
+        return Boolean(createdBook);
+      }
+
       const refBook = anchorIsBook ? anchorEl : anchorEl.closest('.book');
       if (!refBook) return false;
 
       let createdBlocks = [];
       recordChange(
         () => {
-          const blocks = [];
-          let pendingPages = [];
-          const flushPages = () => {
-            if (pendingPages.length === 0) return;
-            const ungroupedSig = document.createElement('div');
-            ungroupedSig.className = 'signature ungrouped';
-            layoutPages(ungroupedSig, pendingPages);
-            blocks.push(ungroupedSig);
-            pendingPages = [];
-          };
-          for (const it of items) {
-            if (it.type === 'signature' && it.html) {
-              flushPages();
-              const newSig = materializeSignatureElement(it.html);
-              if (newSig) blocks.push(newSig);
-            } else if (it.type === 'page' && it.html) {
-              const p = parseHydratedElement(it.html);
-              if (p) pendingPages.push(p);
-            } else if (it.type === 'spread') {
-              const parsed = (it.pageHTMLs || []).map(parseHydratedElement).filter(Boolean);
-              pendingPages.push(...(parsed.length > 0 ? parsed : [createPage(), createPage()]));
-            }
-          }
-          flushPages();
+          const blocks = buildMixedBlocks();
           createdBlocks = insertSignatureBlocksIntoBook(refBook, blocks, {
             anchorEl,
             anchorIsBook,
@@ -9814,6 +10004,27 @@
         anchorEl === storageContainer || storageContainer.contains(anchorEl);
       const hasInput = items.some((it) => it.type === 'input');
       if (isStorageTarget && !items.some((it) => it.type === 'img')) return false;
+      if (!isStorageTarget && anchorIsNewBookSlot) {
+        if (!isMulti && clip.type === 'input' && !clip.html) return false;
+        const page = createPage();
+        for (const it of items) {
+          if (it.type === 'img') {
+            const img = createImgElement(it);
+            img.classList.remove('spread-left', 'spread-right');
+            storage.hydrateImage(img, false);
+            page.appendChild(img);
+          } else if (it.type === 'input' && it.html) {
+            const newInput = parseHydratedElement(it.html);
+            if (newInput) page.appendChild(newInput);
+          }
+        }
+        if (page.children.length === 0) return false;
+        return insertPagesAtAnchor(anchorEl, [page], {
+          position: explicitPosition || 'after',
+          preserveEmptySelection,
+          onBeforeCommit: () => consumeCutClipboard(clipId, clip),
+        });
+      }
       if (
         !isStorageTarget &&
         hasInput &&
@@ -11323,8 +11534,7 @@
         const parentBook = sourceEl.closest('.book');
         const bookCustom = parentBook ? getCustomClasses(parentBook, BOOK_SYSTEM_CLASSES) : [];
         const sigCustom = getCustomClasses(sourceEl, SIGNATURE_SYSTEM_CLASSES);
-        const sigStartsAsSpread =
-          sourceEl.classList.contains('start-spread') || hasLeadingSpread(getRealPages(sourceEl));
+        const sigStartsAsSpread = hasLeadingSpread(getRealPages(sourceEl));
         bookClone.className = [
           'book',
           'currentbook',
@@ -12783,6 +12993,9 @@
       return;
     }
 
+    if (curLoc === 'storage' && !inModalOverlay) {
+      saveCurrentStorageViewMemory();
+    }
     if (curLoc === 'home' && !inModalOverlay) {
       if (targetLoc === 'storage' || targetLoc === 'trash') {
         captureStorageReturnState();
@@ -12823,6 +13036,7 @@
     if (targetLoc === 'storage' || targetLoc === 'trash') {
       if (targetLoc === 'storage') {
         syncStorageShelfFilter();
+        restoreStorageViewMemory();
       }
       hydrateActiveTray(targetLoc);
       if (targetLoc === 'storage') {
@@ -12834,7 +13048,7 @@
       return;
     }
 
-    setViewMode(determineInitialViewMode());
+    setViewMode(determineInitialViewMode(), { skipSaveMemory: curLoc === 'storage' || curLoc === 'trash' });
     syncClassSelectionUI();
   }
 
@@ -12994,12 +13208,14 @@
     },
     toggleSpread: {
       canRun: () => !isSharePreview && !isOverlayOpen() && !spreadBtn.disabled,
-      run() {
+      run({ activateClassMode = isClassMode() } = {}) {
         setWritable(null);
         if (selectedEls.some((el) => classesContainer.contains(el))) {
           clearSelectionKeepCursor();
         }
-        setActiveClassMode(SPREAD_CLASS_MODE);
+        if (activateClassMode) {
+          setActiveClassMode(SPREAD_CLASS_MODE);
+        }
         convertSelectedPagesToSpreads();
         syncSpreadToggleUI();
         syncClassSelectionUI();
@@ -15451,14 +15667,17 @@
   spreadBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (isSharePreview || isOverlayOpen()) return;
+    const wasInClassMode = isClassMode();
     if (spreadBtn.disabled) {
-      setWritable(null);
-      setActiveClassMode(SPREAD_CLASS_MODE);
-      clampDropdownAboveBottomDock(topLeftRow, classesBody, true);
-      syncSelectionActionsUI();
+      if (wasInClassMode) {
+        setWritable(null);
+        setActiveClassMode(SPREAD_CLASS_MODE);
+        clampDropdownAboveBottomDock(topLeftRow, classesBody, true);
+        syncSelectionActionsUI();
+      }
       return;
     }
-    runCommand('toggleSpread');
+    runCommand('toggleSpread', { activateClassMode: wasInClassMode });
   });
   bindActionButton(pageNumbersBtn, () => runCommand('togglePageNumbers'));
   let classEditCommittedAt = 0;
@@ -16046,8 +16265,11 @@
       const className = clickedClassItem.dataset.className;
       if (className) {
         setWritable(null);
-        setActiveClassMode(className);
-        const applied = toggleActiveClassOnElements();
+        const wasInClassMode = isClassMode();
+        if (wasInClassMode) {
+          setActiveClassMode(className);
+        }
+        const applied = toggleActiveClassOnElements(null, className);
         if (applied && hadBookSelection) {
           clearShiftToggle();
           if (stickyCtrl) {
@@ -16055,6 +16277,9 @@
             syncModifierButtonsUI();
           }
           clearSelectionKeepCursor({ preserveToggleCycle: true });
+        }
+        if (!wasInClassMode) {
+          syncClassSelectionUI();
         }
         clampDropdownAboveBottomDock(topLeftRow, classesBody, true);
         syncSelectionActionsUI();
@@ -16653,7 +16878,9 @@
       }
     }
 
-    const isBookTarget = target.classList.contains('book');
+    const isBooksBox = target === booksContainer;
+    const isPendingBookTarget = target.classList && target.classList.contains('pending-new-book');
+    const isBookTarget = target.classList.contains('book') && !isPendingBookTarget;
     const isSigTarget = target.classList.contains('signature') && !target.classList.contains('newsignature');
     const isPendingSigTarget = isSigTarget && target.classList.contains('pending-new-sig');
     const isPage = target.classList.contains('page') && !target.classList.contains('ghost');
@@ -16661,6 +16888,19 @@
     const isInput = target.matches(INPUT_SELECTOR);
     const isStorageBox = target === storageContainer;
     const isStorageTarget = isStorageBox || storageContainer.contains(target);
+
+    if ((isBooksBox || isPendingBookTarget) && isBookMode() && plainText && plainText.trim()) {
+      e.preventDefault();
+      const page = createPage();
+      const input = createInputDiv();
+      input.textContent = plainText;
+      page.appendChild(input);
+      insertNewBookWithPagesAtPreselected([page], {
+        position: effectivePosition,
+        preserveEmptySelection: !hasExplicitSelection,
+      });
+      return;
+    }
 
     if (!isStorageTarget && plainText && (isBookTarget || isSigTarget || isPage || isImg || isInput)) {
       const usingViewportFallback = !hasExplicitSelection && arePagesInView();
@@ -17763,20 +18003,71 @@
     { passive: false }
   );
 
-  // Desktop wheel edge-overscroll in Layout mode to create pending '+' group
+  // Desktop wheel in Layout mode: horizontal scroll switches prev/next book; vertical edge-overscroll creates pending '+' group
+  let layoutHorizAccum = 0;
+  let layoutHorizDir = 0;
+  let layoutHorizLocked = false;
+  let layoutHorizLastAt = 0;
+  let layoutHorizCooldownUntil = 0;
+  let layoutHorizLastAbs = 0;
   window.addEventListener(
     'wheel',
     (e) => {
       if (
         !isGroupMode() ||
         isOverlayOpen() ||
-        isClassMode() ||
         isTextInsertionMode() ||
         e.ctrlKey ||
         e.metaKey
       ) {
         return;
       }
+
+      const horizIntent =
+        (Math.abs(e.deltaX) > Math.abs(e.deltaY) && e.deltaX !== 0) ||
+        (e.shiftKey && e.deltaY !== 0 && Math.abs(e.deltaY) >= Math.abs(e.deltaX));
+      if (horizIntent) {
+        e.preventDefault();
+        let dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        if (e.deltaMode === 1) dx *= 40;
+        else if (e.deltaMode === 2) dx *= window.innerWidth || 400;
+        const now = Date.now();
+        const dir = dx > 0 ? 1 : -1;
+        const absDx = Math.abs(dx);
+        if (now - layoutHorizLastAt > 180) {
+          layoutHorizAccum = 0;
+          layoutHorizDir = 0;
+          layoutHorizLocked = false;
+          layoutHorizLastAbs = 0;
+        } else if (layoutHorizDir && dir !== layoutHorizDir && absDx >= 4) {
+          layoutHorizAccum = 0;
+          layoutHorizDir = dir;
+          layoutHorizLocked = false;
+          layoutHorizLastAbs = 0;
+        }
+        layoutHorizLastAt = now;
+        if (layoutHorizLocked) {
+          if (now >= layoutHorizCooldownUntil && absDx > 16 && absDx > layoutHorizLastAbs * 2.2) {
+            layoutHorizLocked = false;
+            layoutHorizAccum = dx;
+          }
+          layoutHorizLastAbs = absDx;
+          return;
+        }
+        layoutHorizLastAbs = absDx;
+        layoutHorizDir = dir;
+        layoutHorizAccum += dx;
+        if (Math.abs(layoutHorizAccum) >= 45) {
+          const step = layoutHorizAccum > 0 ? 1 : -1;
+          layoutHorizAccum = 0;
+          layoutHorizLocked = true;
+          layoutHorizCooldownUntil = now + 320;
+          switchBookInLayout(step);
+        }
+        return;
+      }
+
+      if (isClassMode()) return;
       if (Math.abs(e.deltaY) < Math.abs(e.deltaX) || e.deltaY === 0) return;
       const curBook = getCurrentBook();
       if (!curBook) return;
@@ -17800,7 +18091,7 @@
         resetEdgeOverscroll();
       }
     },
-    { passive: true }
+    { passive: false }
   );
 
   // Touch edge-pull overscroll in Book mode & Layout mode to create pending '+'
