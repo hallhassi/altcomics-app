@@ -1737,7 +1737,7 @@
         const hasLegacyNoNum = Boolean(
           bookEl.querySelector('.page.no-page-number, .page[data-no-page-number="1"]')
         );
-        if (!alreadyMigrated && (bookEl.classList.contains('published') || hasLegacyNoNum)) {
+        if (!alreadyMigrated && hasLegacyNoNum) {
           const pages = getBookPages(bookEl);
           if (pages.length > 0) {
             bookEl.classList.add(pageNumCls);

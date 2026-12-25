@@ -822,26 +822,6 @@ body:not(.native-zoomed):not(.mode-page):not(.share-preview) .page {
   counter-increment: book-page;
 }
 
-/* Legacy static published HTML fallback for books published before cascading page-number class */
-.share-preview :where(.book:not(.page-number):not(:has(.page-number)) .page:not(.no-page-number):not([data-no-page-number="1"]):not([data-book-edge="1"]))::after {
-  content: counter(book-page);
-  position: absolute;
-  bottom: 2.5%;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  pointer-events: none;
-  -webkit-user-select: none;
-  user-select: none;
-  font-size: 12px;
-  line-height: 1;
-}
-
-.share-preview .book:not(.page-number):not(:has(.page-number)) > .page:nth-child(-n + 2)::after,
-.share-preview .book:not(.page-number):not(:has(.page-number)) > .page:nth-last-child(-n + 2)::after {
-  content: none;
-}
-
 :where(.page > p) {
   margin: 10% 1em;
   max-height: 100%;
@@ -1126,7 +1106,7 @@ body.mode-book .books {
   touch-action: pan-x;
   -webkit-overflow-scrolling: touch;
   gap: calc(var(--outer-pad-x, 40px) * 2 + 24px);
-  padding: 36px calc(50vw - 40px) calc(var(--bottom-dock-height, 0px) + 148px) calc(50vw - 40px);
+  padding: 36px calc(50vw - 40px) calc(var(--bottom-dock-height, 0px) + 168px) calc(50vw - 40px);
 }
 
 body.mode-book .books.wheel-scrolling {
@@ -1148,8 +1128,8 @@ body.mode-book .book {
   width: 80px;
   min-width: 80px;
   max-width: 80px;
-  height: calc(100vh - var(--bottom-dock-height, 0px) - 184px);
-  height: calc(var(--stable-vh, 100svh) - var(--bottom-dock-height, 0px) - 184px);
+  height: calc(100vh - var(--bottom-dock-height, 0px) - 204px);
+  height: calc(var(--stable-vh, 100svh) - var(--bottom-dock-height, 0px) - 204px);
   overflow: visible;
   padding: 0;
   box-sizing: border-box;
@@ -1262,6 +1242,7 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   width: 100%;
   max-width: 144px;
   min-height: 18px;
+  max-height: 62px;
   padding: 2px 4px;
   border: none;
   border-bottom: 1px solid transparent;
@@ -1274,7 +1255,10 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   outline: none;
   box-sizing: border-box;
   resize: none;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   user-select: text;
   -webkit-user-select: text;
 }

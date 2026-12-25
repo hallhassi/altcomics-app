@@ -216,7 +216,9 @@
       const descText =
         (descEl ? descEl.textContent : '') ||
         (book.dataset && book.dataset.bookDescription ? book.dataset.bookDescription : '');
-      const cleanDesc = String(descText || '').trim();
+      const cleanDesc = String(descText || '')
+        .replace(/\r\n?|\u2028|\u2029/g, '\n')
+        .trim();
       if (cleanDesc) {
         if (!descEl) {
           descEl = doc.createElement('div');
