@@ -167,6 +167,7 @@
           const params = new URLSearchParams(location.search);
           const requestedBookSlug = mode === 'site' ? (params.get('book') || '').trim() : '';
           const requestedShareId = mode === 'share' ? (params.get('share') || '').trim() : '';
+          const isIndexPage = mode === 'site' && !requestedBookSlug;
 
           const FALLBACK_SLUG = '261225';
           const FALLBACK_RELEASE_MS = Date.parse('2026-12-25T00:00:01-06:00');
@@ -345,7 +346,11 @@
             noticeEl.hidden = true;
             noticeEl.replaceChildren();
             document.body.classList.add('share-preview');
-            if (data.title || data.slug) document.title = `${data.title || data.slug} - altcomics`;
+            if (isIndexPage) {
+              document.title = 'altcomics';
+            } else if (data.title || data.slug) {
+              document.title = `${data.title || data.slug} - altcomics`;
+            }
             let hasSavedScheme = false;
             try {
               const saved = localStorage.getItem('altcomics-color-scheme');
@@ -617,7 +622,7 @@
 
               if (data.mode === 'countdown') {
                 const title = data.title || data.slug || 'altcomics';
-                document.title = `${title} - altcomics`;
+                document.title = 'altcomics';
                 showNotice([formatReleaseNotice(title, data.releaseAt)]);
                 const releaseMs = Date.parse(data.releaseAt || '');
                 if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
