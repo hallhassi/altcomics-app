@@ -45,45 +45,6 @@
     const shareBtn = createDivButton('share', 'share');
     shareBtn.style.display = 'none';
 
-    const publishBtn = createDivButton('publish', 'publish');
-    publishBtn.style.display = 'none';
-
-    const publishForm = document.createElement('form');
-    publishForm.className = 'publish-form';
-
-    const publishSlugInput = document.createElement('input');
-    publishSlugInput.type = 'text';
-    publishSlugInput.className = 'publish-slug';
-    publishSlugInput.placeholder = 'slug';
-    publishSlugInput.spellcheck = false;
-    publishSlugInput.autocomplete = 'off';
-    publishSlugInput.setAttribute('aria-label', 'Publish URL slug');
-
-    const publishSubmitBtn = createDivButton('publish-go', 'ok');
-    publishSubmitBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (publishSubmitBtn.disabled) return;
-      if (typeof publishForm.requestSubmit === 'function') {
-        publishForm.requestSubmit();
-      } else {
-        publishForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-      }
-    });
-
-    const publishTimedBtn = createDivButton('publish-timed', '24h xmas', {
-      title: 'Publish to index for 24h starting Dec 25 12:00:01 AM Chicago time, then private',
-    });
-
-    const publishPrivateBtn = createDivButton('publish-private', 'private', {
-      title: 'Publish as private (only visible when signed in)',
-    });
-
-    const publishActions = document.createElement('div');
-    publishActions.className = 'publish-actions';
-    publishActions.append(publishSubmitBtn, publishTimedBtn, publishPrivateBtn);
-
-    publishForm.append(publishSlugInput, publishActions);
-
     const authBtn = createDivButton('authbtn', '...');
     authBtn.disabled = true;
 
@@ -385,12 +346,6 @@
       pdfBtn,
       darkModeBtn,
       shareBtn,
-      publishBtn,
-      publishForm,
-      publishSlugInput,
-      publishSubmitBtn,
-      publishTimedBtn,
-      publishPrivateBtn,
       authBtn,
       undoBtn,
       redoBtn,

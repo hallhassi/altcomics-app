@@ -13,6 +13,8 @@
   const RESERVED_PUBLISH_SLUGS = new Set([
     'index',
     '404',
+    'edit',
+    'reader',
     'style',
     'editor',
     'db',
@@ -1117,30 +1119,47 @@
     };
   }
 
-  function compileLeftPageSelectorsForBareClass(cls) {
-    return [
-      `:where(:is(.signature, .book)${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)).${cls}`,
-      `:where(:is(.signature, .book)${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)) .${cls}`,
-      `:where(:is(.signature, .book)${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)).${cls}`,
-      `:where(:is(.signature, .book)${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)) .${cls}`,
-    ];
-  }
-
-  function compileCascadingSelectorsForTarget(cls, parsed, { leftPageOnly = false } = {}) {
+  function compileCascadingSelectorsForTarget(
+    cls,
+    parsed,
+    { leftPageOnly = false, bookScope = '' } = {}
+  ) {
     const notCls = getNotClassName(cls);
     const { special, raw, level, domBase, pseudoEl, rest } = parsed;
+    const bookSel = bookScope ? `.book${bookScope}` : '.book';
+    const bookPrefix = bookScope ? `:where(${bookSel}) ` : '';
+
     if (special) {
       let baseList;
       if (raw.includes('&')) baseList = [raw.replace(/&/g, `.${cls}`)];
       else if (raw.startsWith(':')) baseList = [`.${cls}${raw}`];
       else baseList = [`.${cls} ${raw}`];
-      if (!leftPageOnly) return baseList;
+      if (!leftPageOnly) {
+        if (!bookScope) return baseList;
+        const scopedSpecial = [];
+        for (const s of baseList) {
+          if (s.startsWith(`.${cls}:`)) {
+            scopedSpecial.push(`:where(${bookSel})${s}`);
+          }
+          scopedSpecial.push(`${bookPrefix}${s}`);
+        }
+        return scopedSpecial;
+      }
       const out = [];
       for (const s of baseList) {
-        out.push(
-          `:where(:is(.signature, .book)${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)) ${s}`,
-          `:where(:is(.signature, .book)${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)) ${s}`
-        );
+        if (bookScope) {
+          out.push(
+            `:where(${bookSel}${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)) ${s}`,
+            `${bookPrefix}:where(.signature${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)) ${s}`,
+            `:where(${bookSel}${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)) ${s}`,
+            `${bookPrefix}:where(.signature${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)) ${s}`
+          );
+        } else {
+          out.push(
+            `:where(:is(.signature, .book)${NORMAL_PAGE_CONTAINER_COND}) > :where(.page:nth-child(even)) ${s}`,
+            `:where(:is(.signature, .book)${SPREAD_PAGE_CONTAINER_COND}) > :where(.page:nth-child(odd)) ${s}`
+          );
+        }
       }
       return out;
     }
@@ -1152,23 +1171,25 @@
     const cls4 = `${cls}.${cls}.${cls}.${cls}`;
 
     if (level === 0) {
-      return leftPageOnly ? [] : [`:where(${domBase}).${cls}${tail}`];
+      if (leftPageOnly) return [];
+      const lvl0Base = domBase === '.book' && bookScope ? bookSel : domBase;
+      return [`:where(${lvl0Base}).${cls}${tail}`];
     }
     if (level === 1) {
       return leftPageOnly
         ? []
         : [
-            `:where(.book).${cls} > ${notSelf}`,
-            `:where(${domBase}).${cls2}${tail}`,
+            `:where(${bookSel}).${cls} > ${notSelf}`,
+            `${bookPrefix}:where(${domBase}).${cls2}${tail}`,
           ];
     }
     if (level === 2) {
       if (!leftPageOnly) {
         return [
-          `:where(.book).${cls} > :where(.signature:not(.${notCls})) > ${notSelf}`,
-          `:where(.book).${cls} > ${notSelf}`,
-          `:where(.signature).${cls2} > ${notSelf}`,
-          `:where(${domBase}).${cls3}${tail}`,
+          `:where(${bookSel}).${cls} > :where(.signature:not(.${notCls})) > ${notSelf}`,
+          `:where(${bookSel}).${cls} > ${notSelf}`,
+          `${bookPrefix}:where(.signature).${cls2} > ${notSelf}`,
+          `${bookPrefix}:where(${domBase}).${cls3}${tail}`,
         ];
       }
       const variants = [
@@ -1179,11 +1200,20 @@
       for (const { cond, nth } of variants) {
         const leftNotSelf = `:where(${domBase}:not(.${notCls})${nth})${tail}`;
         out.push(
-          `:where(.book).${cls} > :where(.signature:not(.${notCls})${cond}) > ${leftNotSelf}`,
-          `:where(.book${cond}).${cls} > ${leftNotSelf}`,
-          `:where(.signature${cond}).${cls2} > ${leftNotSelf}`,
-          `:where(:is(.signature, .book)${cond}) > :where(${domBase}${nth}).${cls3}${tail}`
+          `:where(${bookSel}).${cls} > :where(.signature:not(.${notCls})${cond}) > ${leftNotSelf}`,
+          `:where(${bookSel}${cond}).${cls} > ${leftNotSelf}`,
+          `${bookPrefix}:where(.signature${cond}).${cls2} > ${leftNotSelf}`
         );
+        if (bookScope) {
+          out.push(
+            `:where(${bookSel}${cond}) > :where(${domBase}${nth}).${cls3}${tail}`,
+            `${bookPrefix}:where(.signature${cond}) > :where(${domBase}${nth}).${cls3}${tail}`
+          );
+        } else {
+          out.push(
+            `:where(:is(.signature, .book)${cond}) > :where(${domBase}${nth}).${cls3}${tail}`
+          );
+        }
       }
       return out;
     }
@@ -1195,11 +1225,11 @@
     ) {
       if (!leftPageOnly) {
         return [
-          `:where(.book).${cls} > :where(.signature:not(.${notCls})) > :where(.page:not(.${notCls})) > ${notSelf}`,
-          `:where(.book).${cls} > :where(.page:not(.${notCls})) > ${notSelf}`,
-          `:where(.signature).${cls2} > :where(.page:not(.${notCls})) > ${notSelf}`,
-          `:where(.page).${cls3} > ${notSelf}`,
-          `:where(${domBase}).${cls4}${tail}`,
+          `:where(${bookSel}).${cls} > :where(.signature:not(.${notCls})) > :where(.page:not(.${notCls})) > ${notSelf}`,
+          `:where(${bookSel}).${cls} > :where(.page:not(.${notCls})) > ${notSelf}`,
+          `${bookPrefix}:where(.signature).${cls2} > :where(.page:not(.${notCls})) > ${notSelf}`,
+          `${bookPrefix}:where(.page).${cls3} > ${notSelf}`,
+          `${bookPrefix}:where(${domBase}).${cls4}${tail}`,
         ];
       }
       const variants = [
@@ -1209,19 +1239,30 @@
       const out = [];
       for (const { cond, nth } of variants) {
         out.push(
-          `:where(.book).${cls} > :where(.signature:not(.${notCls})${cond}) > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
-          `:where(.book${cond}).${cls} > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
-          `:where(.signature${cond}).${cls2} > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
-          `:where(:is(.signature, .book)${cond}) > :where(.page${nth}).${cls3} > ${notSelf}`,
-          `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) > :where(${domBase}).${cls4}${tail}`
+          `:where(${bookSel}).${cls} > :where(.signature:not(.${notCls})${cond}) > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
+          `:where(${bookSel}${cond}).${cls} > :where(.page:not(.${notCls})${nth}) > ${notSelf}`,
+          `${bookPrefix}:where(.signature${cond}).${cls2} > :where(.page:not(.${notCls})${nth}) > ${notSelf}`
         );
+        if (bookScope) {
+          out.push(
+            `:where(${bookSel}${cond}) > :where(.page${nth}).${cls3} > ${notSelf}`,
+            `${bookPrefix}:where(.signature${cond}) > :where(.page${nth}).${cls3} > ${notSelf}`,
+            `:where(${bookSel}${cond}) > :where(.page${nth}) > :where(${domBase}).${cls4}${tail}`,
+            `${bookPrefix}:where(.signature${cond}) > :where(.page${nth}) > :where(${domBase}).${cls4}${tail}`
+          );
+        } else {
+          out.push(
+            `:where(:is(.signature, .book)${cond}) > :where(.page${nth}).${cls3} > ${notSelf}`,
+            `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) > :where(${domBase}).${cls4}${tail}`
+          );
+        }
       }
       return out;
     }
     if (!leftPageOnly) {
       return [
-        `.${cls} ${raw}`,
-        `${domBase}.${cls}${tail}`,
+        `${bookPrefix}.${cls} ${raw}`,
+        `${bookPrefix}${domBase}.${cls}${tail}`,
       ];
     }
     const variants = [
@@ -1230,11 +1271,22 @@
     ];
     const out = [];
     for (const { cond, nth } of variants) {
-      out.push(
-        `:where(:is(.signature, .book)${cond}) > :where(.page${nth}).${cls} ${raw}`,
-        `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) .${cls} ${raw}`,
-        `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) ${domBase}.${cls}${tail}`
-      );
+      if (bookScope) {
+        out.push(
+          `:where(${bookSel}${cond}) > :where(.page${nth}).${cls} ${raw}`,
+          `${bookPrefix}:where(.signature${cond}) > :where(.page${nth}).${cls} ${raw}`,
+          `:where(${bookSel}${cond}) > :where(.page${nth}) .${cls} ${raw}`,
+          `${bookPrefix}:where(.signature${cond}) > :where(.page${nth}) .${cls} ${raw}`,
+          `:where(${bookSel}${cond}) > :where(.page${nth}) ${domBase}.${cls}${tail}`,
+          `${bookPrefix}:where(.signature${cond}) > :where(.page${nth}) ${domBase}.${cls}${tail}`
+        );
+      } else {
+        out.push(
+          `:where(:is(.signature, .book)${cond}) > :where(.page${nth}).${cls} ${raw}`,
+          `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) .${cls} ${raw}`,
+          `:where(:is(.signature, .book)${cond}) > :where(.page${nth}) ${domBase}.${cls}${tail}`
+        );
+      }
     }
     return out;
   }
@@ -1249,7 +1301,7 @@
     special: false,
   };
 
-  function compileUserClassCss(cls, rawCss) {
+  function compileUserClassCss(cls, rawCss, { bookScope = '' } = {}) {
     const raw = String(rawCss || '')
       .replace(/\r\n?/g, '\n')
       .replace(/\u00A0/g, ' ')
@@ -1260,12 +1312,15 @@
       const { baseBody, leftBody } = expandClassDeclarations(raw);
       const rules = [];
       if (baseBody) {
-        const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED);
+        const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
+          bookScope,
+        });
         rules.push(`${baseSels.join(',\n')} {\n${baseBody}\n}`);
       }
       if (leftBody) {
         const leftSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
           leftPageOnly: true,
+          bookScope,
         });
         rules.push(`${leftSels.join(',\n')} {\n${leftBody}\n}`);
       }
@@ -1285,14 +1340,17 @@
       for (const sel of block.selectors) {
         const parsed = parseSingleTargetSelector(sel);
         if (!parsed) continue;
-        for (const compiledSel of compileCascadingSelectorsForTarget(cls, parsed)) {
+        for (const compiledSel of compileCascadingSelectorsForTarget(cls, parsed, { bookScope })) {
           if (compiledSel && !seen.has(compiledSel)) {
             seen.add(compiledSel);
             scoped.push(compiledSel);
           }
         }
         if (leftBody) {
-          for (const leftSel of compileCascadingSelectorsForTarget(cls, parsed, { leftPageOnly: true })) {
+          for (const leftSel of compileCascadingSelectorsForTarget(cls, parsed, {
+            leftPageOnly: true,
+            bookScope,
+          })) {
             if (leftSel && !leftSeen.has(leftSel)) {
               leftSeen.add(leftSel);
               leftScoped.push(leftSel);
@@ -1312,12 +1370,15 @@
       const { baseBody, leftBody } = expandClassDeclarations(topDecls.join('\n'));
       const topRules = [];
       if (baseBody) {
-        const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED);
+        const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
+          bookScope,
+        });
         topRules.push(`${baseSels.join(',\n')} {\n${baseBody}\n}`);
       }
       if (leftBody) {
         const leftSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
           leftPageOnly: true,
+          bookScope,
         });
         topRules.push(`${leftSels.join(',\n')} {\n${leftBody}\n}`);
       }

@@ -38,9 +38,12 @@ const GITHUB_BRANCH_RE = /^[a-zA-Z0-9._\/-]{1,128}$/;
 const MAX_PUBLISH_HTML_BYTES = 1_000_000;
 const MAX_PUBLISH_CSS_BYTES = 100_000;
 const MAX_INDEX_HTML_BYTES = 100_000;
+const MAX_TIMED_NOTICE_BYTES = 32_768;
 const RESERVED_SLUGS = new Set([
   'index',
   '404',
+  'edit',
+  'reader',
   'style',
   'editor',
   'db',
@@ -169,7 +172,7 @@ function isEmailAllowed(user, env) {
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  if (allowed.length === 0) return true;
+  if (allowed.length === 0) return false;
   const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
   return Boolean(email && allowed.includes(email));
 }
@@ -876,6 +879,19 @@ async function getImageTransformationsCount(env, accountId, apiToken, windowStar
   }
 }
 
+function isPrivateIpv4Octets(a, b) {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  );
+}
+
 function isPrivateOrLocalHostname(hostname) {
   const host = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
@@ -884,32 +900,39 @@ function isPrivateOrLocalHostname(hostname) {
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
-    host === 'metadata.google.internal' ||
-    host === '::1' ||
-    host === '0:0:0:0:0:0:0:1' ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fc') ||
-    host.startsWith('fd')
+    host === 'metadata.google.internal'
   ) {
     return true;
   }
 
-  // IPv4 private / loopback / link-local / CGNAT ranges
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+  // IPv6 loopback, unspecified, link-local, unique-local (fc00::/7), and IPv4-mapped ranges
+  if (host.includes(':')) {
     if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      a >= 224
+      host === '::' ||
+      host === '::1' ||
+      host === '0:0:0:0:0:0:0:0' ||
+      host === '0:0:0:0:0:0:0:1' ||
+      /^fe[89ab][0-9a-f]:/.test(host) ||
+      /^f[cd][0-9a-f]{2}:/.test(host)
     ) {
       return true;
     }
+    const mappedDotted = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (mappedDotted) {
+      return isPrivateIpv4Octets(Number(mappedDotted[1]), Number(mappedDotted[2]));
+    }
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      return isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff);
+    }
+    return false;
+  }
+
+  // IPv4 private / loopback / link-local / CGNAT / multicast / reserved ranges
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    return isPrivateIpv4Octets(Number(ipv4[1]), Number(ipv4[2]));
   }
   return false;
 }
@@ -1439,14 +1462,14 @@ function buildManifestEntryFromRecord(slug, record) {
   };
 }
 
-async function readSiteManifest(env) {
+async function readSiteManifestWithEtag(env) {
   try {
     const obj = await env.IMAGES_BUCKET.get(SITE_MANIFEST_KEY);
     if (obj) {
       const parsed = await obj.json();
       if (parsed && typeof parsed === 'object' && parsed.books && typeof parsed.books === 'object') {
         if (!Array.isArray(parsed.hiddenStaticSlugs)) parsed.hiddenStaticSlugs = [];
-        return parsed;
+        return { manifest: parsed, etag: obj.etag || null };
       }
     }
   } catch {}
@@ -1466,19 +1489,41 @@ async function readSiteManifest(env) {
         }
       } catch {}
     }
-    await saveSiteManifest(env, manifest);
+    const saved = await saveSiteManifest(env, manifest);
+    return { manifest, etag: saved && saved.etag ? saved.etag : null };
   } catch {}
+  return { manifest, etag: null };
+}
+
+async function readSiteManifest(env) {
+  const { manifest } = await readSiteManifestWithEtag(env);
   return manifest;
 }
 
-async function saveSiteManifest(env, manifest) {
+async function saveSiteManifest(env, manifest, onlyIf = null) {
   manifest.updatedAt = new Date().toISOString();
-  await env.IMAGES_BUCKET.put(SITE_MANIFEST_KEY, JSON.stringify(manifest), {
+  const options = {
     httpMetadata: {
       contentType: 'application/json',
       cacheControl: 'private, no-store',
     },
-  });
+  };
+  if (onlyIf) options.onlyIf = onlyIf;
+  return await env.IMAGES_BUCKET.put(SITE_MANIFEST_KEY, JSON.stringify(manifest), options);
+}
+
+async function updateSiteManifest(env, mutator) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { manifest, etag } = await readSiteManifestWithEtag(env);
+    mutator(manifest);
+    const onlyIf = etag ? { etagMatches: etag } : { etagDoesNotMatch: '*' };
+    const written = await saveSiteManifest(env, manifest, onlyIf);
+    if (written !== null) return manifest;
+  }
+  const { manifest } = await readSiteManifestWithEtag(env);
+  mutator(manifest);
+  await saveSiteManifest(env, manifest);
+  return manifest;
 }
 
 function evaluateBookAccess(record, nowMs) {
@@ -1550,6 +1595,17 @@ export default {
     // GET /site-index -> resolves active 24h release, synchronous countdown queue, or classic index issues
     if (request.method === 'GET' && url.pathname === '/site-index') {
       try {
+        let isOwner = false;
+        const authHeader = request.headers.get('Authorization');
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+          try {
+            const authCheck = await verifyFirebaseToken(authHeader, env.FIREBASE_PROJECT_ID);
+            if (authCheck && authCheck.user && isEmailAllowed(authCheck.user, env) && hasAllowedEmailsConfigured(env)) {
+              isOwner = true;
+            }
+          } catch {}
+        }
+
         const manifest = await readSiteManifest(env);
         const nowMs = Date.now();
         const entries = Object.values(manifest.books || {});
@@ -1567,6 +1623,7 @@ export default {
             return noStoreJsonResponse(
               {
                 mode: 'book',
+                isOwner,
                 slug: active.slug,
                 title: record.title || active.title || active.slug,
                 releaseAt: active.releaseAt,
@@ -1598,15 +1655,19 @@ export default {
 
         if (countdownQueue.length > 0) {
           const next = countdownQueue[0].entry;
+          const timedNoticeHtml =
+            typeof manifest.timedNoticeHtml === 'string' ? stripScriptTags(manifest.timedNoticeHtml) : '';
           return noStoreJsonResponse(
             {
               mode: 'countdown',
+              isOwner,
               slug: next.slug,
               title: next.title || next.slug,
               releaseAt: next.releaseAt,
               expiresAt: next.expiresAt,
               countdown: true,
               permanent: Boolean(next.permanent),
+              timedNoticeHtml,
               serverNow: new Date(nowMs).toISOString(),
             },
             200,
@@ -2223,6 +2284,42 @@ export default {
       }
     }
 
+    // POST /site-notice -> saves custom timed-notice HTML into the R2 site manifest (empty resets to default)
+    if (request.method === 'POST' && url.pathname === '/site-notice') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+      const rawHtml = body && typeof body.html === 'string' ? body.html : null;
+      if (rawHtml === null || rawHtml.length > MAX_TIMED_NOTICE_BYTES) {
+        return jsonResponse({ error: 'Timed notice HTML is invalid or exceeds size limit' }, 400, corsHeaders);
+      }
+      const sanitized = stripScriptTags(rawHtml);
+      const hasVisibleContent = sanitized.replace(/<br\s*\/?>/gi, '').replace(/&nbsp;/gi, ' ').trim().length > 0;
+      const storedHtml = hasVisibleContent ? sanitized : '';
+      try {
+        await updateSiteManifest(env, (manifest) => {
+          manifest.timedNoticeHtml = storedHtml;
+        });
+        return noStoreJsonResponse({ ok: true, timedNoticeHtml: storedHtml }, 200, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to save timed notice' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
     // POST /publish -> commits content/books/<slug>.json and inserts link into content/index.html via GitHub API
     if (request.method === 'POST' && url.pathname === '/publish') {
       if (!hasAllowedEmailsConfigured(env)) {
@@ -2399,14 +2496,16 @@ export default {
           },
         });
 
-        const manifest = await readSiteManifest(env);
         if (previousSlug && previousSlug !== slug) {
           await env.IMAGES_BUCKET.delete(`${PRIVATE_BOOKS_PREFIX}${previousSlug}.enc`).catch(() => {});
-          delete manifest.books[previousSlug];
         }
-        manifest.books[slug] = buildManifestEntryFromRecord(slug, payloadObj);
-        manifest.hiddenStaticSlugs = (manifest.hiddenStaticSlugs || []).filter((s) => s !== slug);
-        await saveSiteManifest(env, manifest);
+        await updateSiteManifest(env, (manifest) => {
+          if (previousSlug && previousSlug !== slug) {
+            delete manifest.books[previousSlug];
+          }
+          manifest.books[slug] = buildManifestEntryFromRecord(slug, payloadObj);
+          manifest.hiddenStaticSlugs = (manifest.hiddenStaticSlugs || []).filter((s) => s !== slug);
+        });
         bucketUsageCache.bytes = null;
 
         const siteBaseUrl = (env.SITE_BASE_URL || 'https://altcomics.org')
@@ -2467,13 +2566,13 @@ export default {
 
       try {
         await env.IMAGES_BUCKET.delete(`${PRIVATE_BOOKS_PREFIX}${slug}.enc`).catch(() => {});
-        const manifest = await readSiteManifest(env);
-        delete manifest.books[slug];
-        if (!Array.isArray(manifest.hiddenStaticSlugs)) manifest.hiddenStaticSlugs = [];
-        if (!manifest.hiddenStaticSlugs.includes(slug)) {
-          manifest.hiddenStaticSlugs.push(slug);
-        }
-        await saveSiteManifest(env, manifest);
+        await updateSiteManifest(env, (manifest) => {
+          delete manifest.books[slug];
+          if (!Array.isArray(manifest.hiddenStaticSlugs)) manifest.hiddenStaticSlugs = [];
+          if (!manifest.hiddenStaticSlugs.includes(slug)) {
+            manifest.hiddenStaticSlugs.push(slug);
+          }
+        });
         bucketUsageCache.bytes = null;
         return noStoreJsonResponse({ unpublished: slug }, 200, corsHeaders);
       } catch (err) {

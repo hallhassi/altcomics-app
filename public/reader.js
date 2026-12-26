@@ -104,7 +104,7 @@
         img.setAttribute('decoding', 'async');
       }
       img.draggable = false;
-      img.removeAttribute('draggable');
+      img.setAttribute('draggable', 'false');
     });
   }
 

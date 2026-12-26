@@ -129,6 +129,22 @@
     ctx.restore();
   }
 
+  function breakLongWord(ctx, word, maxWidth) {
+    if (!word || maxWidth <= 0 || ctx.measureText(word).width <= maxWidth) return [word];
+    const parts = [];
+    let chunk = '';
+    for (const ch of Array.from(word)) {
+      if (chunk && ctx.measureText(chunk + ch).width > maxWidth) {
+        parts.push(chunk);
+        chunk = ch;
+      } else {
+        chunk += ch;
+      }
+    }
+    if (chunk) parts.push(chunk);
+    return parts;
+  }
+
   function drawWrappedText(ctx, text, x, y, maxWidth, lineHeight, align) {
     const paragraphs = (text || '').split(/\r?\n/);
     let curY = y;
@@ -141,9 +157,17 @@
         curY += lineHeight;
         continue;
       }
-      const words = para.split(/(\s+)/);
+      const rawTokens = para.split(/(\s+)/);
+      const tokens = [];
+      for (const tok of rawTokens) {
+        if (tok && !/^\s+$/.test(tok) && maxWidth > 0 && ctx.measureText(tok).width > maxWidth) {
+          tokens.push(...breakLongWord(ctx, tok, maxWidth));
+        } else {
+          tokens.push(tok);
+        }
+      }
       let line = '';
-      for (const word of words) {
+      for (const word of tokens) {
         const testLine = line + word;
         if (line && ctx.measureText(testLine).width > maxWidth) {
           ctx.fillText(line.trimEnd(), drawX, curY);
@@ -209,6 +233,27 @@
       }
     }
 
+    // Preserve exact element sibling position (and even/odd parity) so :nth-child rules (e.g. mirrored margins) match
+    let prevSiblingCount = 0;
+    let prevSib = pageEl.previousElementSibling;
+    while (prevSib) {
+      prevSiblingCount++;
+      prevSib = prevSib.previousElementSibling;
+    }
+    const existingProbeSiblings = parent.children.length;
+    const spacersNeeded =
+      prevSiblingCount >= existingProbeSiblings
+        ? prevSiblingCount - existingProbeSiblings
+        : prevSiblingCount % 2 !== existingProbeSiblings % 2
+          ? 1
+          : 0;
+    for (let s = 0; s < spacersNeeded; s++) {
+      const spacer = document.createElement('div');
+      spacer.className = 'page';
+      spacer.setAttribute('aria-hidden', 'true');
+      parent.appendChild(spacer);
+    }
+
     const probePage = document.createElement('div');
     probePage.className = pageEl.className;
     parent.appendChild(probePage);
@@ -228,7 +273,17 @@
     };
   }
 
-  async function renderChildToCanvas(ctx, child, probeChild, pageRect, scaleX, scaleY, scaleAvg, storage) {
+  async function renderChildToCanvas(
+    ctx,
+    child,
+    probeChild,
+    pageRect,
+    scaleX,
+    scaleY,
+    scaleAvg,
+    storage,
+    skipExternalImages = false
+  ) {
     const r = child.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
 
@@ -264,7 +319,10 @@
     }
 
     if (child.tagName === 'IMG') {
-      const drawable = await loadDrawableImage(child, storage);
+      const isExternalImg = Boolean(
+        child.dataset && (child.dataset.extFull || child.dataset.extThumb || child.dataset.extSource)
+      );
+      const drawable = skipExternalImages && isExternalImg ? null : await loadDrawableImage(child, storage);
       if (drawable) {
         const isSpreadLeft = child.classList.contains('spread-left');
         const isSpreadRight = child.classList.contains('spread-right');
@@ -314,7 +372,7 @@
     ctx.restore();
   }
 
-  async function renderPageToJpeg(pageEl, storage, pageNum) {
+  async function renderPageToJpeg(pageEl, storage, pageNum, skipExternalImages = false) {
     const canvas = document.createElement('canvas');
     canvas.width = PDF_CANVAS_W;
     canvas.height = PDF_CANVAS_H;
@@ -350,7 +408,8 @@
               scaleX,
               scaleY,
               scaleAvg,
-              storage
+              storage,
+              skipExternalImages
             );
           }
           ctx.restore();
@@ -379,7 +438,8 @@
           scaleX,
           scaleY,
           scaleAvg,
-          storage
+          storage,
+          skipExternalImages
         );
       }
 
@@ -400,8 +460,16 @@
       probe.cleanup();
     }
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-    return dataUrlToUint8Array(dataUrl);
+    try {
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+      return dataUrlToUint8Array(dataUrl);
+    } catch (err) {
+      if (!skipExternalImages) {
+        console.warn('PDF page canvas tainted by cross-origin image; retrying without external images:', err);
+        return renderPageToJpeg(pageEl, storage, pageNum, true);
+      }
+      throw err;
+    }
   }
 
   function buildPdfBytes(jpegPages) {

@@ -23,6 +23,7 @@
     <style>
       html[data-app-mode="edit"] #timed-countdown,
       html[data-app-mode="edit"] #timed-notice,
+      html[data-app-mode="edit"] #timed-notice-controls,
       html[data-app-mode="edit"] #timed-books,
       html[data-app-mode="edit"] #site-index {
         display: none !important;
@@ -33,9 +34,77 @@
         padding: 1.5em;
         text-align: center;
         line-height: 1.6;
+        white-space: pre-wrap;
+        overflow-wrap: break-word;
       }
       .timed-notice p {
         margin: 0.75em 0;
+      }
+      .timed-notice a {
+        color: inherit;
+      }
+      .timed-notice[contenteditable="true"] {
+        outline: 1px dashed currentColor;
+        outline-offset: 6px;
+        min-height: 2.5em;
+        cursor: text;
+      }
+      .timed-notice-controls {
+        max-width: 520px;
+        margin: 12px auto 0;
+        padding: 0 1.5em;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        font-family: monospace;
+        font-size: 12px;
+      }
+      .timed-notice-controls[hidden] {
+        display: none;
+      }
+      .timed-notice-toolbar,
+      .timed-notice-link-bar {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .timed-notice-link-bar[hidden] {
+        display: none;
+      }
+      .timed-notice-controls button {
+        font: inherit;
+        background: transparent;
+        color: inherit;
+        border: 1px solid currentColor;
+        padding: 3px 9px;
+        cursor: pointer;
+        opacity: 0.75;
+      }
+      .timed-notice-controls button:hover:not(:disabled) {
+        opacity: 1;
+      }
+      .timed-notice-controls button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      .timed-notice-link-input {
+        font: inherit;
+        background: transparent;
+        color: inherit;
+        border: 1px solid currentColor;
+        padding: 3px 7px;
+        width: 220px;
+      }
+      .timed-notice-hint,
+      .timed-notice-status {
+        opacity: 0.65;
+        text-align: center;
+      }
+      .timed-notice-status:empty {
+        display: none;
       }
       .timed-countdown {
         text-align: center;
@@ -147,6 +216,7 @@
   <body>
     <div id="timed-countdown" class="timed-countdown" aria-live="polite"></div>
     <div id="timed-notice" class="timed-notice" hidden></div>
+    <div id="timed-notice-controls" class="timed-notice-controls" hidden></div>
     <div class="books" id="timed-books"></div>
     <main id="site-index" class="site-index" hidden>
       <h1>altcomics</h1>
@@ -177,6 +247,7 @@
           const meta = document.querySelector('meta[name="color-scheme"]');
           const countdownEl = document.getElementById('timed-countdown');
           const noticeEl = document.getElementById('timed-notice');
+          const noticeControlsEl = document.getElementById('timed-notice-controls');
           const booksEl = document.getElementById('timed-books');
           const siteIndexEl = document.getElementById('site-index');
           const siteIssuesEl = document.getElementById('site-issues');
@@ -254,23 +325,138 @@
             return { releaseMs, expiresMs };
           };
 
+          const formatReleaseDateStr = (releaseAt) => {
+            const ms = Date.parse(releaseAt || '');
+            if (!Number.isFinite(ms)) return '';
+            try {
+              return new Intl.DateTimeFormat('en-US', {
+                timeZone: 'America/Chicago',
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+              })
+                .format(new Date(ms))
+                .toLowerCase();
+            } catch (_) {
+              return '';
+            }
+          };
+
           const formatReleaseNotice = (title, releaseAt) => {
             const label = title || 'this book';
-            const ms = Date.parse(releaseAt || '');
-            if (Number.isFinite(ms)) {
-              try {
-                const dateStr = new Intl.DateTimeFormat('en-US', {
-                  timeZone: 'America/Chicago',
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                })
-                  .format(new Date(ms))
-                  .toLowerCase();
-                return `${label} releases ${dateStr} at 12:00:01 am chicago time and will be available for 24 hours.`;
-              } catch (_) {}
+            const dateStr = formatReleaseDateStr(releaseAt);
+            if (dateStr) {
+              return `${label} releases ${dateStr} at 12:00:01 am chicago time and will be available for 24 hours.`;
             }
             return `${label} releases at 12:00:01 am chicago time and will be available for 24 hours.`;
+          };
+
+          const escapeNoticeText = (str) =>
+            String(str || '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+
+          const isSafeNoticeHref = (raw) => {
+            const trimmed = String(raw || '').trim();
+            if (!trimmed) return false;
+            try {
+              const u = new URL(trimmed, location.origin);
+              return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'mailto:';
+            } catch (_) {
+              return false;
+            }
+          };
+
+          const serializeNoticeChildren = (parentNode) => {
+            const parts = [];
+            const nodes = Array.from(parentNode.childNodes || []);
+            const isBlockTag = (tag) =>
+              tag === 'DIV' || tag === 'P' || tag === 'LI' || tag === 'BLOCKQUOTE' || /^H[1-6]$/.test(tag);
+
+            for (let i = 0; i < nodes.length; i++) {
+              const node = nodes[i];
+              if (node.nodeType === 3) {
+                const txt = (node.nodeValue || '').replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n');
+                parts.push(escapeNoticeText(txt).replace(/\n/g, '<br>'));
+                continue;
+              }
+              if (node.nodeType !== 1) continue;
+              const tag = node.tagName.toUpperCase();
+              if (tag === 'BR') {
+                if (node.getAttribute('data-caret-sentinel') === '1') continue;
+                parts.push('<br>');
+                continue;
+              }
+              if (isBlockTag(tag)) {
+                const prev = parts.length > 0 ? parts[parts.length - 1] : '';
+                if (i > 0 && prev !== '' && !prev.endsWith('<br>')) {
+                  parts.push('<br>');
+                }
+                const meaningfulChildren = Array.from(node.childNodes).filter(
+                  (c) => !(c.nodeType === 1 && c.tagName.toUpperCase() === 'BR' && c.getAttribute('data-caret-sentinel') === '1')
+                );
+                const isSingleEmptyBrBlock =
+                  meaningfulChildren.length === 1 &&
+                  meaningfulChildren[0].nodeType === 1 &&
+                  meaningfulChildren[0].tagName.toUpperCase() === 'BR';
+                if (isSingleEmptyBrBlock) {
+                  parts.push('<br>');
+                } else {
+                  parts.push(serializeNoticeChildren(node));
+                  if (i < nodes.length - 1) {
+                    const last = parts[parts.length - 1] || '';
+                    if (!last.endsWith('<br>')) parts.push('<br>');
+                  }
+                }
+                continue;
+              }
+              const inner = serializeNoticeChildren(node);
+              if (tag === 'B' || tag === 'STRONG') {
+                parts.push(inner ? `<b>${inner}</b>` : '');
+              } else if (tag === 'I' || tag === 'EM') {
+                parts.push(inner ? `<i>${inner}</i>` : '');
+              } else if (tag === 'U') {
+                parts.push(inner ? `<u>${inner}</u>` : '');
+              } else if (tag === 'A') {
+                const href = (node.getAttribute('href') || '').trim();
+                if (inner && isSafeNoticeHref(href)) {
+                  const safeHref = href.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+                  parts.push(`<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${inner}</a>`);
+                } else {
+                  parts.push(inner);
+                }
+              } else {
+                parts.push(inner);
+              }
+            }
+            return parts.join('');
+          };
+
+          const sanitizeNoticeHtml = (rawHtml) => {
+            if (typeof rawHtml !== 'string' || !rawHtml) return '';
+            const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+            doc.body
+              .querySelectorAll('script, style, iframe, object, embed, link, meta, base, svg')
+              .forEach((n) => n.remove());
+            return serializeNoticeChildren(doc.body);
+          };
+
+          const renderNoticeFragment = (sanitizedHtml) => {
+            const doc = new DOMParser().parseFromString(String(sanitizedHtml || ''), 'text/html');
+            const frag = document.createDocumentFragment();
+            while (doc.body.firstChild) {
+              frag.appendChild(document.adoptNode(doc.body.firstChild));
+            }
+            return frag;
+          };
+
+          const expandNoticeTokens = (templateHtml, { title = '', releaseAt = '' } = {}) => {
+            const safeTitle = escapeNoticeText(title || 'this book');
+            const safeDate = escapeNoticeText(formatReleaseDateStr(releaseAt));
+            return String(templateHtml || '')
+              .replace(/\{\{\s*title\s*\}\}/gi, safeTitle)
+              .replace(/\{\{\s*date\s*\}\}/gi, safeDate);
           };
 
           const sanitizeBookFragment = (rawHtml) => {
@@ -278,6 +464,22 @@
               return window.BookApp.reader.sanitizeBookFragment(rawHtml);
             }
             const doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+            doc.body
+              .querySelectorAll('script, iframe, object, embed, link, meta, base, svg')
+              .forEach((n) => n.remove());
+            doc.body.querySelectorAll('*').forEach((el) => {
+              for (const attr of Array.from(el.attributes)) {
+                const name = attr.name.toLowerCase();
+                if (name.startsWith('on')) {
+                  el.removeAttribute(attr.name);
+                } else if (
+                  (name === 'href' || name === 'src' || name === 'xlink:href') &&
+                  /^\s*javascript:/i.test(attr.value || '')
+                ) {
+                  el.removeAttribute(attr.name);
+                }
+              }
+            });
             const frag = document.createDocumentFragment();
             while (doc.body.firstChild) {
               frag.appendChild(document.adoptNode(doc.body.firstChild));
@@ -327,7 +529,327 @@
             }, delay);
           };
 
+          let isIndexOwner = false;
+          let isEditingNotice = false;
+          let noticeSaveBusy = false;
+          let currentCountdownNotice = null;
+          let savedNoticeRange = null;
+
+          const ensureEditorCaretSentinel = () => {
+            if (!isEditingNotice) return;
+            noticeEl.querySelectorAll('br[data-caret-sentinel="1"]').forEach((n) => n.remove());
+            const sentinel = document.createElement('br');
+            sentinel.setAttribute('data-caret-sentinel', '1');
+            noticeEl.appendChild(sentinel);
+          };
+
+          const saveCurrentNoticeSelection = () => {
+            const sel = window.getSelection();
+            if (!sel || sel.rangeCount === 0) return;
+            const range = sel.getRangeAt(0);
+            if (noticeEl.contains(range.commonAncestorContainer)) {
+              savedNoticeRange = range.cloneRange();
+            }
+          };
+
+          const restoreNoticeSelection = () => {
+            if (!savedNoticeRange) return false;
+            const sel = window.getSelection();
+            if (!sel) return false;
+            sel.removeAllRanges();
+            sel.addRange(savedNoticeRange);
+            return true;
+          };
+
+          const insertBrAtNoticeCaret = () => {
+            const sel = window.getSelection();
+            if (!sel || sel.rangeCount === 0) return;
+            const range = sel.getRangeAt(0);
+            if (!noticeEl.contains(range.commonAncestorContainer)) return;
+            range.deleteContents();
+            const br = document.createElement('br');
+            range.insertNode(br);
+            range.setStartAfter(br);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            if (!br.nextSibling) {
+              const sentinel = document.createElement('br');
+              sentinel.setAttribute('data-caret-sentinel', '1');
+              noticeEl.appendChild(sentinel);
+            }
+          };
+
+          noticeEl.addEventListener('keydown', (e) => {
+            if (!isEditingNotice) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              insertBrAtNoticeCaret();
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              exitNoticeEditMode();
+            }
+          });
+
+          noticeEl.addEventListener('paste', (e) => {
+            if (!isEditingNotice) return;
+            e.preventDefault();
+            const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+            const sel = window.getSelection();
+            if (!sel || sel.rangeCount === 0) return;
+            const range = sel.getRangeAt(0);
+            if (!noticeEl.contains(range.commonAncestorContainer)) return;
+            range.deleteContents();
+            const lines = text.replace(/\r\n?/g, '\n').split('\n');
+            const frag = document.createDocumentFragment();
+            let lastNode = null;
+            for (let i = 0; i < lines.length; i++) {
+              if (lines[i].length > 0) {
+                lastNode = document.createTextNode(lines[i]);
+                frag.appendChild(lastNode);
+              }
+              if (i < lines.length - 1) {
+                lastNode = document.createElement('br');
+                frag.appendChild(lastNode);
+              }
+            }
+            if (lastNode) {
+              range.insertNode(frag);
+              range.setStartAfter(lastNode);
+              range.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+          });
+
+          const hideNoticeControls = () => {
+            isEditingNotice = false;
+            noticeEl.removeAttribute('contenteditable');
+            noticeEl.removeAttribute('spellcheck');
+            noticeControlsEl.hidden = true;
+            noticeControlsEl.replaceChildren();
+          };
+
+          const renderCountdownNoticeView = () => {
+            if (!currentCountdownNotice) return;
+            const { title, releaseAt, timedNoticeHtml } = currentCountdownNotice;
+            const customHtml = sanitizeNoticeHtml(timedNoticeHtml || '');
+            siteIndexEl.hidden = true;
+            booksEl.replaceChildren();
+            styleEl.textContent = '';
+            document.body.classList.add('share-preview');
+            noticeEl.removeAttribute('contenteditable');
+            noticeEl.removeAttribute('spellcheck');
+            noticeEl.replaceChildren();
+            if (customHtml) {
+              const expanded = expandNoticeTokens(customHtml, { title, releaseAt });
+              noticeEl.appendChild(renderNoticeFragment(expanded));
+            } else {
+              noticeEl.textContent = formatReleaseNotice(title, releaseAt);
+            }
+            noticeEl.hidden = false;
+            renderNoticeControls();
+          };
+
+          const exitNoticeEditMode = () => {
+            isEditingNotice = false;
+            savedNoticeRange = null;
+            renderCountdownNoticeView();
+          };
+
+          const enterNoticeEditMode = () => {
+            if (!currentCountdownNotice || !isIndexOwner) return;
+            isEditingNotice = true;
+            const { title, releaseAt, timedNoticeHtml } = currentCountdownNotice;
+            const rawTemplate = sanitizeNoticeHtml(timedNoticeHtml || '');
+            noticeEl.replaceChildren();
+            if (rawTemplate) {
+              noticeEl.appendChild(renderNoticeFragment(rawTemplate));
+            } else {
+              noticeEl.textContent = formatReleaseNotice(title, releaseAt);
+            }
+            ensureEditorCaretSentinel();
+            noticeEl.setAttribute('contenteditable', 'true');
+            noticeEl.setAttribute('spellcheck', 'true');
+            renderNoticeControls();
+            noticeEl.focus();
+          };
+
+          const saveTimedNoticeToWorker = async (htmlToSave, statusEl) => {
+            if (noticeSaveBusy) return;
+            const token = await getOptionalOwnerToken();
+            if (!token) {
+              if (statusEl) statusEl.textContent = 'sign in at /edit first.';
+              return;
+            }
+            noticeSaveBusy = true;
+            if (statusEl) statusEl.textContent = 'saving...';
+            try {
+              const res = await fetch(`${getWorkerUrl()}/site-notice`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ html: htmlToSave }),
+              });
+              const data = await res.json().catch(() => null);
+              if (!res.ok || !data || !data.ok) {
+                throw new Error((data && data.error) || `save failed (${res.status})`);
+              }
+              if (currentCountdownNotice) {
+                currentCountdownNotice.timedNoticeHtml =
+                  typeof data.timedNoticeHtml === 'string' ? data.timedNoticeHtml : '';
+              }
+              isEditingNotice = false;
+              savedNoticeRange = null;
+              renderCountdownNoticeView();
+            } catch (err) {
+              if (statusEl) {
+                statusEl.textContent = err instanceof Error ? err.message : 'unable to save.';
+              }
+            } finally {
+              noticeSaveBusy = false;
+            }
+          };
+
+          const renderNoticeControls = () => {
+            noticeControlsEl.replaceChildren();
+            if (!isIndexPage || !isIndexOwner || !currentCountdownNotice || noticeEl.hidden) {
+              noticeControlsEl.hidden = true;
+              return;
+            }
+            noticeControlsEl.hidden = false;
+
+            const toolbar = document.createElement('div');
+            toolbar.className = 'timed-notice-toolbar';
+
+            if (!isEditingNotice) {
+              const editBtn = document.createElement('button');
+              editBtn.type = 'button';
+              editBtn.textContent = 'edit notice';
+              editBtn.addEventListener('click', () => enterNoticeEditMode());
+              toolbar.appendChild(editBtn);
+              noticeControlsEl.appendChild(toolbar);
+              return;
+            }
+
+            const statusEl = document.createElement('div');
+            statusEl.className = 'timed-notice-status';
+
+            const makeBtn = (label, onClick, { keepFocus = false } = {}) => {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.textContent = label;
+              if (keepFocus) {
+                b.addEventListener('mousedown', (e) => e.preventDefault());
+              }
+              b.addEventListener('click', onClick);
+              return b;
+            };
+
+            const linkBar = document.createElement('div');
+            linkBar.className = 'timed-notice-link-bar';
+            linkBar.hidden = true;
+
+            const linkInput = document.createElement('input');
+            linkInput.type = 'url';
+            linkInput.className = 'timed-notice-link-input';
+            linkInput.placeholder = 'https://...';
+            linkInput.setAttribute('aria-label', 'Link URL');
+
+            const applyLink = () => {
+              const raw = linkInput.value.trim();
+              if (!raw) {
+                linkBar.hidden = true;
+                return;
+              }
+              const href = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) ? raw : `https://${raw}`;
+              if (!isSafeNoticeHref(href)) {
+                statusEl.textContent = 'enter an http(s) or mailto url.';
+                return;
+              }
+              statusEl.textContent = '';
+              noticeEl.focus();
+              restoreNoticeSelection();
+              const sel = window.getSelection();
+              if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+                document.execCommand('createLink', false, href);
+              } else if (sel && sel.rangeCount > 0) {
+                const range = sel.getRangeAt(0);
+                if (noticeEl.contains(range.commonAncestorContainer)) {
+                  const a = document.createElement('a');
+                  a.href = href;
+                  a.target = '_blank';
+                  a.rel = 'noopener noreferrer';
+                  a.textContent = raw;
+                  range.insertNode(a);
+                  range.setStartAfter(a);
+                  range.collapse(true);
+                  sel.removeAllRanges();
+                  sel.addRange(range);
+                }
+              }
+              linkInput.value = '';
+              linkBar.hidden = true;
+            };
+
+            linkInput.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                applyLink();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                linkBar.hidden = true;
+                noticeEl.focus();
+              }
+            });
+
+            linkBar.append(
+              linkInput,
+              makeBtn('apply', applyLink),
+              makeBtn('unlink', () => {
+                noticeEl.focus();
+                restoreNoticeSelection();
+                document.execCommand('unlink', false);
+                linkBar.hidden = true;
+              })
+            );
+
+            toolbar.append(
+              makeBtn('b', () => document.execCommand('bold', false), { keepFocus: true }),
+              makeBtn('i', () => document.execCommand('italic', false), { keepFocus: true }),
+              makeBtn(
+                'link',
+                () => {
+                  saveCurrentNoticeSelection();
+                  linkBar.hidden = !linkBar.hidden;
+                  if (!linkBar.hidden) linkInput.focus();
+                },
+                { keepFocus: true }
+              ),
+              makeBtn('save', () => {
+                const html = serializeNoticeChildren(noticeEl);
+                void saveTimedNoticeToWorker(html, statusEl);
+              }),
+              makeBtn('reset', () => {
+                void saveTimedNoticeToWorker('', statusEl);
+              }),
+              makeBtn('cancel', () => exitNoticeEditMode())
+            );
+
+            const hintEl = document.createElement('div');
+            hintEl.className = 'timed-notice-hint';
+            hintEl.textContent = 'enter = line break · {{title}} / {{date}} auto-fill';
+
+            noticeControlsEl.append(toolbar, linkBar, statusEl, hintEl);
+          };
+
           const showNotice = (lines) => {
+            currentCountdownNotice = null;
+            hideNoticeControls();
             siteIndexEl.hidden = true;
             booksEl.replaceChildren();
             styleEl.textContent = '';
@@ -342,6 +864,8 @@
           };
 
           const renderBookPayload = (data) => {
+            currentCountdownNotice = null;
+            hideNoticeControls();
             siteIndexEl.hidden = true;
             noticeEl.hidden = true;
             noticeEl.replaceChildren();
@@ -486,11 +1010,15 @@
             siteIndexEl.hidden = false;
           };
 
+          let requestedBookLoadGen = 0;
+
           const loadRequestedBook = async (slug) => {
+            const loadGen = ++requestedBookLoadGen;
             clearTimers();
             countdownEl.textContent = '';
             const headers = {};
             const token = await getOptionalOwnerToken();
+            if (loadGen !== requestedBookLoadGen) return;
             if (token) headers.Authorization = `Bearer ${token}`;
 
             try {
@@ -500,6 +1028,7 @@
                 cache: 'no-store',
               });
               const data = await res.json().catch(() => null);
+              if (loadGen !== requestedBookLoadGen) return;
               if (!res.ok || !data) {
                 showNotice([`${slug} is not available.`]);
                 return;
@@ -594,12 +1123,17 @@
           };
 
           const loadSiteIndex = async () => {
+            if (isEditingNotice) return;
             clearTimers();
             countdownEl.textContent = '';
             try {
+              const headers = {};
+              const token = await getOptionalOwnerToken();
+              if (token) headers.Authorization = `Bearer ${token}`;
               const res = await fetch(`${getWorkerUrl()}/site-index`, {
                 method: 'GET',
                 cache: 'no-store',
+                headers,
               });
               if (!res.ok) {
                 await loadFallbackIndex();
@@ -609,6 +1143,9 @@
               if (!data || !data.mode) {
                 await loadFallbackIndex();
                 return;
+              }
+              if (typeof data.isOwner === 'boolean') {
+                isIndexOwner = data.isOwner;
               }
 
               if (data.mode === 'book' && typeof data.bookHtml === 'string' && data.bookHtml.trim()) {
@@ -623,7 +1160,12 @@
               if (data.mode === 'countdown') {
                 const title = data.title || data.slug || 'altcomics';
                 document.title = 'altcomics';
-                showNotice([formatReleaseNotice(title, data.releaseAt)]);
+                currentCountdownNotice = {
+                  title,
+                  releaseAt: data.releaseAt || '',
+                  timedNoticeHtml: typeof data.timedNoticeHtml === 'string' ? data.timedNoticeHtml : '',
+                };
+                renderCountdownNoticeView();
                 const releaseMs = Date.parse(data.releaseAt || '');
                 if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
                   startCountdownTick(releaseMs, () => void loadSiteIndex());
@@ -633,6 +1175,8 @@
                 return;
               }
 
+              currentCountdownNotice = null;
+              hideNoticeControls();
               await renderClassicIndex(data.issues || [], data.hiddenSlugs || []);
             } catch (_) {
               await loadFallbackIndex();
@@ -685,23 +1229,50 @@
             const cloud = window.BookApp && window.BookApp.cloud;
             if (requestedBookSlug && cloud && typeof cloud.init === 'function') {
               let initialFired = false;
-              cloud.init(() => {
+              let lastAuthUid = null;
+              cloud.init((authState) => {
+                const user = authState && 'user' in authState ? authState.user : authState;
+                const nextUid = user && user.emailVerified ? user.uid : '';
                 if (!initialFired) {
                   initialFired = true;
+                  lastAuthUid = nextUid;
                   run();
-                } else {
+                } else if (nextUid !== lastAuthUid) {
+                  lastAuthUid = nextUid;
                   run();
                 }
               });
               setTimeout(() => {
                 if (!initialFired) {
                   initialFired = true;
+                  lastAuthUid = '';
                   run();
                 }
               }, 900);
             } else {
               run();
             }
+          };
+
+          const startBackgroundOwnerAuth = () => {
+            const cloud = window.BookApp && window.BookApp.cloud;
+            if (!cloud || typeof cloud.init !== 'function') return;
+            let lastUid = null;
+            cloud.init(async (authState) => {
+              const user = authState && 'user' in authState ? authState.user : authState;
+              const nextUid = user && user.emailVerified ? user.uid : '';
+              if (nextUid === lastUid) return;
+              lastUid = nextUid;
+              if (!nextUid) {
+                isIndexOwner = false;
+                if (isEditingNotice) exitNoticeEditMode();
+                else renderNoticeControls();
+                return;
+              }
+              if (!isEditingNotice) {
+                await loadSiteIndex();
+              }
+            });
           };
 
           if (mode === 'share' || requestedBookSlug) {
@@ -712,11 +1283,15 @@
             document.body.appendChild(fbScript);
           } else {
             startSite();
+            const fbScript = document.createElement('script');
+            fbScript.src = './firebase.js';
+            fbScript.onload = startBackgroundOwnerAuth;
+            document.body.appendChild(fbScript);
           }
           return;
         }
 
-        for (const id of ['timed-countdown', 'timed-notice', 'timed-books', 'site-index']) {
+        for (const id of ['timed-countdown', 'timed-notice', 'timed-notice-controls', 'timed-books', 'site-index']) {
           const node = document.getElementById(id);
           if (node) node.remove();
         }
@@ -783,6 +1358,10 @@
             './editor/ui.js',
             './editor/media.js',
             './editor/classes.js',
+            './editor/publishing.js',
+            './editor/trash.js',
+            './editor/backups-shares.js',
+            './editor/sync.js',
             './editor/zoom.js',
             './editor.js',
           ]);

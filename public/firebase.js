@@ -575,8 +575,8 @@
   }
 
   async function saveWorkspaceToR2({ booksHtml, classesHtml, storageHtml, trashHtml, colorScheme }) {
-    const cleanBooksHtml = truncateString(booksHtml, LIMITS.R2_BOOKS_HTML_MAX);
-    const cleanClassesHtml = truncateString(classesHtml, LIMITS.R2_CLASSES_HTML_MAX);
+    const cleanBooksHtml = truncateHtml(booksHtml, LIMITS.R2_BOOKS_HTML_MAX);
+    const cleanClassesHtml = truncateHtml(classesHtml, LIMITS.R2_CLASSES_HTML_MAX);
     const cleanStorageHtml = truncateHtml(storageHtml, LIMITS.R2_STORAGE_HTML_MAX);
     const cleanTrashHtml = truncateHtml(trashHtml, LIMITS.R2_TRASH_HTML_MAX);
     const cleanScheme = normalizeColorScheme(colorScheme);

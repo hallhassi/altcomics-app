@@ -621,47 +621,6 @@ body.has-ungroupable-selection .ungroupbtn {
   color: Canvas;
 }
 
-.publish-form {
-  display: none;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
-}
-
-.publish-form.open {
-  display: flex;
-}
-
-.publish-actions {
-  display: flex;
-  flex-direction: row;
-  align-items: stretch;
-  gap: 0;
-}
-
-.publish-actions > [role="button"] {
-  flex: 1 1 auto;
-  justify-content: center;
-  outline: 1px solid rgba(128, 128, 128, 0.5);
-  outline-offset: -0.5px;
-}
-
-.publish-slug {
-  width: 100%;
-  min-width: 150px;
-  padding: 4px 6px;
-  border: none;
-  outline: 1px solid rgba(128, 128, 128, 0.5);
-  outline-offset: -0.5px;
-  background: Canvas;
-  color: inherit;
-  font-family: monospace;
-  font-size: 12px;
-  box-sizing: border-box;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
 .book {
   display: none;
   width: 100%;
@@ -1090,6 +1049,7 @@ body.mode-book:not(.storage-open):not(.trash-open):not(.backups-open):not(.share
 
 body.mode-book .books {
   --book-sig-width: var(--book-sig-width-draft, 80px);
+  --book-meta-reserve: clamp(184px, 30vh, 224px);
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 80px;
@@ -1105,8 +1065,8 @@ body.mode-book .books {
   scroll-snap-type: x mandatory;
   touch-action: pan-x;
   -webkit-overflow-scrolling: touch;
-  gap: calc(var(--outer-pad-x, 40px) * 2 + 24px);
-  padding: 36px calc(50vw - 40px) calc(var(--bottom-dock-height, 0px) + 168px) calc(50vw - 40px);
+  gap: max(112px, calc(var(--outer-pad-x, 40px) * 2 + 24px));
+  padding: 36px calc(50vw - 40px) calc(var(--bottom-dock-height, 0px) + var(--book-meta-reserve)) calc(50vw - 40px);
 }
 
 body.mode-book .books.wheel-scrolling {
@@ -1128,8 +1088,8 @@ body.mode-book .book {
   width: 80px;
   min-width: 80px;
   max-width: 80px;
-  height: calc(100vh - var(--bottom-dock-height, 0px) - 204px);
-  height: calc(var(--stable-vh, 100svh) - var(--bottom-dock-height, 0px) - 204px);
+  height: calc(100vh - var(--bottom-dock-height, 0px) - 36px - var(--book-meta-reserve));
+  height: calc(var(--stable-vh, 100svh) - var(--bottom-dock-height, 0px) - 36px - var(--book-meta-reserve));
   overflow: visible;
   padding: 0;
   box-sizing: border-box;
@@ -1205,10 +1165,17 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   align-items: center;
   gap: 3px;
   position: absolute;
-  top: calc(100% + var(--outer-pad-y, 12px) + 6px);
+  top: calc(100% + var(--outer-pad-y, 12px) + 4px);
   left: 50%;
   transform: translateX(-50%);
-  width: 152px;
+  width: 176px;
+  max-height: calc(var(--book-meta-reserve, 224px) - var(--outer-pad-y, 12px) - 10px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding-bottom: 4px;
+  box-sizing: border-box;
   font-family: monospace;
   font-size: 11px;
   line-height: 1.3;
@@ -1219,7 +1186,7 @@ body.mode-book:not(.share-preview) .book > .book-meta {
 
 .book-meta-title {
   width: 100%;
-  max-width: 120px;
+  max-width: 140px;
   padding: 1px 4px;
   border: none;
   border-bottom: 1px solid transparent;
@@ -1240,9 +1207,10 @@ body.mode-book:not(.share-preview) .book > .book-meta {
 
 .book-meta-description {
   width: 100%;
-  max-width: 144px;
+  max-width: 168px;
   min-height: 18px;
-  max-height: 62px;
+  max-height: 48px;
+  flex: 0 0 auto;
   padding: 2px 4px;
   border: none;
   border-bottom: 1px solid transparent;
@@ -1268,8 +1236,7 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   border-bottom-color: rgba(128, 128, 128, 0.6);
 }
 
-.book-meta-status,
-.book-meta-countdown {
+.book-meta-status {
   font-size: 10px;
   opacity: 0.72;
   white-space: nowrap;
@@ -1308,25 +1275,6 @@ body.mode-book:not(.share-preview) .book > .book-meta {
 .book-meta-btn.disabled {
   opacity: 0.4;
   pointer-events: none;
-}
-
-.book-meta-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  margin-top: 2px;
-}
-
-.book-meta-panel[hidden] {
-  display: none;
-}
-
-.book-meta-options {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
 }
 
 body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped) {
@@ -1607,7 +1555,8 @@ body.before-first.mode-page .before-first-anchor {
   box-sizing: border-box;
 }
 
-.userclass.writeable {
+.userclass.writeable,
+.newclass.writeable {
   cursor: default;
   padding: 4px 8px;
 }
@@ -2289,11 +2238,7 @@ body.shares-open .shares {
 .share-preview .kevinbutton,
 .share-preview .backupsbutton,
 .share-preview .sharesbutton,
-.share-preview .publishedbutton,
-.share-preview .privatebutton,
-.share-preview .url,
-.share-preview .publish,
-.share-preview .publish-form {
+.share-preview .url {
   display: none;
 }
 

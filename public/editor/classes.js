@@ -64,7 +64,6 @@
     ];
 
     let activeClassName = null;
-    let toggleCycle = { cls: null, key: '', step: 0 };
 
     function getClassColorForIndex(idx) {
       if (idx < CLASS_COLOR_PALETTE.length) {
@@ -87,10 +86,6 @@
       const pills = getUserClassElements();
       const idx = pills.findIndex((p) => p.dataset && p.dataset.className === cls);
       return getClassColorForIndex(idx >= 0 ? idx + 1 : 1);
-    }
-
-    function resetToggleCycle() {
-      toggleCycle = { cls: null, key: '', step: 0 };
     }
 
     function createNewClassDiv() {
@@ -178,7 +173,6 @@
             : null;
       const changed = activeClassName !== resolved;
       activeClassName = resolved;
-      resetToggleCycle();
       document.body.classList.toggle('class-mode', Boolean(activeClassName));
       syncClassSelectionUI();
       if (changed && typeof onClassModeChange === 'function') {
@@ -339,38 +333,186 @@
       sizeKvInput(keyInput);
       sizeKvInput(valInput);
 
-      const handleInput = (e) => {
-        sizeKvInput(e.target);
+      const syncLiveEditorCss = () => {
         const liveCss = readUserClassEditorCss(el);
         el.dataset.cssText = liveCss;
-        syncUserClassStyles();
+        if (el.classList.contains('userclass')) {
+          syncUserClassStyles();
+        }
+      };
+
+      const splitPairChunk = (chunk) => {
+        const trimmed = String(chunk || '').trim();
+        const colonIdx = trimmed.indexOf(':');
+        if (colonIdx === -1) {
+          return { key: trimmed, val: '', hadColon: false };
+        }
+        return {
+          key: trimmed.slice(0, colonIdx).trim(),
+          val: trimmed.slice(colonIdx + 1).trim(),
+          hadColon: true,
+        };
+      };
+
+      const insertNextRow = (afterRow, initialKey = '', initialVal = '', focusVal = false) => {
+        const nextRow = createClassKvRow(el, initialKey, initialVal);
+        afterRow.after(nextRow);
+        const focusTarget = focusVal
+          ? nextRow.querySelector('.class-kv-val')
+          : nextRow.querySelector('.class-kv-key');
+        if (focusTarget) {
+          focusTarget.focus();
+          const len = focusTarget.value.length;
+          try {
+            focusTarget.setSelectionRange(len, len);
+          } catch (_) {}
+        }
+        return nextRow;
+      };
+
+      const handleInput = (e) => {
+        const target = e.target;
+        const raw = target.value;
+
+        // Handle ';' (mobile keyboards, IME, or pasted multi-declaration CSS) -> start new key:value line(s)
+        if (raw.includes(';')) {
+          const parts = raw.split(';');
+          const firstPart = parts[0];
+          if (target === keyInput && firstPart.includes(':')) {
+            const parsedFirst = splitPairChunk(firstPart);
+            keyInput.value = parsedFirst.key;
+            if (parsedFirst.val) {
+              valInput.value = valInput.value ? `${parsedFirst.val} ${valInput.value}` : parsedFirst.val;
+            }
+          } else {
+            target.value = firstPart;
+          }
+          sizeKvInput(keyInput);
+          sizeKvInput(valInput);
+
+          let anchorRow = row;
+          let lastTargetRow = null;
+          let lastHadColon = false;
+          for (let i = 1; i < parts.length; i++) {
+            const parsed = splitPairChunk(parts[i]);
+            if (i < parts.length - 1 && !parsed.key && !parsed.val) continue;
+            anchorRow = createClassKvRow(el, parsed.key, parsed.val);
+            if (lastTargetRow) lastTargetRow.after(anchorRow);
+            else row.after(anchorRow);
+            lastTargetRow = anchorRow;
+            lastHadColon = parsed.hadColon;
+          }
+          syncLiveEditorCss();
+          if (lastTargetRow) {
+            const focusEl = lastHadColon
+              ? lastTargetRow.querySelector('.class-kv-val')
+              : lastTargetRow.querySelector('.class-kv-key');
+            if (focusEl) {
+              focusEl.focus();
+              const len = focusEl.value.length;
+              try {
+                focusEl.setSelectionRange(len, len);
+              } catch (_) {}
+            }
+          }
+          return;
+        }
+
+        // Handle ':' typed/pasted in property input -> jump to value input
+        if (target === keyInput && raw.includes(':')) {
+          const colonIdx = raw.indexOf(':');
+          const before = raw.slice(0, colonIdx).trim();
+          const after = raw.slice(colonIdx + 1).trimStart();
+          keyInput.value = before;
+          if (after) {
+            valInput.value = valInput.value ? `${after}${valInput.value}` : after;
+          }
+          sizeKvInput(keyInput);
+          sizeKvInput(valInput);
+          syncLiveEditorCss();
+          valInput.focus();
+          const len = after.length;
+          try {
+            valInput.setSelectionRange(len, len);
+          } catch (_) {}
+          return;
+        }
+
+        sizeKvInput(target);
+        syncLiveEditorCss();
       };
       keyInput.addEventListener('input', handleInput);
       valInput.addEventListener('input', handleInput);
 
       const handleKeyDown = (e) => {
+        const mod = e.ctrlKey || e.metaKey || e.altKey;
+        if (e.key === ';' && !mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const target = e.target;
+          const start = typeof target.selectionStart === 'number' ? target.selectionStart : target.value.length;
+          const end = typeof target.selectionEnd === 'number' ? target.selectionEnd : target.value.length;
+          const before = target.value.slice(0, start);
+          const after = target.value.slice(end);
+          target.value = before;
+          sizeKvInput(target);
+          const parsedAfter = splitPairChunk(after);
+          const list = el.querySelector('.class-kv-list');
+          if (list) {
+            insertNextRow(row, parsedAfter.key, parsedAfter.val, parsedAfter.hadColon);
+          }
+          syncLiveEditorCss();
+          return;
+        }
+        if (e.key === ':' && e.target === keyInput && !mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const start = typeof keyInput.selectionStart === 'number' ? keyInput.selectionStart : keyInput.value.length;
+          const end = typeof keyInput.selectionEnd === 'number' ? keyInput.selectionEnd : keyInput.value.length;
+          const before = keyInput.value.slice(0, start);
+          const after = keyInput.value.slice(end).trimStart();
+          keyInput.value = before;
+          if (after) {
+            valInput.value = valInput.value ? `${after}${valInput.value}` : after;
+          }
+          sizeKvInput(keyInput);
+          sizeKvInput(valInput);
+          syncLiveEditorCss();
+          valInput.focus();
+          try {
+            valInput.setSelectionRange(after.length, after.length);
+          } catch (_) {}
+          return;
+        }
         if (e.key === 'Enter' && e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
           const list = el.querySelector('.class-kv-list');
           if (list) {
-            const nextRow = createClassKvRow(el, '', '');
-            row.after(nextRow);
-            const nextKey = nextRow.querySelector('.class-kv-key');
-            if (nextKey) nextKey.focus();
+            insertNextRow(row, '', '');
           }
           return;
         }
         if (e.key === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
-          finishEditingClass(el, { cancel: false });
+          finishEditingClass(el, { applyToCurrentIfNoSelection: true, cancel: false });
           return;
         }
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
           finishEditingClass(el, { cancel: true });
+          return;
+        }
+        if (e.key === 'Backspace' && e.target === valInput && !valInput.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          keyInput.focus();
+          const len = keyInput.value.length;
+          try {
+            keyInput.setSelectionRange(len, len);
+          } catch (_) {}
           return;
         }
         if (e.key === 'Backspace' && e.target === keyInput && !keyInput.value && !valInput.value) {
@@ -382,8 +524,7 @@
             row.remove();
             const focusEl = prevRow && prevRow.querySelector('.class-kv-val');
             if (focusEl) focusEl.focus();
-            el.dataset.cssText = readUserClassEditorCss(el);
-            syncUserClassStyles();
+            syncLiveEditorCss();
           }
         }
       };
@@ -395,9 +536,11 @@
     }
 
     function expandUserClassEl(el) {
-      if (!el || !el.classList.contains('userclass')) return;
-      const full =
-        typeof el.dataset.cssText === 'string' && el.dataset.cssText.trim()
+      if (!el || (!el.classList.contains('userclass') && !el.classList.contains('newclass'))) return;
+      const isNew = el.classList.contains('newclass');
+      const full = isNew
+        ? ''
+        : typeof el.dataset.cssText === 'string' && el.dataset.cssText.trim()
           ? el.dataset.cssText.trim()
           : readEditableCssText(el);
       el.dataset.cssText = full;
@@ -415,9 +558,17 @@
     }
 
     function collapseUserClassEl(el) {
-      if (!el || !el.classList.contains('userclass')) return;
+      if (!el) return;
       const writableEl = getWritableEl();
       if (el === writableEl || el.classList.contains('writeable')) return;
+      if (el.classList.contains('newclass')) {
+        delete el.dataset.cssText;
+        delete el.dataset.editSelector;
+        delete el.dataset.editOriginalCss;
+        el.replaceChildren();
+        return;
+      }
+      if (!el.classList.contains('userclass')) return;
       const full =
         typeof el.dataset.cssText === 'string'
           ? el.dataset.cssText.trim()
@@ -606,21 +757,6 @@
       }
       for (const sub of subs) {
         collectEffectiveLeaves(sub, cls, targetInfo, out);
-      }
-    }
-
-    function invertSubtreeLeaves(el, cls, targetInfo) {
-      if (!el || !cls) return;
-      const leaves = [];
-      collectEffectiveLeaves(el, cls, targetInfo, leaves);
-      clearDescendantClassMarks(el, cls);
-      setDirectClassState(el, cls, false);
-      for (const leaf of leaves) {
-        if (leaf.el === el) {
-          setDirectClassState(el, cls, !leaf.cur);
-        } else if (!leaf.cur) {
-          leaf.el.classList.add(cls);
-        }
       }
     }
 
@@ -1061,12 +1197,59 @@
       }
     }
 
+    const PROTECTED_BOOK_SCOPE = ':is(.published, .private)';
+    const UNPROTECTED_BOOK_SCOPE = ':not(.published):not(.private)';
+
+    function isProtectedBook(bookEl) {
+      if (!bookEl || !bookEl.classList || !bookEl.classList.contains('book')) return false;
+      if (bookEl.classList.contains('published') || bookEl.classList.contains('private')) {
+        return true;
+      }
+      const st = bookEl.dataset && bookEl.dataset.bookStatus;
+      return st === 'published' || st === 'private';
+    }
+
+    function isClassUsedInBook(bookEl, cls) {
+      if (!bookEl || !cls) return false;
+      const notCls = getNotClassName(cls);
+      if (bookEl.classList.contains(cls) || bookEl.classList.contains(notCls)) return true;
+      return Boolean(bookEl.querySelector(`.${CSS.escape(cls)}, .${CSS.escape(notCls)}`));
+    }
+
+    function isClassUsedByProtectedBook(cls) {
+      if (!cls) return false;
+      const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      return allBooks.some((b) => isProtectedBook(b) && isClassUsedInBook(b, cls));
+    }
+
+    function getPublishedClassesCss(bookEl = null) {
+      const writableEl = getWritableEl();
+      const rules = [];
+      for (const el of getUserClassElements()) {
+        const cls = el.dataset.className;
+        if (!cls) continue;
+        if (bookEl && !isClassUsedInBook(bookEl, cls)) continue;
+        const isEditing = el === writableEl || el.classList.contains('writeable');
+        const hasOrig = typeof el.dataset.editOriginalCss === 'string';
+        const rawCss =
+          isEditing && hasOrig && isClassUsedByProtectedBook(cls)
+            ? el.dataset.editOriginalCss.trim()
+            : getUserClassFullCss(el);
+        if (rawCss) {
+          const compiled = compileUserClassCss(cls, rawCss);
+          if (compiled) rules.push(compiled);
+        }
+      }
+      return rules.join('\n\n');
+    }
+
     function syncUserClassStyles() {
       const writableEl = getWritableEl();
       const rules = [];
       for (const el of getUserClassElements()) {
         const cls = el.dataset.className;
-        if (el === writableEl || el.classList.contains('writeable')) {
+        const isEditing = el === writableEl || el.classList.contains('writeable');
+        if (isEditing) {
           el.dataset.cssText = readUserClassEditorCss(el);
         } else if (typeof el.dataset.cssText !== 'string') {
           el.dataset.cssText = readEditableCssText(el);
@@ -1075,9 +1258,26 @@
           el.textContent = shortenClassCss(el.dataset.cssText);
         }
         const css = getUserClassFullCss(el);
-        if (cls && css) {
-          const compiled = compileUserClassCss(cls, css);
-          if (compiled) rules.push(compiled);
+        if (cls) {
+          const hasOrig = typeof el.dataset.editOriginalCss === 'string';
+          if (isEditing && hasOrig && isClassUsedByProtectedBook(cls)) {
+            const origCss = el.dataset.editOriginalCss.trim();
+            if (origCss) {
+              const compiledProtected = compileUserClassCss(cls, origCss, {
+                bookScope: PROTECTED_BOOK_SCOPE,
+              });
+              if (compiledProtected) rules.push(compiledProtected);
+            }
+            if (css) {
+              const compiledUnprotected = compileUserClassCss(cls, css, {
+                bookScope: UNPROTECTED_BOOK_SCOPE,
+              });
+              if (compiledUnprotected) rules.push(compiledUnprotected);
+            }
+          } else if (css) {
+            const compiled = compileUserClassCss(cls, css);
+            if (compiled) rules.push(compiled);
+          }
         }
       }
       userClassesStyle.textContent = rules.join('\n\n');
@@ -1176,20 +1376,6 @@
       return getToggleTargetsForActiveClass().length > 0;
     }
 
-    function makeTargetListKey(cls, targets) {
-      return cls + '::' + targets.map((t) => {
-        const parts = [];
-        let cur = t;
-        while (cur && cur !== booksContainer) {
-          const parent = cur.parentElement;
-          const idx = parent ? Array.prototype.indexOf.call(parent.children, cur) : -1;
-          parts.push(idx);
-          cur = parent;
-        }
-        return `${getNodeLevel(t)}:${parts.join('.')}`;
-      }).join('|');
-    }
-
     function toggleActiveClassOnElements(rawTargets = null, overrideClassName = null) {
       const cls = overrideClassName || getActiveClassName();
       if (!cls || isOverlayOpen()) return false;
@@ -1254,7 +1440,6 @@
         syncClassMatchHighlights();
       });
 
-      resetToggleCycle();
       return true;
     }
 
@@ -1290,13 +1475,27 @@
     }
 
     function removeUserClassEverywhere(className) {
-      if (!className) return;
+      if (!className) return { removedFromBooks: false, canRemovePill: true };
       const notCls = getNotClassName(className);
       const sel = `.${CSS.escape(className)}, .${CSS.escape(notCls)}`;
-      booksContainer.querySelectorAll(sel).forEach((el) => el.classList.remove(className, notCls));
-      if (activeClassName === className) {
+      let removedFromBooks = false;
+      const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      for (const bookEl of allBooks) {
+        if (isProtectedBook(bookEl)) continue;
+        if (bookEl.classList.contains(className) || bookEl.classList.contains(notCls)) {
+          bookEl.classList.remove(className, notCls);
+          removedFromBooks = true;
+        }
+        bookEl.querySelectorAll(sel).forEach((el) => {
+          el.classList.remove(className, notCls);
+          removedFromBooks = true;
+        });
+      }
+      const canRemovePill = !isClassUsedByProtectedBook(className);
+      if (activeClassName === className && canRemovePill) {
         exitClassMode();
       }
+      return { removedFromBooks, canRemovePill };
     }
 
     function ensureClassPillExists(className, css) {
@@ -1340,7 +1539,10 @@
                 : '';
           setWritable(null);
           if (isNew) {
-            activeClass.textContent = '';
+            delete activeClass.dataset.cssText;
+            delete activeClass.dataset.editSelector;
+            delete activeClass.dataset.editOriginalCss;
+            activeClass.replaceChildren();
             activeClass.contentEditable = 'false';
           } else {
             activeClass.dataset.cssText = originalCss;
@@ -1357,8 +1559,12 @@
           if (sel) sel.removeAllRanges();
           return false;
         }
-        let fullCss = isNew ? readEditableCssText(activeClass) : readUserClassEditorCss(activeClass);
-        const empty = isNew ? isContentEmpty(activeClass) || !fullCss : !fullCss;
+        const originalCss =
+          typeof activeClass.dataset.editOriginalCss === 'string'
+            ? activeClass.dataset.editOriginalCss.trim()
+            : '';
+        let fullCss = readUserClassEditorCss(activeClass);
+        const empty = !fullCss;
         delete activeClass.dataset.editOriginalCss;
         setWritable(null);
         if (isNew) {
@@ -1387,7 +1593,9 @@
                 : generateUserClassName();
               createdName = className;
               if (existingMatch) {
-                activeClass.textContent = '';
+                delete activeClass.dataset.cssText;
+                delete activeClass.dataset.editSelector;
+                activeClass.replaceChildren();
               } else {
                 activeClass.classList.remove('newclass');
                 activeClass.classList.add('userclass');
@@ -1414,33 +1622,119 @@
               setActiveClassMode(createdName);
             }
           } else {
-            activeClass.textContent = '';
+            delete activeClass.dataset.cssText;
+            delete activeClass.dataset.editSelector;
+            activeClass.replaceChildren();
             activeClass.contentEditable = 'false';
           }
         } else if (!empty && fullCss) {
           const editedCls = activeClass.dataset.className;
-          recordChange(() => {
-            activeClass.dataset.cssText = fullCss;
-            activeClass.contentEditable = 'false';
-            collapseUserClassEl(activeClass);
-            if (editedCls) {
-              const editedTargetInfo = getClassTargetInfo(fullCss);
+          const isProtectedClass = Boolean(editedCls && isClassUsedByProtectedBook(editedCls));
+          const oldKey = getCanonicalClassCssKey(originalCss);
+          const newKey = getCanonicalClassCssKey(fullCss);
+          const cssChanged = oldKey || newKey ? oldKey !== newKey : fullCss !== originalCss;
+
+          if (isProtectedClass && cssChanged) {
+            // Copy-on-write: keep original class intact for published/private books,
+            // and fork (or reuse) a separate class for non-published books.
+            let forkedCls = null;
+            recordChange(() => {
+              activeClass.dataset.cssText = originalCss;
+              activeClass.contentEditable = 'false';
+              collapseUserClassEl(activeClass);
+
+              const existingMatch = newKey
+                ? getUserClassElements().find(
+                    (p) =>
+                      p !== activeClass &&
+                      p.dataset.className &&
+                      getCanonicalClassCssKey(getUserClassFullCss(p)) === newKey
+                  )
+                : null;
+
+              if (existingMatch) {
+                forkedCls = existingMatch.dataset.className;
+              } else {
+                forkedCls = generateUserClassName();
+                const forkedPill = document.createElement('div');
+                forkedPill.className = 'userclass';
+                forkedPill.dataset.className = forkedCls;
+                forkedPill.contentEditable = 'false';
+                forkedPill.dataset.cssText = fullCss;
+                forkedPill.textContent = shortenClassCss(fullCss);
+                activeClass.after(forkedPill);
+              }
+
+              const oldTargetInfo = getClassTargetInfo(originalCss);
+              const newTargetInfo = getClassTargetInfo(fullCss);
+              const notEditedCls = getNotClassName(editedCls);
+              const notForkedCls = getNotClassName(forkedCls);
+              const editedSel = `.${CSS.escape(editedCls)}, .${CSS.escape(notEditedCls)}`;
               const allBooks =
                 typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+
               for (const b of allBooks) {
-                hoistClassInBook(b, editedCls, editedTargetInfo);
+                if (isProtectedBook(b) || !isClassUsedInBook(b, editedCls)) continue;
+                // Canonicalize to positive-only before swapping so no conflicting not- marks remain
+                hoistClassInBook(b, editedCls, oldTargetInfo);
+                if (b.classList.contains(editedCls)) {
+                  b.classList.remove(editedCls, notEditedCls, notForkedCls);
+                  b.classList.add(forkedCls);
+                } else if (b.classList.contains(notEditedCls)) {
+                  b.classList.remove(notEditedCls);
+                }
+                b.querySelectorAll(editedSel).forEach((node) => {
+                  const hadOn = node.classList.contains(editedCls);
+                  node.classList.remove(editedCls, notEditedCls);
+                  if (hadOn) {
+                    node.classList.remove(notForkedCls);
+                    node.classList.add(forkedCls);
+                  }
+                });
+                hoistClassInBook(b, forkedCls, newTargetInfo);
               }
+
               collapseDuplicateClasses(allBooks);
+              syncUserClassStyles();
+            });
+            if (forkedCls && activeClassName === editedCls) {
+              setActiveClassMode(forkedCls);
             }
-            syncUserClassStyles();
-          });
+          } else {
+            recordChange(() => {
+              activeClass.dataset.cssText = isProtectedClass ? originalCss || fullCss : fullCss;
+              activeClass.contentEditable = 'false';
+              collapseUserClassEl(activeClass);
+              if (editedCls) {
+                const editedTargetInfo = getClassTargetInfo(activeClass.dataset.cssText);
+                const allBooks =
+                  typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+                for (const b of allBooks) {
+                  if (isProtectedBook(b)) continue;
+                  hoistClassInBook(b, editedCls, editedTargetInfo);
+                }
+                collapseDuplicateClasses(allBooks);
+              }
+              syncUserClassStyles();
+            });
+          }
         } else {
           const clsName = activeClass.dataset.className;
-          recordChange(() => {
-            removeUserClassEverywhere(clsName);
-            activeClass.remove();
-            syncUserClassStyles();
-          });
+          if (clsName && isClassUsedByProtectedBook(clsName)) {
+            recordChange(() => {
+              activeClass.dataset.cssText = originalCss;
+              activeClass.contentEditable = 'false';
+              collapseUserClassEl(activeClass);
+              removeUserClassEverywhere(clsName);
+              syncUserClassStyles();
+            });
+          } else {
+            recordChange(() => {
+              removeUserClassEverywhere(clsName);
+              activeClass.remove();
+              syncUserClassStyles();
+            });
+          }
         }
         if (document.activeElement && activeClass.contains(document.activeElement)) {
           document.activeElement.blur();
@@ -1783,6 +2077,7 @@
         if (!cls) continue;
         normalizeCandidates.add(cls);
         if (cls === pageNumCls) continue;
+        if (isClassUsedByProtectedBook(cls)) continue;
         const fullCss = getUserClassFullCss(pill);
         if (!fullCss) continue;
 
@@ -1792,6 +2087,7 @@
           if (legacyWrap.onlyImg || legacyWrap.onlyP) {
             // Preserve exact per-element membership before removing element-type filter
             for (const bookEl of allBooks) {
+              if (isProtectedBook(bookEl)) continue;
               const matchedLeaves = [];
               for (const page of getBookPages(bookEl)) {
                 for (const child of getPageEditableChildren(page)) {
@@ -1822,6 +2118,7 @@
         const targetInfo = getClassTargetInfoForName(cls);
         const targetBooks = specificBooks && !didMigrate ? books : allBooks;
         for (const bookEl of targetBooks) {
+          if (isProtectedBook(bookEl)) continue;
           if (hoistClassInBook(bookEl, cls, targetInfo)) {
             didMigrate = true;
           }
@@ -1888,7 +2185,9 @@
       for (const group of byKey.values()) {
         if (group.length < 2) continue;
         const keepPill =
-          group.find((p) => p.dataset.className === PAGE_NUMBER_CLASS) || group[0];
+          group.find((p) => p.dataset.className === PAGE_NUMBER_CLASS) ||
+          group.find((p) => isClassUsedByProtectedBook(p.dataset.className)) ||
+          group[0];
         const keepCls = keepPill.dataset.className;
         const keepTargetInfo = getClassTargetInfo(getUserClassFullCss(keepPill));
 
@@ -1900,11 +2199,14 @@
             merged = true;
             continue;
           }
+          // Never remove or alter a class pill referenced by a published/private book
+          if (isClassUsedByProtectedBook(dupCls)) continue;
           const notDupCls = getNotClassName(dupCls);
           const dupSel = `.${CSS.escape(dupCls)}, .${CSS.escape(notDupCls)}`;
           const dupTargetInfo = getClassTargetInfo(getUserClassFullCss(dupPill));
 
           for (const bookEl of allBooks) {
+            if (isProtectedBook(bookEl)) continue;
             // Ensure dupCls is positive-only before transferring its marks
             if (
               bookEl.classList.contains(notDupCls) ||
@@ -1933,6 +2235,7 @@
         }
 
         for (const bookEl of allBooks) {
+          if (isProtectedBook(bookEl)) continue;
           hoistClassInBook(bookEl, keepCls, keepTargetInfo);
         }
       }
@@ -1959,7 +2262,6 @@
       exitClassMode,
       getCycleableClasses,
       cycleClassMode,
-      resetToggleCycle,
       generateUserClassName,
       ensureNewClass,
       readUserClassEditorCss,
@@ -1984,6 +2286,9 @@
       canToggleActiveClass,
       toggleActiveClassOnElements,
       syncClassSelectionUI,
+      isProtectedBook,
+      isClassUsedByProtectedBook,
+      getPublishedClassesCss,
       removeUserClassEverywhere,
       ensureClassPillExists,
       finishEditingClass,

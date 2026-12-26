@@ -38,6 +38,7 @@
     avif: 'image/avif',
     ico: 'image/x-icon',
     apng: 'image/apng',
+    png: 'image/png',
     pnj: 'image/png',
   };
 
@@ -155,7 +156,7 @@
       this.microThumbUrlCache = new Map();
       this.microThumbUrlPromises = new Map();
       this.r2FetchPromises = new Map();
-      this.r2FetchFailedUrls = new Set();
+      this.r2FetchFailedUrls = new Map();
       this.r2FetchActive = 0;
       this.r2FetchQueue = [];
       this.r2UploadPromises = new Map();
@@ -192,7 +193,10 @@
             if (!db.objectStoreNames.contains(IMG_STORE_NAME)) db.createObjectStore(IMG_STORE_NAME);
           };
           req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
+          req.onerror = () => {
+            this.dbPromise = null;
+            reject(req.error);
+          };
         });
       }
       return this.dbPromise;
@@ -320,6 +324,28 @@
         });
       };
 
+      const evictDeletedCaches = () => {
+        const suffix = `/${cleanKey}`;
+        const evictMap = (map, revoke = false) => {
+          if (!map) return;
+          for (const [k, v] of Array.from(map.entries())) {
+            if (k.startsWith(R2_CACHE_PREFIX) && k.endsWith(suffix)) {
+              if (revoke && typeof v === 'string' && v.startsWith('blob:')) {
+                try {
+                  URL.revokeObjectURL(v);
+                } catch (_) {}
+              }
+              map.delete(k);
+            }
+          }
+        };
+        evictMap(this.recentImgTimestamps, false);
+        evictMap(this.blobMemoryCache, false);
+        evictMap(this.blobUrlCache, true);
+        evictMap(this.thumbUrlCache, true);
+        evictMap(this.microThumbUrlCache, true);
+      };
+
       try {
         let res = await attemptDelete(false);
         if (!res) return false;
@@ -335,25 +361,7 @@
         }
 
         if (res.ok || res.status === 404) {
-          const suffix = `/${cleanKey}`;
-          const evictMap = (map, revoke = false) => {
-            if (!map) return;
-            for (const [k, v] of Array.from(map.entries())) {
-              if (k.startsWith(R2_CACHE_PREFIX) && k.endsWith(suffix)) {
-                if (revoke && typeof v === 'string' && v.startsWith('blob:')) {
-                  try {
-                    URL.revokeObjectURL(v);
-                  } catch (_) {}
-                }
-                map.delete(k);
-              }
-            }
-          };
-          evictMap(this.recentImgTimestamps, false);
-          evictMap(this.blobMemoryCache, false);
-          evictMap(this.blobUrlCache, true);
-          evictMap(this.thumbUrlCache, true);
-          evictMap(this.microThumbUrlCache, true);
+          evictDeletedCaches();
           return true;
         }
 
@@ -369,6 +377,7 @@
           await new Promise((resolve) => setTimeout(resolve, 350));
           const retryRes = await attemptDelete(false);
           if (retryRes && (retryRes.ok || retryRes.status === 404)) {
+            evictDeletedCaches();
             emitNetworkState(true);
             return true;
           }
@@ -581,6 +590,25 @@
         headers: {
           Authorization: `Bearer ${token}`,
         },
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Load book failed (${res.status})`);
+      }
+      return data;
+    }
+
+    async fetchPublicBook(slug) {
+      const headers = {};
+      try {
+        const token = await this.getWorkerAuthToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      } catch (_) {}
+      const res = await fetch(`${getWorkerBaseUrl()}/public-book/${encodeURIComponent(slug)}`, {
+        method: 'GET',
+        headers,
       });
 
       emitNetworkState(true);
@@ -998,7 +1026,9 @@
       const existing = await this.getBlob(cacheId);
       if (existing) return existing;
 
-      if (isBrowserOffline() || this.r2FetchFailedUrls.has(rawUrl)) return null;
+      const failedAt = this.r2FetchFailedUrls.get(rawUrl) || 0;
+      if (isBrowserOffline() || (failedAt && Date.now() - failedAt < 60_000)) return null;
+      if (failedAt) this.r2FetchFailedUrls.delete(rawUrl);
       if (this.r2FetchPromises.has(cacheId)) return this.r2FetchPromises.get(cacheId);
 
       const promise = this.runWithR2FetchSlot(async () => {
@@ -1034,9 +1064,10 @@
           }
 
           if (!blob) {
-            if (!isBrowserOffline()) this.r2FetchFailedUrls.add(rawUrl);
+            if (!isBrowserOffline()) this.r2FetchFailedUrls.set(rawUrl, Date.now());
             return null;
           }
+          this.r2FetchFailedUrls.delete(rawUrl);
 
           const db = await this.openDB();
           await new Promise((resolve) => {

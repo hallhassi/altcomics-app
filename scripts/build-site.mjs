@@ -35,7 +35,11 @@ function escapeHtml(str) {
 }
 
 export function stripScriptTags(html) {
-  return String(html || '').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  return String(html || '')
+    .replace(/<(script|iframe|object|embed|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|iframe|object|embed|link|meta|base)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+(href|src|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]+)/gi, '');
 }
 
 export function renderTopLevelHtml(

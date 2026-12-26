@@ -7,6 +7,10 @@
     createEditorUI,
     createEditorMedia,
     createEditorClasses,
+    createEditorPublishing,
+    createEditorTrashR2,
+    createEditorBackupsShares,
+    createEditorCloudSync,
     attachEditorZoom,
   } = window.BookApp;
   const {
@@ -97,12 +101,6 @@
     pdfBtn,
     darkModeBtn,
     shareBtn,
-    publishBtn,
-    publishForm,
-    publishSlugInput,
-    publishSubmitBtn,
-    publishTimedBtn,
-    publishPrivateBtn,
     authBtn,
     undoBtn,
     redoBtn,
@@ -175,8 +173,6 @@
     sharesList,
   } = ui;
 
-  let emptyTrashBusy = false;
-
   // Editor state
   let selectedEl = null;
   let selectedEls = [];
@@ -232,13 +228,8 @@
   let history = [];
   let historyIndex = 0;
   let saveTimer = null;
-  let cloudSyncTimer = null;
-  let isApplyingCloudState = false;
   let localBootDone = false;
-  let syncedUid = null;
-  let syncingUid = null;
   let pdfExporting = false;
-  let shareBusy = false;
 
   let viewMode = 'book';
   const OUTER_PAD_Y = 12;
@@ -333,7 +324,6 @@
     setActiveClassMode,
     exitClassMode,
     cycleClassMode,
-    resetToggleCycle,
     generateUserClassName,
     ensureNewClass,
     readUserClassEditorCss,
@@ -354,6 +344,8 @@
     canToggleActiveClass,
     toggleActiveClassOnElements,
     syncClassSelectionUI,
+    isClassUsedByProtectedBook,
+    getPublishedClassesCss,
     removeUserClassEverywhere,
     ensureClassPillExists,
     finishEditingClass,
@@ -444,6 +436,231 @@
       convertSelectedPagesToSpreads();
       syncSpreadToggleUI();
     },
+  });
+
+  const {
+    syncTimedBookShelves,
+    getPublishedSnapshotsStore,
+    recordPublishedBookSnapshot,
+    getPublishedBookSnapshot,
+    applyPublishedSnapshotToBook,
+    discardPublishedBookChanges,
+    snapshotBookSyncedSignatures,
+    getSlugForBook,
+    flushBookMetaInputs,
+    pushBookStateToWorker,
+    scheduleStagedAutoSync,
+    trackPublishedAndStagedBookEdits,
+    isBookInActiveTimedWindow,
+    syncBookMetaUI,
+    syncAllBookMetaUI,
+    syncRemoteBookStatusesFromWorker,
+    mergeClassesFromCss,
+    buildPublishedBookElementFromHtml,
+    syncPublishedBooksFromGitHub,
+  } = createEditorPublishing({
+    ui,
+    storage,
+    cloud,
+    inertDoc,
+    isSharePreview,
+    getBookSystemClasses: () => BOOK_SYSTEM_CLASSES,
+    getIsOffline: () => getIsOffline(),
+    getIsApplyingCloudState: () => getIsApplyingCloudState(),
+    getLocalBootDone: () => localBootDone,
+    getBooks: () => getBooks(),
+    getBookStatus: (b) => getBookStatus(b),
+    setBookStatus: (b, st) => setBookStatus(b, st),
+    getBookTitle: (b) => getBookTitle(b),
+    getBookDescription: (b) => getBookDescription(b),
+    normalizeBookDescription: (raw) => normalizeBookDescription(raw),
+    parseYYMMDDWindow: (title) => parseYYMMDDWindow(title),
+    getCustomClasses: (el, sys) => getCustomClasses(el, sys),
+    getPublishedClassesCss: (b) => getPublishedClassesCss(b),
+    parseHtmlForLiveDom: (html) => parseHtmlForLiveDom(html),
+    migrateLegacyInputDivs: (root) => migrateLegacyInputDivs(root),
+    migrateLegacySpreadImages: (root) => migrateLegacySpreadImages(root),
+    migrateLegacySpreadsToPages: (root) => migrateLegacySpreadsToPages(root),
+    migrateLegacyPageNumbers: (root) => migrateLegacyPageNumbers(root),
+    migrateLegacyClassesAndPageNumbers: (books) => migrateLegacyClassesAndPageNumbers(books),
+    buildFlattenedBookElement: (b, opts) => buildFlattenedBookElement(b, opts),
+    createSignature: (isNew) => createSignature(isNew),
+    ensureAllBooksValid: () => ensureAllBooksValid(),
+    ensureNewClass: () => ensureNewClass(),
+    ensureClassPillExists: (cls, css) => ensureClassPillExists(cls, css),
+    syncBookPageLayout: (b) => syncBookPageLayout(b),
+    syncStorageFromBooks: () => syncStorageFromBooks(),
+    syncUserClassStyles: () => syncUserClassStyles(),
+    syncBookButtons: () => syncBookButtons(),
+    syncViewModeButtons: () => syncViewModeButtons(),
+    setCurrentSignature: (...args) => setCurrentSignature(...args),
+    isBookMode: () => isBookMode(),
+    setCurrentBook: (b) => setCurrentBook(b),
+    scrollBookCenteredHorizontalInstant: (b) => scrollBookCenteredHorizontalInstant(b),
+    recordChange: (...args) => recordChange(...args),
+    replaceCurrentSnapshot: (opts) => replaceCurrentSnapshot(opts),
+    scheduleSaveToDB: () => scheduleSaveToDB(),
+  });
+
+  const {
+    isEmptyTrashBusy,
+    shouldImportR2ForUser,
+    resetR2UserState,
+    permanentlyDeleteTrashedImages,
+    importR2ImagesIntoStorage,
+    setR2TooltipText,
+    refreshR2Usage,
+    startR2Polling,
+    stopR2Polling,
+  } = createEditorTrashR2({
+    ui,
+    storage,
+    cloud,
+    inertDoc,
+    isSharePreview,
+    getIsOffline: () => getIsOffline(),
+    getHistory: () => history,
+    getClipboardPool: () => clipboardPool,
+    getSelectedEls: () => selectedEls,
+    getPublishedSnapshotsStore: () => getPublishedSnapshotsStore(),
+    recordChange: (...args) => recordChange(...args),
+    clearSelectionKeepCursor: () => clearSelectionKeepCursor(),
+    setSelected: (...args) => setSelected(...args),
+    setOverlayCursor: (...args) => setOverlayCursor(...args),
+    clearSaveTimer: () => {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+    },
+    saveToDB: () => saveToDB(),
+    flushCloudSync: () => flushCloudSync(),
+    syncSelectionActionsUI: () => syncSelectionActionsUI(),
+    createImgElement: (...args) => createImgElement(...args),
+    syncStorageShelfFilter: () => syncStorageShelfFilter(),
+    hydrateVisibleTrayImages: (container) => hydrateVisibleTrayImages(container),
+    replaceCurrentSnapshot: (opts) => replaceCurrentSnapshot(opts),
+  });
+
+  const {
+    isShareBusy,
+    getShareTarget,
+    closeBackupsOverlay,
+    closeSharesOverlay,
+  } = createEditorBackupsShares({
+    ui,
+    storage,
+    cloud,
+    isSharePreview,
+    getIsOffline: () => getIsOffline(),
+    getBookSystemClasses: () => BOOK_SYSTEM_CLASSES,
+    getSignatureSystemClasses: () => SIGNATURE_SYSTEM_CLASSES,
+    isSigMode: () => isSigMode(),
+    getSelectedElementsInDomOrder: () => getSelectedElementsInDomOrder(),
+    getCurrentBook: () => getCurrentBook(),
+    getCurrentGroupItem: (b) => getCurrentGroupItem(b),
+    getCurrentSignature: (b) => getCurrentSignature(b),
+    getRealSignatures: (b) => getRealSignatures(b),
+    getRealPages: (el) => getRealPages(el),
+    getVisibleBooks: () => getVisibleBooks(),
+    flushBookMetaInputs: (b) => flushBookMetaInputs(b),
+    buildFlattenedBookElement: (b, opts) => buildFlattenedBookElement(b, opts),
+    parseYYMMDDWindow: (title) => parseYYMMDDWindow(title),
+    getBookTitle: (b) => getBookTitle(b),
+    getBookStatus: (b) => getBookStatus(b),
+    isBookInActiveTimedWindow: (b) => isBookInActiveTimedWindow(b),
+    cloneCleanElement: (el) => cloneCleanElement(el),
+    getCustomClasses: (el, sys) => getCustomClasses(el, sys),
+    hasLeadingSpread: (pages) => hasLeadingSpread(pages),
+    migrateLegacyPageNumbers: (root) => migrateLegacyPageNumbers(root),
+    migrateLegacyInputDivs: (root) => migrateLegacyInputDivs(root),
+    migrateLegacySpreadImages: (root) => migrateLegacySpreadImages(root),
+    migrateLegacySpreadsToPages: (root) => migrateLegacySpreadsToPages(root),
+    getPublishedClassesCss: (b) => getPublishedClassesCss(b),
+    replaceCurrentSnapshot: (opts) => replaceCurrentSnapshot(opts),
+    syncViewModeButtons: () => syncViewModeButtons(),
+    setCurrentSignature: (...args) => setCurrentSignature(...args),
+    isLocalWorkspaceMeaningful: () => isLocalWorkspaceMeaningful(),
+    buildCurrentWorkspacePayload: () => buildCurrentWorkspacePayload(),
+    setIsApplyingCloudState: (v) => setIsApplyingCloudState(v),
+    setColorScheme: (scheme) => setColorScheme(scheme),
+    applySnapshot: (...args) => applySnapshot(...args),
+    resetHistoryToCurrent: () => {
+      history = [makeSnapshot()];
+      historyIndex = 0;
+    },
+    saveToDB: () => saveToDB(),
+    clearLocalCloudDirty: () => clearLocalCloudDirty(),
+    setSyncedUid: (uid) => setSyncedUid(uid),
+    flushCloudSync: () => flushCloudSync(),
+    closeTopMenu: () => closeTopMenu(),
+    closeStorageClassFilter: () => closeStorageClassFilter(),
+    discardPendingNewSignatures: () => discardPendingNewSignatures(),
+    setWritable: (el) => setWritable(el),
+    setSelected: (...args) => setSelected(...args),
+    parseHtmlForLiveDom: (html) => parseHtmlForLiveDom(html),
+    layoutPages: (sig, pages) => layoutPages(sig, pages),
+    recordChange: (...args) => recordChange(...args),
+    mergeClassesFromCss: (css) => mergeClassesFromCss(css),
+    applyActiveShelfClass: (b) => applyActiveShelfClass(b),
+    createSignature: (isNew) => createSignature(isNew),
+    createBook: (...args) => createBook(...args),
+    isPristineNewSignature: (sig) => isPristineNewSignature(sig),
+    ensureTrailingSignature: (b) => ensureTrailingSignature(b),
+    setViewMode: (...args) => setViewMode(...args),
+    scheduleCloudSync: (immediate) => scheduleCloudSync(immediate),
+  });
+
+  const {
+    getIsOffline,
+    getIsApplyingCloudState,
+    setIsApplyingCloudState,
+    setSyncedUid,
+    hasPendingCloudSyncTimer,
+    markLocalCloudDirty,
+    clearLocalCloudDirty,
+    isLocalWorkspaceMeaningful,
+    flushCloudSync,
+    scheduleCloudSync,
+    syncWithCloudOnSignIn,
+    start: startCloudSync,
+  } = createEditorCloudSync({
+    ui,
+    storage,
+    cloud,
+    inertDoc,
+    isSharePreview,
+    getLocalBootDone: () => localBootDone,
+    isShareBusy: () => isShareBusy(),
+    setR2TooltipText: (txt) => setR2TooltipText(txt),
+    buildCurrentWorkspacePayload: () => buildCurrentWorkspacePayload(),
+    getBooks: () => getBooks(),
+    getSignatures: (b) => getSignatures(b),
+    isPristineEmptyPagesContainer: (el) => isPristineEmptyPagesContainer(el),
+    syncStorageFromBooks: () => syncStorageFromBooks(),
+    replaceCurrentSnapshot: (opts) => replaceCurrentSnapshot(opts),
+    getSavedColorScheme: () => getSavedColorScheme(),
+    setColorScheme: (scheme) => setColorScheme(scheme),
+    applySnapshot: (...args) => applySnapshot(...args),
+    resetHistoryToCurrent: () => {
+      history = [makeSnapshot()];
+      historyIndex = 0;
+    },
+    saveToDB: () => saveToDB(),
+    isOverlayOpen: () => isOverlayOpen(),
+    setViewMode: (...args) => setViewMode(...args),
+    determineInitialViewMode: () => determineInitialViewMode(),
+    shouldImportR2ForUser: (uid) => shouldImportR2ForUser(uid),
+    importR2ImagesIntoStorage: (opts) => importR2ImagesIntoStorage(opts),
+    syncPublishedBooksFromGitHub: () => syncPublishedBooksFromGitHub(),
+    syncRemoteBookStatusesFromWorker: () => syncRemoteBookStatusesFromWorker(),
+    refreshR2Usage: () => refreshR2Usage(),
+    startR2Polling: () => startR2Polling(),
+    stopR2Polling: () => stopR2Polling(),
+    resetR2UserState: () => resetR2UserState(),
+    syncAllBookMetaUI: () => syncAllBookMetaUI(),
+    closeBackupsOverlay: () => closeBackupsOverlay(),
+    closeSharesOverlay: () => closeSharesOverlay(),
   });
 
   const mobileDockMedia =
@@ -559,7 +776,7 @@
     if (isSharePreview) return;
     closeNewDrawer();
     closeClassesDrawer();
-    if (!shareBusy) {
+    if (!isShareBusy()) {
       const shareTarget = getShareTarget();
       shareBtn.textContent = shareTarget && shareTarget.kind === 'signature' ? 'share group' : 'share';
     }
@@ -570,7 +787,6 @@
 
   function closeTopMenu() {
     if (!topLevel.classList.contains('menu-open')) return;
-    closePublishPrompt();
     const active = document.activeElement;
     if (active && topLevel.contains(active) && typeof active.blur === 'function') {
       active.blur();
@@ -651,7 +867,6 @@
     });
     topLevel.addEventListener('mouseleave', () => {
       if (!canDesktopHoverExpand()) return;
-      if (publishForm.classList.contains('open')) return;
       closeTopMenu();
     });
 
@@ -848,7 +1063,7 @@
     ctrlBtn.disabled = !canMod;
     shiftBtn.disabled = !canMod;
     selectAllBtn.disabled = !canSelectItemsInCurrentView() || isTextInsertionMode();
-    emptyTrashBtn.disabled = emptyTrashBusy || trashContainer.querySelector(':scope > img') === null;
+    emptyTrashBtn.disabled = isEmptyTrashBusy() || trashContainer.querySelector(':scope > img') === null;
     syncSpreadToggleUI();
     syncNewDrawerOptions();
   }
@@ -897,46 +1112,6 @@
     });
   }
 
-  let isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  let pendingCloudSync = false;
-  let reconnectSyncRunning = false;
-  const CLOUD_DIRTY_AT_STORAGE_KEY = 'altcomics-cloud-dirty-at';
-
-  function getLocalCloudDirtyAt() {
-    try {
-      const raw = localStorage.getItem(CLOUD_DIRTY_AT_STORAGE_KEY);
-      const num = raw ? Number(raw) : 0;
-      return Number.isFinite(num) && num > 0 ? num : 0;
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  function markLocalCloudDirty() {
-    if (isSharePreview || isApplyingCloudState) return;
-    try {
-      localStorage.setItem(CLOUD_DIRTY_AT_STORAGE_KEY, String(Date.now()));
-    } catch (_) {}
-  }
-
-  function clearLocalCloudDirty() {
-    try {
-      localStorage.removeItem(CLOUD_DIRTY_AT_STORAGE_KEY);
-    } catch (_) {}
-  }
-
-  function setOfflineState(offline) {
-    const next = Boolean(offline);
-    const changed = next !== isOffline;
-    isOffline = next;
-    document.body.classList.toggle('offline', isOffline);
-    if (!shareBusy) shareBtn.disabled = isOffline;
-    if (isOffline && r2Stats.style.display !== 'none') {
-      setR2TooltipText('offline');
-    }
-    return changed;
-  }
-
   function buildCurrentWorkspacePayload() {
     return {
       booksHtml: getCleanBooksHTML(),
@@ -945,69 +1120,6 @@
       trashHtml: getCleanTrashHTML(),
       colorScheme: colorSchemeMeta.content,
     };
-  }
-
-  function flushCloudSync() {
-    if (cloudSyncTimer) {
-      clearTimeout(cloudSyncTimer);
-      cloudSyncTimer = null;
-    }
-    const currentUser = cloud ? cloud.getCurrentUser() : null;
-    if (isSharePreview || isApplyingCloudState || !currentUser || syncedUid !== currentUser.uid) {
-      return;
-    }
-    if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      pendingCloudSync = true;
-      setOfflineState(true);
-      return;
-    }
-    const syncStartedAt = Date.now();
-    const payload = buildCurrentWorkspacePayload();
-    return cloud
-      .saveWorkspace(payload)
-      .then((didSave) => {
-        pendingCloudSync = false;
-        if (getLocalCloudDirtyAt() <= syncStartedAt) {
-          clearLocalCloudDirty();
-        }
-        if (isOffline) setOfflineState(false);
-        if (didSave && isLocalWorkspaceMeaningful() && typeof cloud.maybeSaveAutoRevision === 'function') {
-          cloud.maybeSaveAutoRevision(payload).catch(() => {});
-        }
-      })
-      .catch((err) => {
-        const code = err && err.code;
-        if (
-          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-          code === 'unavailable' ||
-          code === 'failed-precondition'
-        ) {
-          pendingCloudSync = true;
-          setOfflineState(true);
-        }
-      });
-  }
-
-  function scheduleCloudSync(immediate = false) {
-    const currentUser = cloud ? cloud.getCurrentUser() : null;
-    if (isSharePreview || isApplyingCloudState || !currentUser || syncedUid !== currentUser.uid) {
-      return;
-    }
-    if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      pendingCloudSync = true;
-      setOfflineState(true);
-      return;
-    }
-    if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
-    if (immediate) {
-      cloudSyncTimer = null;
-      flushCloudSync();
-      return;
-    }
-    cloudSyncTimer = setTimeout(() => {
-      cloudSyncTimer = null;
-      flushCloudSync();
-    }, 2500);
   }
 
   function scheduleSaveToDB() {
@@ -1275,20 +1387,10 @@
     return getBooks().flatMap((b) => getSignatures(b));
   }
 
-  function getAllRealSignatures() {
-    return getBooks().flatMap((b) => getRealSignatures(b));
-  }
-
   function resolveOwnerSignature(el) {
     if (!el) return null;
     if (el.classList && el.classList.contains('signature')) return el;
     return el.closest ? el.closest('.signature') : null;
-  }
-
-  function resolveOwnerBook(el) {
-    if (!el) return null;
-    if (el.classList && el.classList.contains('book')) return el;
-    return el.closest ? el.closest('.book') : null;
   }
 
   function getRealPages(containerEl) {
@@ -1419,9 +1521,8 @@
     const vpH = getStableViewportHeight();
     const dockH =
       parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bottom-dock-height')) || 0;
-    // Book container: 80px wide, height = 100svh - dockH - 72px (36px top + 36px bottom space)
-    // Outer padding ring lives outside the book box (no internal padding/border baked into dimensions).
-    const bookInnerH = Math.max(80, vpH - dockH - 186);
+    const metaReserve = Math.min(224, Math.max(184, vpH * 0.3));
+    const bookInnerH = Math.max(80, vpH - dockH - 36 - metaReserve);
     const bookInnerW = 80;
     const sigBorderPadX = 6; // 2px padding * 2 + 1px border * 2
     const sigBorderPadY = 6; // 2px padding * 2 + 1px border * 2
@@ -1482,19 +1583,6 @@
     syncOuterPaddingVars();
   }
 
-  function getOuterPadForRect(rect) {
-    const h = rect && rect.height > 0 ? rect.height : 0;
-    const scale = isPageMode() ? getCustomZoomScale() : 1;
-    return { x: Math.round(h * 0.1), y: Math.round(OUTER_PAD_Y * scale) };
-  }
-
-  function isPointInExpandedRect(x, y, rect, pad) {
-    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
-    const px = pad ? pad.x : 0;
-    const py = pad ? pad.y : 0;
-    return x >= rect.left - px && x <= rect.right + px && y >= rect.top - py && y <= rect.bottom + py;
-  }
-
   function syncOuterPaddingVars() {
     if (!document.documentElement) return;
     const vpW = (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 800;
@@ -1507,7 +1595,8 @@
 
     let padX = OUTER_PAD_Y;
     if (isBookMode()) {
-      const bookH = Math.max(80, vpH - dockH - 72);
+      const metaReserve = Math.min(224, Math.max(184, vpH * 0.3));
+      const bookH = Math.max(80, vpH - dockH - 36 - metaReserve);
       padX = Math.round(bookH * 0.1);
     } else if (isGroupMode()) {
       if (curBook) {
@@ -2054,27 +2143,6 @@
 
   const YYMMDD_RE = /^(\d{2})(\d{2})(\d{2})$/;
 
-  function getTodayYYMMDD() {
-    try {
-      const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'America/Chicago',
-        year: '2-digit',
-        month: '2-digit',
-        day: '2-digit',
-      }).formatToParts(new Date());
-      const yy = parts.find((p) => p.type === 'year')?.value || '26';
-      const mm = parts.find((p) => p.type === 'month')?.value || '01';
-      const dd = parts.find((p) => p.type === 'day')?.value || '01';
-      return `${yy}${mm}${dd}`;
-    } catch (_) {
-      const d = new Date();
-      const yy = String(d.getFullYear()).slice(-2);
-      const mm = String(d.getMonth() + 1).padStart(2, '0');
-      const dd = String(d.getDate()).padStart(2, '0');
-      return `${yy}${mm}${dd}`;
-    }
-  }
-
   function chicagoMidnightPlusOneSecMs(year, month, day) {
     // Find exact UTC ms corresponding to YYYY-MM-DD 00:00:01 in America/Chicago (handles CST & CDT)
     const approxUtc = Date.UTC(year, month - 1, day, 6, 0, 1);
@@ -2488,39 +2556,10 @@
     return true;
   }
 
-  const BOOK_SHELVES = {
-    home: { bodyClass: null, className: null },
-  };
-
-  function isPublishedView() {
-    return false;
-  }
-
-  function isPrivateView() {
-    return false;
-  }
-
-  let lastBookShelf = 'home';
   let storageReturnState = null;
-
-  function isBookShelfLocation(loc) {
-    return loc === 'home';
-  }
-
-  function getBookShelfKey() {
-    return 'home';
-  }
-
-  function getActiveBookShelf() {
-    return 'home';
-  }
 
   function getStorageScopeShelf() {
     return 'home';
-  }
-
-  function applyShelfBodyClasses() {
-    document.body.classList.remove('published-open', 'private-open');
   }
 
   let storageKevinActive = false;
@@ -2631,7 +2670,6 @@
   function captureStorageReturnState() {
     if (isOverlayOpen()) return;
     saveCurrentModeMemory();
-    lastBookShelf = 'home';
     const curBook = getCurrentBook();
     const curSig = curBook ? getCurrentSignature(curBook) : null;
     const curItem = curBook ? getCurrentGroupItem(curBook) : null;
@@ -2657,11 +2695,9 @@
 
   function closeStorageToSavedView() {
     saveCurrentStorageViewMemory();
-    lastBookShelf = 'home';
     setOverlayCursor(null);
     closeStorageClassFilter();
     document.body.classList.remove('storage-open', 'trash-open', 'backups-open', 'shares-open');
-    applyShelfBodyClasses();
 
     const savedReturn = storageReturnState;
     const targetMode =
@@ -2799,14 +2835,6 @@
 
   function isBookMode() {
     return viewMode === 'book';
-  }
-
-  function getViewModeDisplayName(mode = viewMode) {
-    if (mode === 'book') return 'book';
-    if (mode === 'layout' || mode === 'group') return 'layout';
-    if (mode === 'spread' || mode === 'elements') return 'spread';
-    if (mode === 'page') return 'page';
-    return 'book';
   }
 
   function getAvailableViewModes() {
@@ -2990,29 +3018,6 @@
         el.scrollIntoView({ inline: 'center', block: 'nearest' });
       } catch (__) {}
     }
-  }
-
-  function scrollAdjacentSpreadInstant(container, delta) {
-    const spreads = getViewportVisualGroups(container).filter((pages) => {
-      const r = getVisualSpreadRect(pages);
-      return Boolean(r && r.height > 0);
-    });
-    if (spreads.length === 0) return;
-    const currentPages = getCurrentSpreadPagesInView(container);
-    const firstCur = currentPages[0] || null;
-    const curIdx = firstCur ? spreads.findIndex((g) => g.includes(firstCur)) : 0;
-    const safeCurIdx = curIdx >= 0 ? curIdx : 0;
-    if (delta > 0 && safeCurIdx === 0) {
-      const r0 = getVisualSpreadRect(spreads[0]);
-      if (r0 && r0.top >= (window.innerHeight || 800) * 0.65) {
-        scrollSpreadPagesIntoViewInstant(spreads[0]);
-        return;
-      }
-    }
-    const nextIdx = Math.max(0, Math.min(spreads.length - 1, safeCurIdx + delta));
-    const nextPages = spreads[nextIdx];
-    if (!nextPages) return;
-    scrollSpreadPagesIntoViewInstant(nextPages);
   }
 
   function getBeforeFirstAnchors() {
@@ -3600,7 +3605,6 @@
 
     closeStorageClassFilter();
     document.body.classList.remove('storage-open');
-    applyShelfBodyClasses(lastBookShelf);
     storageReturnState = null;
     unloadTrayImages(storageContainer);
     syncViewModeButtons();
@@ -3880,7 +3884,6 @@
     markProgrammaticScroll(240);
     locationSwitcher.classList.remove('open');
     closeTopMenu();
-    closePublishPrompt();
     closeNewDrawer();
     closeClassesDrawer();
     closeStorageClassFilter();
@@ -5411,25 +5414,6 @@
     });
   }
 
-  function scrollToSignatureInstant(sigEl) {
-    if (!sigEl) return;
-    setCurrentSignature(sigEl);
-    if (isBookMode()) {
-      const b = sigEl.closest('.book');
-      if (b) scrollBookCenteredHorizontalInstant(b);
-      return;
-    }
-    if (isSigMode()) {
-      scrollElementCenteredVerticalInstant(sigEl);
-      return;
-    }
-    const firstPage = getRealPages(sigEl)[0];
-    if (firstPage) {
-      scrollSpreadPagesIntoViewInstant([firstPage]);
-    }
-  }
-
-
   function syncBookButtons() {
     syncBookPageLayout();
     if (typeof syncAllBookMetaUI === 'function') {
@@ -5464,11 +5448,28 @@
       el.classList.remove('selected', 'writeable');
     });
     clone.querySelectorAll('.userclass').forEach((el) => {
-      if (typeof el.dataset.cssText === 'string') {
+      const clsName = el.dataset.className;
+      if (
+        typeof el.dataset.editOriginalCss === 'string' &&
+        clsName &&
+        isClassUsedByProtectedBook(clsName)
+      ) {
+        el.textContent = el.dataset.editOriginalCss.trim();
+        delete el.dataset.cssText;
+        delete el.dataset.editSelector;
+        delete el.dataset.editOriginalCss;
+      } else if (typeof el.dataset.cssText === 'string') {
         el.textContent = el.dataset.cssText;
         delete el.dataset.cssText;
         delete el.dataset.editSelector;
+        delete el.dataset.editOriginalCss;
       }
+    });
+    clone.querySelectorAll('.newclass').forEach((el) => {
+      el.replaceChildren();
+      delete el.dataset.cssText;
+      delete el.dataset.editSelector;
+      delete el.dataset.editOriginalCss;
     });
     clone.querySelectorAll(CLASS_ITEM_SELECTOR).forEach((el) => {
       el.contentEditable = 'false';
@@ -5977,6 +5978,9 @@
     ensureCurrentElement();
     syncHistoryButtonsUI();
     syncSelectionActionsUI();
+    if (typeof snapshotBookSyncedSignatures === 'function') {
+      snapshotBookSyncedSignatures();
+    }
     scheduleSaveToDB();
   }
 
@@ -6111,7 +6115,6 @@
 
     if (!sameElementList(selectedEls, nextEls)) {
       resetClassClickCycle();
-      resetToggleCycle();
     }
     if (lastToggleSpreadPages && !sameElementList(lastToggleSpreadPages, nextEls)) {
       lastToggleSpreadPages = null;
@@ -6220,15 +6223,12 @@
     syncSelectionActionsUI();
   }
 
-  function clearSelectionKeepCursor({ preserveToggleCycle = false } = {}) {
+  function clearSelectionKeepCursor() {
     if (selectedEls.length === 0) {
       selectionLockedForMulti = false;
       return;
     }
     resetClassClickCycle();
-    if (!preserveToggleCycle) {
-      resetToggleCycle();
-    }
     lastToggleSpreadPages = null;
     for (const prev of selectedEls) {
       prev.classList.remove('selected');
@@ -6938,26 +6938,31 @@
     }
 
     writableEl = el;
-    if (prevWritable && prevWritable !== el && prevWritable.classList.contains('userclass')) {
+    if (
+      prevWritable &&
+      prevWritable !== el &&
+      (prevWritable.classList.contains('userclass') || prevWritable.classList.contains('newclass'))
+    ) {
       collapseUserClassEl(prevWritable);
     }
 
     if (writableEl) {
-      const isExistingUserClass = writableEl.classList.contains('userclass');
-      if (isExistingUserClass) {
+      const isEditableClass =
+        writableEl.classList.contains('userclass') || writableEl.classList.contains('newclass');
+      if (isEditableClass) {
         expandUserClassEl(writableEl);
       }
       writableEl.classList.add('writeable');
-      if (writableEl.matches(INPUT_SELECTOR) || writableEl.classList.contains('newclass')) {
+      if (writableEl.matches(INPUT_SELECTOR)) {
         writableEl.contentEditable = 'true';
-      } else if (isExistingUserClass) {
+      } else if (isEditableClass) {
         writableEl.contentEditable = 'false';
       }
       const ownerSig = resolveOwnerSignature(writableEl);
       if (ownerSig && !ownerSig.classList.contains('newsignature')) {
         setCurrentSignature(ownerSig);
       }
-      if (isExistingUserClass) {
+      if (isEditableClass) {
         const firstInput =
           writableEl.querySelector('.class-kv-key') || writableEl.querySelector('.class-kv-val');
         if (firstInput) {
@@ -6990,16 +6995,6 @@
     if (preselectedEl) {
       preselectedEl.classList.remove('preselected');
       preselectedEl = null;
-    }
-  }
-
-  function setPreselected(el) {
-    clearPreselected();
-    if (!el || el === writableEl) return;
-    if (!selectedEls.includes(el) && !el.classList.contains('selected')) {
-      preselectedEl = el;
-      preselectedEls = [el];
-      el.classList.add('preselected');
     }
   }
 
@@ -7354,8 +7349,7 @@
             locationSwitcher.contains(topEl) ||
             topLevel.contains(topEl) ||
             toolsContainer.contains(topEl) ||
-            bottomDock.contains(topEl) ||
-            publishForm.contains(topEl))
+            bottomDock.contains(topEl))
       );
     };
     const canDropOnBackground = () =>
@@ -8785,12 +8779,18 @@
 
     if (targets.every((t) => t.classList.contains('userclass') && classesContainer.contains(t))) {
       setSelected(null);
+      let anyChanged = false;
       for (const t of targets) {
-        removeUserClassEverywhere(t.dataset.className);
-        t.remove();
+        const res = removeUserClassEverywhere(t.dataset.className);
+        if (res && res.canRemovePill) {
+          t.remove();
+          anyChanged = true;
+        } else if (res && res.removedFromBooks) {
+          anyChanged = true;
+        }
       }
       syncUserClassStyles();
-      return { removed: true };
+      return { removed: anyChanged };
     }
 
     if (targets.every((t) => t.classList.contains('book'))) {
@@ -11172,10 +11172,6 @@
     return false;
   }
 
-  function stepNavigate(delta, extend = false) {
-    navigateActiveView('high', delta, extend);
-  }
-
   function moveToAdjacentPageChild(currentEl, direction) {
     const page = currentEl.closest && currentEl.closest('.page:not(.ghost)');
     if (!page || !booksContainer.contains(page)) return false;
@@ -11466,1449 +11462,6 @@
     return;
   }
 
-  authBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    if (!cloud) return;
-    authBtn.disabled = true;
-    try {
-      if (!cloudInitDone) {
-        await initCloud();
-      }
-      if (cloud.getCurrentUser()) {
-        await flushCloudSync();
-        await cloud.signOut();
-      } else if (cloudInitDone) {
-        await cloud.signIn();
-      }
-    } catch (err) {
-      const code = err && err.code;
-      if (
-        code !== 'auth/popup-closed-by-user' &&
-        code !== 'auth/cancelled-popup-request' &&
-        code !== 'offline'
-      ) {
-        console.error('Auth error:', err);
-      }
-    } finally {
-      authBtn.disabled = false;
-    }
-  });
-
-  function getShareTarget() {
-    if (isSigMode()) {
-      for (const el of getSelectedElementsInDomOrder()) {
-        if (
-          el.classList.contains('signature') &&
-          !el.classList.contains('newsignature') &&
-          !el.classList.contains('pending-new-sig') &&
-          booksContainer.contains(el)
-        ) {
-          return { kind: 'signature', sigEl: el };
-        }
-      }
-      const curBookInLayout = getCurrentBook();
-      if (curBookInLayout) {
-        const curItem = getCurrentGroupItem(curBookInLayout);
-        if (
-          curItem &&
-          curItem.classList.contains('signature') &&
-          !curItem.classList.contains('ungrouped') &&
-          !curItem.classList.contains('newsignature') &&
-          !curItem.classList.contains('pending-new-sig')
-        ) {
-          return { kind: 'signature', sigEl: curItem };
-        }
-        const curSig = getCurrentSignature(curBookInLayout);
-        if (
-          curSig &&
-          !curSig.classList.contains('ungrouped') &&
-          !curSig.classList.contains('newsignature') &&
-          !curSig.classList.contains('pending-new-sig')
-        ) {
-          return { kind: 'signature', sigEl: curSig };
-        }
-      }
-    }
-
-    for (const el of getSelectedElementsInDomOrder()) {
-      if (
-        el.classList.contains('signature') &&
-        !el.classList.contains('newsignature') &&
-        !el.classList.contains('pending-new-sig') &&
-        booksContainer.contains(el)
-      ) {
-        return { kind: 'signature', sigEl: el };
-      }
-      if (el.classList.contains('book') && booksContainer.contains(el)) {
-        const realSigs = getRealSignatures(el).filter((s) => !s.classList.contains('pending-new-sig'));
-        if (realSigs.length > 0) return { kind: 'book', bookEl: el };
-      }
-    }
-
-    const curBook = getCurrentBook();
-    if (curBook) {
-      const realSigs = getRealSignatures(curBook).filter((s) => !s.classList.contains('pending-new-sig'));
-      if (realSigs.length > 0) return { kind: 'book', bookEl: curBook };
-    }
-    return null;
-  }
-
-  function getSelectedBookForPublish() {
-    for (const el of getSelectedElementsInDomOrder()) {
-      const b = el.classList.contains('book') ? el : el.closest && el.closest('.book');
-      if (b && booksContainer.contains(b)) {
-        const realSigs = getRealSignatures(b).filter((s) => !s.classList.contains('pending-new-sig'));
-        if (realSigs.length > 0) return b;
-      }
-    }
-    const curBook = getCurrentBook();
-    if (!curBook) return null;
-    const realSigs = getRealSignatures(curBook).filter((s) => !s.classList.contains('pending-new-sig'));
-    return realSigs.length > 0 ? curBook : null;
-  }
-
-  shareBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    if (!cloud || !cloud.getCurrentUser() || shareBusy) return;
-
-    const target = getShareTarget();
-    if (!target) return;
-
-    shareBusy = true;
-    shareBtn.disabled = true;
-    shareBtn.textContent = '...';
-
-    try {
-      let sourceEl;
-      let bookClone;
-      if (target.kind === 'book') {
-        sourceEl = target.bookEl;
-        flushBookMetaInputs(sourceEl);
-        await storage.uploadLocalImagesInRoot(sourceEl);
-        bookClone = buildFlattenedBookElement(sourceEl, {
-          includeSignatureMarkers: true,
-          forPublish: true,
-        });
-        if (!bookClone) return;
-        const win = parseYYMMDDWindow(getBookTitle(sourceEl));
-        const releaseAt = sourceEl.dataset.timedRelease || (win ? win.releaseIso : '');
-        const expiresAt = sourceEl.dataset.timedExpires || (win ? win.expiresIso : '');
-        if (releaseAt && expiresAt) {
-          bookClone.dataset.timedRelease = releaseAt;
-          bookClone.dataset.timedExpires = expiresAt;
-        }
-        const st = getBookStatus(sourceEl);
-        const isPerm =
-          sourceEl.dataset.bookPermanent === '1' ||
-          (st === 'published' && !isBookInActiveTimedWindow(sourceEl));
-        if (isPerm) {
-          bookClone.dataset.bookPermanent = '1';
-        }
-      } else {
-        sourceEl = target.sigEl;
-        await storage.uploadLocalImagesInRoot(sourceEl);
-        bookClone = cloneCleanElement(sourceEl);
-        const parentBook = sourceEl.closest('.book');
-        const bookCustom = parentBook ? getCustomClasses(parentBook, BOOK_SYSTEM_CLASSES) : [];
-        const sigCustom = getCustomClasses(sourceEl, SIGNATURE_SYSTEM_CLASSES);
-        const sigStartsAsSpread = hasLeadingSpread(getRealPages(sourceEl));
-        bookClone.className = [
-          'book',
-          'currentbook',
-          ...(sigStartsAsSpread ? ['start-spread'] : []),
-          ...bookCustom,
-          ...sigCustom,
-        ].join(' ');
-        bookClone
-          .querySelectorAll(':scope > .book-meta, :scope > .new, :scope > .url, :scope > .publish, .page.ghost')
-          .forEach((n) => n.remove());
-        migrateLegacyPageNumbers(bookClone);
-        bookClone.querySelectorAll('img').forEach((img) => {
-          if (img.dataset.r2Url) {
-            const isSpread =
-              img.classList.contains('spread-left') || img.classList.contains('spread-right');
-            img.setAttribute(
-              'src',
-              storage.getPublishedDisplayUrl(img.dataset.r2Url, { spread: isSpread })
-            );
-          } else if (img.dataset.extFull || img.dataset.extThumb) {
-            img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
-          }
-          delete img.dataset.imgId;
-          delete img.dataset.r2Key;
-          delete img.dataset.r2RawFallback;
-          delete img.dataset.extThumb;
-          delete img.dataset.extFull;
-          delete img.dataset.extSource;
-          delete img.dataset.extFallbackTried;
-          delete img.dataset.filename;
-          img.removeAttribute('draggable');
-        });
-        bookClone.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
-          delete el.dataset.filenameLabel;
-        });
-      }
-
-      const ownerBook = sourceEl.classList.contains('book') ? sourceEl : sourceEl.closest('.book');
-      const bookTitleText = ownerBook ? getBookTitle(ownerBook) : '';
-      const firstInput = sourceEl.querySelector(INPUT_SELECTOR);
-      const rawTitle = firstInput ? (firstInput.textContent || '').trim() : '';
-      const title = (
-        target.kind === 'signature'
-          ? rawTitle || (bookTitleText ? `${bookTitleText} group` : 'Shared Group')
-          : bookTitleText || rawTitle || 'Untitled Book'
-      ).slice(0, 120);
-
-      const shareId = await cloud.publishShare({
-        shareId: sourceEl.dataset.shareId || null,
-        title,
-        bookHtml: bookClone.outerHTML,
-        classesCss: userClassesStyle.textContent || '',
-        colorScheme: colorSchemeMeta.content,
-      });
-
-      sourceEl.dataset.shareId = shareId;
-      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-
-      const shareUrl = `${window.location.origin}${window.location.pathname}?share=${shareId}`;
-      shareBtn.title = shareUrl;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(shareUrl);
-        }
-      } catch (_) {}
-
-      shareBtn.textContent = 'copied';
-      setTimeout(() => {
-        const nextTarget = getShareTarget();
-        shareBtn.textContent = nextTarget && nextTarget.kind === 'signature' ? 'share group' : 'share';
-      }, 1800);
-    } catch (err) {
-      console.error('Share failed:', err);
-      const nextTarget = getShareTarget();
-      shareBtn.textContent = nextTarget && nextTarget.kind === 'signature' ? 'share group' : 'share';
-    } finally {
-      shareBtn.disabled = false;
-      shareBusy = false;
-    }
-  });
-
-
-  const CHRISTMAS_RELEASE_ISO = '2026-12-25T00:00:01-06:00';
-  const CHRISTMAS_EXPIRE_ISO = '2026-12-26T00:00:01-06:00';
-  const CHRISTMAS_DEFAULT_SLUG = '261225';
-  let timedBookShelfTimer = null;
-
-  function syncTimedBookShelves({ persist = true } = {}) {
-    if (timedBookShelfTimer !== null) {
-      clearTimeout(timedBookShelfTimer);
-      timedBookShelfTimer = null;
-    }
-    if (isSharePreview) return false;
-
-    const now = Date.now();
-    let changed = false;
-    let nextTransitionMs = Infinity;
-
-    for (const b of getBooks()) {
-      const status = getBookStatus(b);
-      if (status === 'unpublished' || status === 'private') continue;
-      const releaseStr = b.dataset.timedRelease;
-      const expireStr = b.dataset.timedExpires;
-      if (!releaseStr || !expireStr) continue;
-      const releaseMs = Date.parse(releaseStr);
-      const expireMs = Date.parse(expireStr);
-      if (!Number.isFinite(releaseMs) || !Number.isFinite(expireMs) || expireMs <= releaseMs) {
-        continue;
-      }
-
-      const isPermanent = b.dataset.bookPermanent === '1';
-      if (now >= expireMs) {
-        if (isPermanent) {
-          if (status !== 'published' || b.dataset.bookCountdown === '1') {
-            setBookStatus(b, 'published');
-            delete b.dataset.bookCountdown;
-            changed = true;
-          }
-        } else {
-          if (status !== 'private' || b.dataset.bookCountdown === '1') {
-            setBookStatus(b, 'private');
-            delete b.dataset.bookCountdown;
-            changed = true;
-          }
-        }
-      } else if (now >= releaseMs) {
-        if (status !== 'published') {
-          setBookStatus(b, 'published');
-          changed = true;
-        }
-        nextTransitionMs = Math.min(nextTransitionMs, expireMs);
-      } else {
-        if (status !== 'staged') {
-          setBookStatus(b, 'staged');
-          changed = true;
-        }
-        nextTransitionMs = Math.min(nextTransitionMs, releaseMs);
-      }
-    }
-
-    if (Number.isFinite(nextTransitionMs) && nextTransitionMs > now) {
-      const delay = Math.min(Math.max(1000, nextTransitionMs - now + 250), 2147483647);
-      timedBookShelfTimer = setTimeout(() => {
-        timedBookShelfTimer = null;
-        syncTimedBookShelves({ persist: true });
-      }, delay);
-    }
-
-    if (changed) {
-      syncBookButtons();
-      syncViewModeButtons();
-      if (persist && localBootDone) {
-        replaceCurrentSnapshot({ immediateSave: true, syncCloud: true });
-      }
-    }
-    return changed;
-  }
-
-  const openBookMetaPanels = new WeakSet();
-  const bookBusySet = new WeakSet();
-  const bookLastSyncedSig = new WeakMap();
-  const stagedAutoSyncTimers = new WeakMap();
-
-  function getBookContentSignature(bookEl) {
-    if (!bookEl) return '';
-    const clone = inertDoc.importNode(bookEl, true);
-    clone.querySelectorAll(':scope > .book-meta, :scope > .signature.newsignature, :scope > .signature.pending-new-sig').forEach((n) => n.remove());
-    stripTransientClasses(clone);
-    storage.dehydrateImages(clone);
-    return `${getBookTitle(bookEl)}||${getBookDescription(bookEl)}||${clone.innerHTML}||${userClassesStyle.textContent || ''}`;
-  }
-
-  function snapshotBookSyncedSignatures() {
-    for (const b of getBooks()) {
-      const st = getBookStatus(b);
-      if (st === 'staged' || st === 'published') {
-        if (!bookLastSyncedSig.has(b)) {
-          bookLastSyncedSig.set(b, getBookContentSignature(b));
-        }
-      }
-    }
-  }
-
-  function getSlugForBook(bookEl) {
-    const raw = (getBookTitle(bookEl) || bookEl.dataset.publishSlug || '')
-      .replace(/[\r\n]+/g, '')
-      .trim()
-      .replace(/^\/+/, '')
-      .replace(/\.html?$/i, '')
-      .replace(/[^a-zA-Z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64);
-    if (!raw || !PUBLISH_SLUG_RE.test(raw) || RESERVED_PUBLISH_SLUGS.has(raw.toLowerCase())) {
-      return null;
-    }
-    return raw;
-  }
-
-  function flushBookMetaInputs(bookEl) {
-    if (!bookEl || !booksContainer.contains(bookEl)) return false;
-    const metaEl = bookEl.querySelector(':scope > .book-meta');
-    if (!metaEl) return false;
-    let changed = false;
-
-    const titleInput = metaEl.querySelector(':scope > .book-meta-title');
-    if (titleInput) {
-      const prevTitle = getBookTitle(bookEl);
-      const nextTitle = titleInput.value.replace(/[\r\n]+/g, '').trim().slice(0, 64);
-      if (nextTitle !== prevTitle) {
-        if (nextTitle) bookEl.dataset.bookTitle = nextTitle;
-        else delete bookEl.dataset.bookTitle;
-        changed = true;
-      }
-    }
-
-    const descInput = metaEl.querySelector(':scope > .book-meta-description');
-    if (descInput) {
-      const prevDesc = getBookDescription(bookEl);
-      const nextDesc = normalizeBookDescription(descInput.value);
-      if (nextDesc !== prevDesc) {
-        if (nextDesc) bookEl.dataset.bookDescription = nextDesc;
-        else delete bookEl.dataset.bookDescription;
-        changed = true;
-      }
-      descInput._initialDesc = nextDesc;
-    }
-
-    return changed;
-  }
-
-  async function pushBookStateToWorker(
-    bookEl,
-    { status, countdown, permanent, releaseAt = null, expiresAt = null, previousSlug = null, silent = false } = {}
-  ) {
-    if (!bookEl || !booksContainer.contains(bookEl)) return null;
-    flushBookMetaInputs(bookEl);
-    if (isOffline) {
-      if (!silent) syncAllBookMetaUI();
-      return null;
-    }
-    const user = cloud ? cloud.getCurrentUser() : null;
-    if (!user || !user.emailVerified) {
-      if (!silent) syncAllBookMetaUI();
-      return null;
-    }
-
-    const slug = getSlugForBook(bookEl);
-    if (!slug) return null;
-    const title = getBookTitle(bookEl) || slug;
-
-    bookBusySet.add(bookEl);
-    if (!silent) syncAllBookMetaUI();
-
-    try {
-      await storage.uploadLocalImagesInRoot(bookEl);
-      syncStorageFromBooks();
-      const flatBook = buildFlattenedBookElement(bookEl, {
-        includeSignatureMarkers: true,
-        forPublish: true,
-      });
-      if (!flatBook) return null;
-
-      const prevSlug =
-        previousSlug ||
-        (bookEl.dataset.publishSlug && bookEl.dataset.publishSlug !== slug
-          ? bookEl.dataset.publishSlug
-          : null);
-
-      const res = await storage.publishTimedBook({
-        slug,
-        title,
-        bookHtml: flatBook.outerHTML,
-        classesCss: userClassesStyle.textContent || '',
-        colorScheme: colorSchemeMeta.content,
-        status,
-        countdown: Boolean(countdown),
-        permanent: Boolean(permanent),
-        privateOnly: status === 'private',
-        releaseAt,
-        expiresAt,
-        previousSlug: prevSlug,
-      });
-
-      bookEl.dataset.publishSlug = slug;
-      delete bookEl.dataset.explicitUnpublished;
-      delete bookEl.dataset.publishedDirty;
-      if (releaseAt && expiresAt) {
-        bookEl.dataset.timedRelease = releaseAt;
-        bookEl.dataset.timedExpires = expiresAt;
-      } else {
-        delete bookEl.dataset.timedRelease;
-        delete bookEl.dataset.timedExpires;
-      }
-      if (countdown) bookEl.dataset.bookCountdown = '1';
-      else delete bookEl.dataset.bookCountdown;
-      if (permanent) bookEl.dataset.bookPermanent = '1';
-      else delete bookEl.dataset.bookPermanent;
-      setBookStatus(bookEl, status);
-
-      bookLastSyncedSig.set(bookEl, getBookContentSignature(bookEl));
-      syncTimedBookShelves({ persist: false });
-      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-      return res;
-    } catch (err) {
-      console.error('Book state sync failed:', err);
-      return null;
-    } finally {
-      bookBusySet.delete(bookEl);
-      syncAllBookMetaUI();
-    }
-  }
-
-  async function unpublishBookFromWorker(bookEl) {
-    if (!bookEl || !booksContainer.contains(bookEl)) return;
-    const slug = (bookEl.dataset.publishSlug || getSlugForBook(bookEl) || '').trim();
-    bookBusySet.add(bookEl);
-    syncAllBookMetaUI();
-
-    try {
-      const user = cloud ? cloud.getCurrentUser() : null;
-      if (!isOffline && user && user.emailVerified && slug) {
-        await storage.unpublishBook(slug);
-      }
-      setBookStatus(bookEl, 'unpublished');
-      delete bookEl.dataset.timedRelease;
-      delete bookEl.dataset.timedExpires;
-      delete bookEl.dataset.bookCountdown;
-      delete bookEl.dataset.publishedDirty;
-      bookEl.dataset.explicitUnpublished = '1';
-      openBookMetaPanels.delete(bookEl);
-      bookLastSyncedSig.delete(bookEl);
-      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-    } catch (err) {
-      console.error('Unpublish failed:', err);
-    } finally {
-      bookBusySet.delete(bookEl);
-      syncAllBookMetaUI();
-    }
-  }
-
-  function scheduleStagedAutoSync(bookEl, previousSlug = null) {
-    if (!bookEl || !booksContainer.contains(bookEl)) return;
-    if (getBookStatus(bookEl) !== 'staged') return;
-    const prevTimer = stagedAutoSyncTimers.get(bookEl);
-    if (prevTimer) clearTimeout(prevTimer);
-    const timer = setTimeout(() => {
-      stagedAutoSyncTimers.delete(bookEl);
-      if (!booksContainer.contains(bookEl) || getBookStatus(bookEl) !== 'staged') return;
-      const win = parseYYMMDDWindow(getBookTitle(bookEl));
-      const releaseAt = win ? win.releaseIso : bookEl.dataset.timedRelease || null;
-      const expiresAt = win ? win.expiresIso : bookEl.dataset.timedExpires || null;
-      if (!releaseAt || !expiresAt) return;
-      void pushBookStateToWorker(bookEl, {
-        status: 'staged',
-        countdown: bookEl.dataset.bookCountdown === '1',
-        permanent: bookEl.dataset.bookPermanent === '1',
-        releaseAt,
-        expiresAt,
-        previousSlug,
-        silent: true,
-      });
-    }, 1500);
-    stagedAutoSyncTimers.set(bookEl, timer);
-  }
-
-  function trackPublishedAndStagedBookEdits() {
-    if (isSharePreview || isApplyingCloudState) return;
-    let metaDirty = false;
-    for (const b of getBooks()) {
-      const st = getBookStatus(b);
-      if (st !== 'staged' && st !== 'published') continue;
-      const sig = getBookContentSignature(b);
-      const prev = bookLastSyncedSig.get(b);
-      if (prev === undefined) {
-        bookLastSyncedSig.set(b, sig);
-        continue;
-      }
-      if (sig === prev) continue;
-      if (st === 'staged') {
-        bookLastSyncedSig.set(b, sig);
-        scheduleStagedAutoSync(b);
-      } else if (st === 'published') {
-        if (b.dataset.publishedDirty !== '1') {
-          b.dataset.publishedDirty = '1';
-          metaDirty = true;
-        }
-      }
-    }
-    if (metaDirty) syncAllBookMetaUI();
-  }
-
-  function isBookInActiveTimedWindow(bookEl) {
-    const rel = Date.parse(bookEl.dataset.timedRelease || '');
-    const exp = Date.parse(bookEl.dataset.timedExpires || '');
-    const now = Date.now();
-    return Number.isFinite(rel) && Number.isFinite(exp) && now >= rel && now < exp;
-  }
-
-  function syncBookMetaUI(bookEl) {
-    if (!bookEl || !booksContainer.contains(bookEl) || isSharePreview) return;
-    let metaEl = bookEl.querySelector(':scope > .book-meta');
-    if (!metaEl) {
-      metaEl = document.createElement('div');
-      metaEl.className = 'book-meta';
-      const stopMeta = (e) => e.stopPropagation();
-      metaEl.addEventListener('mousedown', stopMeta);
-      metaEl.addEventListener('pointerdown', stopMeta);
-      metaEl.addEventListener('click', stopMeta);
-      metaEl.addEventListener('dblclick', stopMeta);
-      bookEl.appendChild(metaEl);
-    } else if (bookEl.lastElementChild !== metaEl) {
-      bookEl.appendChild(metaEl);
-    }
-
-    const title = getBookTitle(bookEl);
-    const status = getBookStatus(bookEl);
-    const win = parseYYMMDDWindow(title);
-    const now = Date.now();
-    const isFuture = Boolean(win && win.releaseMs > now);
-    const inActive24h = isBookInActiveTimedWindow(bookEl);
-    const isCountingDown =
-      bookEl.dataset.bookCountdown === '1' && (status === 'staged' || (status === 'published' && inActive24h));
-    const isPermanent = bookEl.dataset.bookPermanent === '1';
-    const isDirtyLive = status === 'published' && bookEl.dataset.publishedDirty === '1';
-    const isBusy = bookBusySet.has(bookEl);
-    const user = cloud ? cloud.getCurrentUser() : null;
-    const canRemote = Boolean(!isOffline && user && user.emailVerified);
-
-    let titleInput = metaEl.querySelector(':scope > .book-meta-title');
-    const titleFocused = Boolean(titleInput && document.activeElement === titleInput);
-    if (!titleInput) {
-      titleInput = document.createElement('input');
-      titleInput.type = 'text';
-      titleInput.className = 'book-meta-title';
-      titleInput.placeholder = 'YYMMDD';
-      titleInput.spellcheck = false;
-      titleInput.autocomplete = 'off';
-      titleInput.setAttribute('aria-label', 'Book title');
-      titleInput.addEventListener('keydown', (e) => {
-        e.stopPropagation();
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          titleInput.blur();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          titleInput.value = getBookTitle(bookEl);
-          titleInput.blur();
-        }
-      });
-      titleInput.addEventListener('keyup', (e) => e.stopPropagation());
-      titleInput.addEventListener('blur', () => {
-        const prevTitle = getBookTitle(bookEl);
-        const nextTitle = titleInput.value.replace(/[\r\n]+/g, '').trim().slice(0, 64);
-        if (nextTitle === prevTitle) return;
-        const prevSlug = bookEl.dataset.publishSlug || prevTitle || null;
-        recordChange(
-          () => {
-            if (nextTitle) bookEl.dataset.bookTitle = nextTitle;
-            else delete bookEl.dataset.bookTitle;
-            const st = getBookStatus(bookEl);
-            if (st === 'staged') {
-              const nextWin = parseYYMMDDWindow(nextTitle);
-              if (nextWin && nextWin.releaseMs > Date.now()) {
-                bookEl.dataset.timedRelease = nextWin.releaseIso;
-                bookEl.dataset.timedExpires = nextWin.expiresIso;
-              }
-            }
-          },
-          () => {
-            if (booksContainer.contains(bookEl)) {
-              if (getBookStatus(bookEl) === 'staged') {
-                scheduleStagedAutoSync(bookEl, prevSlug);
-              }
-              if (isBookMode()) {
-                setCurrentBook(bookEl);
-                scrollBookCenteredHorizontalInstant(bookEl);
-              }
-            }
-          }
-        );
-      });
-      metaEl.appendChild(titleInput);
-    }
-    if (!titleFocused && titleInput.value !== title) {
-      titleInput.value = title;
-    }
-
-    const description = getBookDescription(bookEl);
-    let descInput = metaEl.querySelector(':scope > .book-meta-description');
-    const descFocused = Boolean(descInput && document.activeElement === descInput);
-    const syncDescHeight = (el) => {
-      if (!el) return;
-      el.style.height = 'auto';
-      if (el.scrollHeight > 0) {
-        el.style.height = `${Math.min(el.scrollHeight, 62)}px`;
-      }
-    };
-    if (!descInput) {
-      descInput = document.createElement('textarea');
-      descInput.className = 'book-meta-description';
-      descInput.rows = 1;
-      descInput.placeholder = 'description';
-      descInput.autocomplete = 'off';
-      descInput.setAttribute('aria-label', 'Book description');
-      descInput.addEventListener('focus', () => {
-        descInput._initialDesc = getBookDescription(bookEl);
-        syncDescHeight(descInput);
-      });
-      descInput.addEventListener('input', () => {
-        syncDescHeight(descInput);
-        const liveDesc = normalizeBookDescription(descInput.value);
-        if (liveDesc) bookEl.dataset.bookDescription = liveDesc;
-        else delete bookEl.dataset.bookDescription;
-        trackPublishedAndStagedBookEdits();
-        scheduleSaveToDB();
-      });
-      descInput.addEventListener('keydown', (e) => {
-        e.stopPropagation();
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          const revertDesc =
-            typeof descInput._initialDesc === 'string' ? descInput._initialDesc : getBookDescription(bookEl);
-          descInput.value = revertDesc;
-          if (revertDesc) bookEl.dataset.bookDescription = revertDesc;
-          else delete bookEl.dataset.bookDescription;
-          syncDescHeight(descInput);
-          descInput.blur();
-        } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-          e.preventDefault();
-          descInput.blur();
-        }
-      });
-      descInput.addEventListener('keyup', (e) => e.stopPropagation());
-      descInput.addEventListener('blur', () => {
-        const prevDesc =
-          typeof descInput._initialDesc === 'string' ? descInput._initialDesc : getBookDescription(bookEl);
-        delete descInput._initialDesc;
-        const nextDesc = normalizeBookDescription(descInput.value);
-        descInput.value = nextDesc;
-        syncDescHeight(descInput);
-        if (nextDesc === prevDesc) return;
-        if (prevDesc) bookEl.dataset.bookDescription = prevDesc;
-        else delete bookEl.dataset.bookDescription;
-        recordChange(
-          () => {
-            if (nextDesc) bookEl.dataset.bookDescription = nextDesc;
-            else delete bookEl.dataset.bookDescription;
-          },
-          () => {
-            if (booksContainer.contains(bookEl)) {
-              if (getBookStatus(bookEl) === 'staged') {
-                scheduleStagedAutoSync(bookEl);
-              }
-            }
-          }
-        );
-      });
-      titleInput.insertAdjacentElement('afterend', descInput);
-    } else if (titleInput.nextElementSibling !== descInput) {
-      titleInput.insertAdjacentElement('afterend', descInput);
-    }
-    if (!descFocused && descInput.value !== description) {
-      descInput.value = description;
-    }
-    syncDescHeight(descInput);
-
-    // Remove everything after descInput and rebuild lightweight status/actions
-    while (descInput.nextSibling) {
-      descInput.nextSibling.remove();
-    }
-
-    if (status !== 'unpublished') {
-      const statusEl = document.createElement('div');
-      statusEl.className = 'book-meta-status';
-      statusEl.textContent = isBusy ? '...' : status;
-      metaEl.appendChild(statusEl);
-    } else if (isBusy) {
-      const statusEl = document.createElement('div');
-      statusEl.className = 'book-meta-status';
-      statusEl.textContent = '...';
-      metaEl.appendChild(statusEl);
-    }
-
-    if (isCountingDown) {
-      const cdEl = document.createElement('div');
-      cdEl.className = 'book-meta-countdown';
-      cdEl.textContent = 'counting down';
-      metaEl.appendChild(cdEl);
-    }
-
-    const makeBtn = (label, onClick, { pressed = null, disabled = false, titleText = '' } = {}) => {
-      const btn = document.createElement('div');
-      btn.className = 'book-meta-btn';
-      btn.setAttribute('role', 'button');
-      btn.tabIndex = 0;
-      btn.textContent = label;
-      if (titleText) btn.title = titleText;
-      if (pressed !== null) btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
-      if (disabled || isBusy) {
-        btn.classList.add('disabled');
-        btn.setAttribute('aria-disabled', 'true');
-      }
-      // Prevent mousedown from blurring title/description inputs and tearing down buttons before click fires
-      btn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      const activate = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (disabled || isBusy) return;
-        flushBookMetaInputs(bookEl);
-        const activeEl = document.activeElement;
-        if (activeEl && metaEl.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
-          activeEl.blur();
-        }
-        onClick();
-      };
-      btn.addEventListener('click', activate);
-      btn.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') activate(e);
-      });
-      return btn;
-    };
-
-    const actionsEl = document.createElement('div');
-    actionsEl.className = 'book-meta-actions';
-
-    if (status === 'unpublished') {
-      const panelOpen = openBookMetaPanels.has(bookEl);
-      if (bookEl.dataset.draftCountdown === undefined && isFuture) {
-        bookEl.dataset.draftCountdown = '1';
-      }
-      const draftCountdown = bookEl.dataset.draftCountdown === '1';
-
-      actionsEl.appendChild(
-        makeBtn(
-          isFuture ? 'stage' : 'publish',
-          () => {
-            if (panelOpen) openBookMetaPanels.delete(bookEl);
-            else openBookMetaPanels.add(bookEl);
-            syncBookMetaUI(bookEl);
-          },
-          { pressed: panelOpen }
-        )
-      );
-      metaEl.appendChild(actionsEl);
-
-      const panelEl = document.createElement('div');
-      panelEl.className = 'book-meta-panel';
-      panelEl.hidden = !panelOpen;
-
-      const optionsRow = document.createElement('div');
-      optionsRow.className = 'book-meta-options';
-      if (isFuture || (win && win.expiresMs > now)) {
-        optionsRow.appendChild(
-          makeBtn(
-            draftCountdown ? 'stop countdown' : 'start countdown',
-            () => {
-              bookEl.dataset.draftCountdown = draftCountdown ? '0' : '1';
-              syncBookMetaUI(bookEl);
-            },
-            { pressed: draftCountdown }
-          )
-        );
-      }
-      optionsRow.appendChild(
-        makeBtn(
-          'permanent',
-          () => {
-            if (isPermanent) delete bookEl.dataset.bookPermanent;
-            else bookEl.dataset.bookPermanent = '1';
-            syncBookMetaUI(bookEl);
-          },
-          {
-            pressed: isPermanent,
-            titleText: 'Keep linked on index after 24hrs instead of making private',
-          }
-        )
-      );
-      panelEl.appendChild(optionsRow);
-
-      const confirmRow = document.createElement('div');
-      confirmRow.className = 'book-meta-options';
-      if (isFuture && win) {
-        confirmRow.appendChild(
-          makeBtn(
-            'stage',
-            () => {
-              openBookMetaPanels.delete(bookEl);
-              void pushBookStateToWorker(bookEl, {
-                status: 'staged',
-                countdown: draftCountdown,
-                permanent: bookEl.dataset.bookPermanent === '1',
-                releaseAt: win.releaseIso,
-                expiresAt: win.expiresIso,
-              });
-            },
-            { disabled: !canRemote, titleText: canRemote ? `Stage for ${title}` : 'Sign in to stage' }
-          )
-        );
-      }
-      confirmRow.appendChild(
-        makeBtn(
-          'publish now',
-          () => {
-            openBookMetaPanels.delete(bookEl);
-            const use24h = Boolean(win && now >= win.releaseMs && now < win.expiresMs);
-            void pushBookStateToWorker(bookEl, {
-              status: 'published',
-              countdown: use24h ? draftCountdown : false,
-              permanent: use24h ? bookEl.dataset.bookPermanent === '1' : true,
-              releaseAt: use24h ? win.releaseIso : null,
-              expiresAt: use24h ? win.expiresIso : null,
-            });
-          },
-          { disabled: !canRemote, titleText: canRemote ? 'Publish immediately' : 'Sign in to publish' }
-        )
-      );
-      panelEl.appendChild(confirmRow);
-      metaEl.appendChild(panelEl);
-    } else if (status === 'staged') {
-      actionsEl.appendChild(
-        makeBtn(
-          isCountingDown ? 'stop countdown' : 'start countdown',
-          () => {
-            const nextCd = !isCountingDown;
-            const releaseAt = (win && win.releaseIso) || bookEl.dataset.timedRelease || null;
-            const expiresAt = (win && win.expiresIso) || bookEl.dataset.timedExpires || null;
-            void pushBookStateToWorker(bookEl, {
-              status: 'staged',
-              countdown: nextCd,
-              permanent: isPermanent,
-              releaseAt,
-              expiresAt,
-            });
-          },
-          { pressed: isCountingDown, disabled: !canRemote }
-        )
-      );
-      actionsEl.appendChild(
-        makeBtn(
-          'permanent',
-          () => {
-            const nextPerm = !isPermanent;
-            const releaseAt = (win && win.releaseIso) || bookEl.dataset.timedRelease || null;
-            const expiresAt = (win && win.expiresIso) || bookEl.dataset.timedExpires || null;
-            void pushBookStateToWorker(bookEl, {
-              status: 'staged',
-              countdown: isCountingDown,
-              permanent: nextPerm,
-              releaseAt,
-              expiresAt,
-            });
-          },
-          { pressed: isPermanent, disabled: !canRemote }
-        )
-      );
-      actionsEl.appendChild(
-        makeBtn(
-          'publish now',
-          () => {
-            void pushBookStateToWorker(bookEl, {
-              status: 'published',
-              countdown: false,
-              permanent: true,
-              releaseAt: null,
-              expiresAt: null,
-            });
-          },
-          { disabled: !canRemote }
-        )
-      );
-      actionsEl.appendChild(
-        makeBtn(
-          'unpublish',
-          () => {
-            void unpublishBookFromWorker(bookEl);
-          },
-          { disabled: !canRemote }
-        )
-      );
-      metaEl.appendChild(actionsEl);
-    } else if (status === 'published') {
-      actionsEl.appendChild(
-        makeBtn(
-          'republish',
-          () => {
-            const keepWindow = inActive24h;
-            void pushBookStateToWorker(bookEl, {
-              status: 'published',
-              countdown: keepWindow && isCountingDown,
-              permanent: keepWindow ? isPermanent : true,
-              releaseAt: keepWindow ? bookEl.dataset.timedRelease : null,
-              expiresAt: keepWindow ? bookEl.dataset.timedExpires : null,
-            });
-          },
-          { pressed: isDirtyLive, disabled: !canRemote, titleText: 'Push edits to live published book' }
-        )
-      );
-      if (isCountingDown) {
-        actionsEl.appendChild(
-          makeBtn(
-            'stop countdown',
-            () => {
-              void pushBookStateToWorker(bookEl, {
-                status: 'published',
-                countdown: false,
-                permanent: isPermanent,
-                releaseAt: inActive24h ? bookEl.dataset.timedRelease : null,
-                expiresAt: inActive24h ? bookEl.dataset.timedExpires : null,
-              });
-            },
-            { disabled: !canRemote }
-          )
-        );
-      }
-      if (inActive24h) {
-        actionsEl.appendChild(
-          makeBtn(
-            'permanent',
-            () => {
-              void pushBookStateToWorker(bookEl, {
-                status: 'published',
-                countdown: isCountingDown,
-                permanent: !isPermanent,
-                releaseAt: bookEl.dataset.timedRelease || null,
-                expiresAt: bookEl.dataset.timedExpires || null,
-              });
-            },
-            { pressed: isPermanent, disabled: !canRemote }
-          )
-        );
-      }
-      actionsEl.appendChild(
-        makeBtn(
-          'make private',
-          () => {
-            void pushBookStateToWorker(bookEl, {
-              status: 'private',
-              countdown: false,
-              permanent: false,
-              releaseAt: null,
-              expiresAt: null,
-            });
-          },
-          { disabled: !canRemote }
-        )
-      );
-      actionsEl.appendChild(
-        makeBtn(
-          'unpublish',
-          () => {
-            void unpublishBookFromWorker(bookEl);
-          },
-          { disabled: !canRemote }
-        )
-      );
-      metaEl.appendChild(actionsEl);
-    } else if (status === 'private') {
-      actionsEl.appendChild(
-        makeBtn(
-          'publish now',
-          () => {
-            void pushBookStateToWorker(bookEl, {
-              status: 'published',
-              countdown: false,
-              permanent: true,
-              releaseAt: null,
-              expiresAt: null,
-            });
-          },
-          { disabled: !canRemote }
-        )
-      );
-      actionsEl.appendChild(
-        makeBtn(
-          'unpublish',
-          () => {
-            void unpublishBookFromWorker(bookEl);
-          },
-          { disabled: !canRemote }
-        )
-      );
-      metaEl.appendChild(actionsEl);
-    }
-  }
-
-  function syncAllBookMetaUI() {
-    if (isSharePreview) return;
-    getBooks().forEach((b) => syncBookMetaUI(b));
-  }
-
-  let remoteStatusSyncDone = false;
-
-  async function syncRemoteBookStatusesFromWorker() {
-    if (isSharePreview || isOffline) return;
-    const user = cloud ? cloud.getCurrentUser() : null;
-    if (!user || !user.emailVerified) return;
-
-    try {
-      const data = await storage.fetchBookStatuses();
-      const remoteBooks = (data && data.books) || {};
-      const hiddenStatic = new Set(Array.isArray(data && data.hiddenStaticSlugs) ? data.hiddenStaticSlugs : []);
-      let changed = false;
-
-      for (const b of getBooks()) {
-        const slug = (b.dataset.publishSlug || getBookTitle(b) || '').trim();
-        if (!slug) continue;
-        const info = remoteBooks[slug];
-        if (info) {
-          if (info.status) {
-            if (getBookStatus(b) !== info.status) {
-              setBookStatus(b, info.status);
-              changed = true;
-            }
-          }
-          if (info.countdown) {
-            if (b.dataset.bookCountdown !== '1') {
-              b.dataset.bookCountdown = '1';
-              changed = true;
-            }
-          } else if (b.dataset.bookCountdown) {
-            delete b.dataset.bookCountdown;
-            changed = true;
-          }
-          if (info.permanent) {
-            if (b.dataset.bookPermanent !== '1') {
-              b.dataset.bookPermanent = '1';
-              changed = true;
-            }
-          } else if (b.dataset.bookPermanent) {
-            delete b.dataset.bookPermanent;
-            changed = true;
-          }
-          if (info.releaseAt && info.expiresAt) {
-            b.dataset.timedRelease = info.releaseAt;
-            b.dataset.timedExpires = info.expiresAt;
-          } else {
-            delete b.dataset.timedRelease;
-            delete b.dataset.timedExpires;
-          }
-          b.dataset.publishSlug = slug;
-          if (b.dataset.publishedDirty !== '1') {
-            bookLastSyncedSig.set(b, getBookContentSignature(b));
-          }
-        } else if (hiddenStatic.has(slug) && getBookStatus(b) === 'published') {
-          setBookStatus(b, 'unpublished');
-          b.dataset.explicitUnpublished = '1';
-          changed = true;
-        }
-      }
-
-      // Ensure 261225 is staged on the Worker if it exists locally and hasn't been explicitly unpublished
-      const xmasBook = getBooks().find((b) => getBookTitle(b) === '261225');
-      if (
-        xmasBook &&
-        !remoteBooks['261225'] &&
-        xmasBook.dataset.explicitUnpublished !== '1' &&
-        !isBookContentEmpty(xmasBook)
-      ) {
-        const win = parseYYMMDDWindow('261225');
-        if (win && Date.now() < win.expiresMs) {
-          const st = Date.now() >= win.releaseMs ? 'published' : 'staged';
-          void pushBookStateToWorker(xmasBook, {
-            status: st,
-            countdown: xmasBook.dataset.bookCountdown !== '0',
-            permanent: xmasBook.dataset.bookPermanent === '1',
-            releaseAt: win.releaseIso,
-            expiresAt: win.expiresIso,
-            silent: true,
-          });
-        }
-      }
-
-      remoteStatusSyncDone = true;
-      syncTimedBookShelves({ persist: false });
-      snapshotBookSyncedSignatures();
-      syncAllBookMetaUI();
-      if (changed) {
-        replaceCurrentSnapshot({ immediateSave: true, syncCloud: true });
-      }
-    } catch (err) {
-      console.warn('Unable to sync remote book statuses:', err);
-    }
-  }
-
-  let publishBusy = false;
-  let publishTargetBook = null;
-
-  function setPublishButtonsDisabled(disabled) {
-    publishBtn.disabled = disabled;
-    publishSubmitBtn.disabled = disabled;
-    publishTimedBtn.disabled = disabled;
-    publishPrivateBtn.disabled = disabled;
-  }
-
-  function flashPublishLabel(text, delay = 2000) {
-    publishBtn.textContent = text;
-    setTimeout(() => {
-      if (publishBtn.isConnected && publishBtn.textContent === text) {
-        publishBtn.textContent = 'publish';
-      }
-    }, delay);
-  }
-
-  function closePublishPrompt() {
-    publishForm.classList.remove('open');
-    publishTargetBook = null;
-    if (document.activeElement === publishSlugInput) {
-      publishSlugInput.blur();
-    }
-  }
-
-  function openPublishPrompt(bookEl) {
-    publishTargetBook = bookEl;
-    publishSlugInput.value = bookEl.dataset.publishSlug || '';
-    publishForm.classList.add('open');
-    setWritable(null);
-    publishSlugInput.focus();
-    publishSlugInput.select();
-  }
-
-  async function handlePublishBook(bookEl, inputSlug) {
-    if (
-      publishBusy ||
-      !bookEl ||
-      !bookEl.isConnected ||
-      !bookEl.classList.contains('book') ||
-      getRealSignatures(bookEl).length === 0
-    ) {
-      return;
-    }
-
-    const rawSlug = (inputSlug || '')
-      .replace(/[\r\n]+/g, '')
-      .trim()
-      .replace(/^\/+/, '')
-      .replace(/\.html?$/i, '');
-
-    if (!rawSlug || !PUBLISH_SLUG_RE.test(rawSlug) || RESERVED_PUBLISH_SLUGS.has(rawSlug.toLowerCase())) {
-      publishBtn.title = 'Enter a valid URL slug (letters, numbers, hyphens, or underscores)';
-      flashPublishLabel(rawSlug ? 'invalid slug' : 'enter slug', 1800);
-      publishSlugInput.focus();
-      publishSlugInput.select();
-      return;
-    }
-
-    if (isOffline) {
-      closePublishPrompt();
-      flashPublishLabel('offline', 1800);
-      return;
-    }
-
-    const user = cloud ? cloud.getCurrentUser() : null;
-    if (!user || !user.emailVerified) {
-      closePublishPrompt();
-      flashPublishLabel('sign in', 1800);
-      return;
-    }
-
-    closePublishPrompt();
-    publishBusy = true;
-    setPublishButtonsDisabled(true);
-    publishBtn.textContent = '...';
-
-    try {
-      bookEl.dataset.publishSlug = rawSlug;
-      await storage.uploadLocalImagesInRoot(bookEl);
-      syncStorageFromBooks();
-      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-
-      const flatBook = buildFlattenedBookElement(bookEl, {
-        includeSignatureMarkers: true,
-        forPublish: true,
-      });
-      if (!flatBook) return;
-
-      const result = await storage.publishBookToGitHub({
-        slug: rawSlug,
-        title: rawSlug,
-        bookHtml: flatBook.outerHTML,
-        classesCss: userClassesStyle.textContent || '',
-        colorScheme: colorSchemeMeta.content,
-      });
-
-      delete bookEl.dataset.timedRelease;
-      delete bookEl.dataset.timedExpires;
-      bookEl.classList.remove('private');
-      bookEl.classList.add('published');
-      syncBookButtons();
-      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-
-      const publishedUrl = (result && result.url) || `https://altcomics.org/${rawSlug}.html`;
-      publishBtn.title = publishedUrl;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(publishedUrl);
-        }
-      } catch (_) {}
-
-      flashPublishLabel('published', 2500);
-    } catch (err) {
-      console.error('Publish failed:', err);
-      publishBtn.title = err instanceof Error ? err.message : 'Publish failed';
-      flashPublishLabel('error', 2500);
-    } finally {
-      setPublishButtonsDisabled(false);
-      publishBusy = false;
-    }
-  }
-
-  async function handleTimedPublishBook(bookEl, inputSlug, { privateOnly = false } = {}) {
-    if (
-      publishBusy ||
-      !bookEl ||
-      !bookEl.isConnected ||
-      !bookEl.classList.contains('book') ||
-      getRealSignatures(bookEl).length === 0
-    ) {
-      return;
-    }
-
-    const fallbackSlug = privateOnly ? '' : CHRISTMAS_DEFAULT_SLUG;
-    const rawSlug = ((inputSlug || '').trim() || fallbackSlug)
-      .replace(/[\r\n]+/g, '')
-      .trim()
-      .replace(/^\/+/, '')
-      .replace(/\.html?$/i, '');
-
-    if (!rawSlug || !PUBLISH_SLUG_RE.test(rawSlug) || RESERVED_PUBLISH_SLUGS.has(rawSlug.toLowerCase())) {
-      publishBtn.title = 'Enter a valid URL slug (letters, numbers, hyphens, or underscores)';
-      flashPublishLabel(rawSlug ? 'invalid slug' : 'enter slug', 1800);
-      publishSlugInput.focus();
-      publishSlugInput.select();
-      return;
-    }
-
-    if (isOffline) {
-      closePublishPrompt();
-      flashPublishLabel('offline', 1800);
-      return;
-    }
-
-    const user = cloud ? cloud.getCurrentUser() : null;
-    if (!user || !user.emailVerified) {
-      closePublishPrompt();
-      flashPublishLabel('sign in', 1800);
-      return;
-    }
-
-    closePublishPrompt();
-    publishBusy = true;
-    setPublishButtonsDisabled(true);
-    publishBtn.textContent = '...';
-
-    try {
-      flushBookMetaInputs(bookEl);
-      bookEl.dataset.publishSlug = rawSlug;
-      await storage.uploadLocalImagesInRoot(bookEl);
-      syncStorageFromBooks();
-      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-
-      const flatBook = buildFlattenedBookElement(bookEl, {
-        includeSignatureMarkers: true,
-        forPublish: true,
-      });
-      if (!flatBook) return;
-
-      const result = await storage.publishTimedBook({
-        slug: rawSlug,
-        title: rawSlug,
-        bookHtml: flatBook.outerHTML,
-        classesCss: userClassesStyle.textContent || '',
-        colorScheme: colorSchemeMeta.content,
-        privateOnly,
-        releaseAt: privateOnly ? null : CHRISTMAS_RELEASE_ISO,
-        expiresAt: privateOnly ? null : CHRISTMAS_EXPIRE_ISO,
-      });
-
-      let flashText = 'private';
-      if (privateOnly) {
-        delete bookEl.dataset.timedRelease;
-        delete bookEl.dataset.timedExpires;
-        bookEl.classList.remove('published');
-        bookEl.classList.add('private');
-        flashText = 'private';
-      } else {
-        bookEl.dataset.timedRelease = CHRISTMAS_RELEASE_ISO;
-        bookEl.dataset.timedExpires = CHRISTMAS_EXPIRE_ISO;
-        const now = Date.now();
-        const releaseMs = Date.parse(CHRISTMAS_RELEASE_ISO);
-        const expireMs = Date.parse(CHRISTMAS_EXPIRE_ISO);
-        if (now >= expireMs) {
-          bookEl.classList.remove('published');
-          bookEl.classList.add('private');
-          flashText = 'private';
-        } else if (now >= releaseMs) {
-          bookEl.classList.remove('private');
-          bookEl.classList.add('published');
-          flashText = 'published';
-        } else {
-          bookEl.classList.remove('published', 'private');
-          flashText = 'scheduled';
-        }
-      }
-
-      syncTimedBookShelves({ persist: false });
-      syncBookButtons();
-      syncViewModeButtons();
-      replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-
-      const isIndexTimed = !privateOnly && rawSlug.toLowerCase() === CHRISTMAS_DEFAULT_SLUG;
-      const publishedUrl = isIndexTimed
-        ? 'https://altcomics.org/'
-        : (result && result.url) || `https://altcomics.org/${rawSlug}.html`;
-      publishBtn.title = publishedUrl;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(publishedUrl);
-        }
-      } catch (_) {}
-
-      flashPublishLabel(flashText, 2500);
-    } catch (err) {
-      console.error('Timed/private publish failed:', err);
-      publishBtn.title = err instanceof Error ? err.message : 'Publish failed';
-      flashPublishLabel('error', 2500);
-    } finally {
-      setPublishButtonsDisabled(false);
-      publishBusy = false;
-    }
-  }
-
-  publishBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (publishBusy) return;
-    if (publishForm.classList.contains('open')) {
-      closePublishPrompt();
-      return;
-    }
-    const bookEl = getSelectedBookForPublish();
-    if (!bookEl) return;
-    if (isOffline) {
-      flashPublishLabel('offline', 1800);
-      return;
-    }
-    const user = cloud ? cloud.getCurrentUser() : null;
-    if (!user || !user.emailVerified) {
-      flashPublishLabel('sign in', 1800);
-      return;
-    }
-    openPublishPrompt(bookEl);
-  });
-
-  publishForm.addEventListener('click', (e) => {
-    e.stopPropagation();
-  });
-
-  publishForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const targetBook =
-      publishTargetBook && publishTargetBook.isConnected
-        ? publishTargetBook
-        : getSelectedBookForPublish();
-    handlePublishBook(targetBook, publishSlugInput.value);
-  });
-
-  publishTimedBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (publishTimedBtn.disabled) return;
-    const targetBook =
-      publishTargetBook && publishTargetBook.isConnected
-        ? publishTargetBook
-        : getSelectedBookForPublish();
-    handleTimedPublishBook(targetBook, publishSlugInput.value, { privateOnly: false });
-  });
-
-  publishPrivateBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (publishPrivateBtn.disabled) return;
-    const targetBook =
-      publishTargetBook && publishTargetBook.isConnected
-        ? publishTargetBook
-        : getSelectedBookForPublish();
-    handleTimedPublishBook(targetBook, publishSlugInput.value, { privateOnly: true });
-  });
-
-  publishSlugInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closePublishPrompt();
-    }
-  });
-
   menuToggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (topLevel.classList.contains('menu-open')) {
@@ -12925,278 +11478,10 @@
     }
   });
 
-  let publishedSyncRunning = false;
-
-  function mergeClassesFromCss(classesCss) {
-    if (typeof classesCss !== 'string' || !classesCss.trim()) return;
-    const byClass = new Map();
-    const ruleRe = /([^{}]+)\{([^}]*)\}/g;
-    let match;
-    while ((match = ruleRe.exec(classesCss))) {
-      const selRaw = (match[1] || '').trim();
-      const body = (match[2] || '').trim();
-      if (!selRaw || !body) continue;
-      const clsMatch = selRaw.match(/\.(ucls_[a-zA-Z0-9_-]+|page-number)\b/);
-      if (!clsMatch) continue;
-      const cls = clsMatch[1];
-      const clsToken = '.' + cls;
-      const notToken = ':not(.' + getNotClassName(cls) + ')';
-      const selectors = splitCssSelectors(selRaw);
-      const isPlainClass = selectors.length === 1 && selectors[0] === clsToken;
-      if (!byClass.has(cls)) byClass.set(cls, []);
-      if (selectors.every((s) => /:nth-child\(/i.test(s))) {
-        continue;
-      }
-      if (isPlainClass) {
-        byClass.get(cls).push(body);
-      } else {
-        const subSels = [];
-        const seen = new Set();
-        const clsRe = new RegExp(`\\.${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g');
-        const unwrapSelectorSeg = (seg) => {
-          let s = String(seg || '').trim();
-          let prev = '';
-          while (s !== prev) {
-            prev = s;
-            s = s.replace(/:where\(([^()]*)\)/g, '$1').trim();
-          }
-          return s
-            .replace(notToken, '')
-            .replace(clsRe, '')
-            .replace(/\.page:not\(\.ghost\)/g, 'page')
-            .replace(/\.signature:not\(\.newsignature\):not\(\.ungrouped\)/g, 'group')
-            .replace(/\.book/g, 'book')
-            .trim();
-        };
-        for (const s of selectors) {
-          let sub = '';
-          if (s.includes('>')) {
-            const lastSeg = s.split('>').pop().trim();
-            sub = unwrapSelectorSeg(lastSeg);
-          } else if (s.startsWith(clsToken + ' ')) {
-            sub = s.slice(clsToken.length + 1).trim();
-          } else if (s.includes(clsToken)) {
-            sub = unwrapSelectorSeg(s);
-          }
-          if (sub && !seen.has(sub)) {
-            seen.add(sub);
-            subSels.push(sub);
-          }
-        }
-        const isLevel3Only =
-          subSels.length > 0 &&
-          subSels.every((s) => /^(?::is\(img,\s*p\)|img|p|child|\*)$/i.test(s));
-        if (subSels.length > 0 && !isLevel3Only) {
-          byClass.get(cls).push(`${subSels.join(', ')} {\n${body}\n}`);
-        } else {
-          byClass.get(cls).push(body);
-        }
-      }
-    }
-    for (const [cls, chunks] of byClass.entries()) {
-      const mergedBody = chunks.join('\n').trim();
-      if (cls && mergedBody) ensureClassPillExists(cls, mergedBody);
-    }
-  }
-
-  function buildPublishedBookElementFromHtml(slug, bookHtml) {
-    if (!slug || typeof bookHtml !== 'string' || !bookHtml.trim()) return null;
-    const wrapper = document.createElement('div');
-    wrapper.appendChild(parseHtmlForLiveDom(bookHtml));
-    const rawBook = wrapper.querySelector('.book');
-    if (!rawBook) return null;
-
-    stripTransientClasses(rawBook);
-    migrateLegacyInputDivs(rawBook);
-    migrateLegacySpreadImages(rawBook);
-    migrateLegacySpreadsToPages(rawBook);
-    migrateLegacyPageNumbers(rawBook);
-
-    const bookCustomClasses = getCustomClasses(rawBook, BOOK_SYSTEM_CLASSES);
-    const pubBook = document.createElement('div');
-    pubBook.className = ['book', 'published', ...bookCustomClasses].join(' ');
-    pubBook.dataset.publishSlug = slug;
-    pubBook.dataset.bookTitle = slug;
-    const rawDescNode = rawBook.querySelector(':scope > .book-description');
-    const rawDesc = normalizeBookDescription(
-      rawBook.dataset.bookDescription || (rawDescNode ? rawDescNode.textContent : '') || ''
-    );
-    if (rawDesc) {
-      pubBook.dataset.bookDescription = rawDesc;
-    }
-    pubBook.dataset.bookPermanent = '1';
-    setBookStatus(pubBook, 'published');
-
-    const existingSigs = Array.from(rawBook.querySelectorAll(':scope > .signature:not(.newsignature)'));
-    if (existingSigs.length > 0) {
-      for (const sig of existingSigs) {
-        sig.classList.remove('currentsignature', 'selected', 'preselected', 'droppable');
-        pubBook.appendChild(sig);
-      }
-    } else {
-      const pages = Array.from(rawBook.querySelectorAll(':scope > .page:not(.ghost)'));
-      let currentSig = null;
-      const pushNewSig = (firstPage) => {
-        const sigEl = document.createElement('div');
-        const extraClasses = [];
-        if (firstPage && firstPage.dataset.signatureStartSpread === '1') {
-          extraClasses.push('start-spread');
-        }
-        if (firstPage && firstPage.dataset.signatureClass) {
-          extraClasses.push(
-            ...firstPage.dataset.signatureClass
-              .split(/\s+/)
-              .map((c) => c.trim())
-              .filter(Boolean)
-          );
-        }
-        sigEl.className = ['signature', ...extraClasses].join(' ');
-        pubBook.appendChild(sigEl);
-        return sigEl;
-      };
-
-      for (const p of pages) {
-        const startsSig = p.dataset.signatureStart === '1';
-        if (!currentSig || startsSig) {
-          currentSig = pushNewSig(startsSig ? p : null);
-          if (!startsSig && rawBook.classList.contains('start-spread') && pubBook.children.length === 1) {
-            currentSig.classList.add('start-spread');
-          }
-        }
-        delete p.dataset.signatureStart;
-        delete p.dataset.signatureStartSpread;
-        delete p.dataset.signatureClass;
-        currentSig.appendChild(p);
-      }
-      if (pubBook.children.length === 0) {
-        pubBook.appendChild(createSignature(false));
-      }
-    }
-
-    pubBook.appendChild(createSignature(true));
-    pubBook.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
-      el.contentEditable = 'false';
-    });
-    pubBook.querySelectorAll('img').forEach((img) => {
-      img.draggable = false;
-    });
-    return pubBook;
-  }
-
-  async function syncPublishedBooksFromGitHub() {
-    if (isSharePreview || isOffline || publishedSyncRunning) return 0;
-
-    publishedSyncRunning = true;
-    try {
-      const existingSlugs = new Set();
-      for (const b of getBooks()) {
-        const s = (b.dataset.publishSlug || '').trim();
-        const t = (b.dataset.bookTitle || '').trim();
-        if (s) existingSlugs.add(s);
-        if (t) existingSlugs.add(t);
-      }
-
-      const newlyImportedBooks = [];
-      const importBookRecord = (bookData) => {
-        if (!bookData || !bookData.slug || !bookData.bookHtml) return false;
-        const slug = String(bookData.slug).trim();
-        if (!slug || existingSlugs.has(slug)) return false;
-        if (bookData.classesCss) mergeClassesFromCss(bookData.classesCss);
-        const pubBook = buildPublishedBookElementFromHtml(slug, bookData.bookHtml);
-        if (!pubBook) return false;
-        booksContainer.appendChild(pubBook);
-        storage.hydrateImages(pubBook);
-        existingSlugs.add(slug);
-        newlyImportedBooks.push(pubBook);
-        return true;
-      };
-
-      let importedCount = 0;
-      let loadedFromRemote = false;
-
-      const user = cloud ? cloud.getCurrentUser() : null;
-      if (user && user.emailVerified) {
-        try {
-          const site = await storage.fetchPublishedSite();
-          const remoteBooks = site && Array.isArray(site.books) ? site.books : [];
-          if (remoteBooks.length > 0) {
-            loadedFromRemote = true;
-            for (const item of remoteBooks) {
-              if (!item || !item.slug || existingSlugs.has(item.slug)) continue;
-              try {
-                const bookData = await storage.fetchPublishedBook(item.slug);
-                if (importBookRecord(bookData)) importedCount++;
-              } catch (err) {
-                console.warn(`Failed to import published book "${item.slug}":`, err);
-              }
-            }
-          }
-        } catch (err) {
-          console.warn('Unable to sync published books from Worker/GitHub, trying local manifest:', err);
-        }
-      }
-
-      if (!loadedFromRemote) {
-        try {
-          const res = await fetch('./published-books.json', { cache: 'no-store' });
-          if (res.ok) {
-            const payload = await res.json();
-            const localBooks = payload && Array.isArray(payload.books) ? payload.books : [];
-            for (const bookData of localBooks) {
-              if (importBookRecord(bookData)) importedCount++;
-            }
-          }
-        } catch (err) {
-          console.warn('Unable to load ./published-books.json:', err);
-        }
-      }
-
-      if (importedCount > 0) {
-        ensureAllBooksValid();
-        ensureNewClass();
-        migrateLegacyClassesAndPageNumbers(newlyImportedBooks);
-        syncUserClassStyles();
-        syncStorageFromBooks();
-        syncBookButtons();
-        setCurrentSignature();
-        snapshotBookSyncedSignatures();
-        syncAllBookMetaUI();
-        replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-      }
-      return importedCount;
-    } finally {
-      publishedSyncRunning = false;
-    }
-  }
-
   function getCurrentLocation() {
     if (document.body.classList.contains('storage-open')) return 'storage';
     if (document.body.classList.contains('trash-open')) return 'trash';
-    if (document.body.classList.contains('published-open')) return 'published';
-    if (document.body.classList.contains('private-open')) return 'private';
     return 'home';
-  }
-
-  function focusCurrentBooksLocation() {
-    const curSig = setCurrentSignature();
-    const curBook = getCurrentBook();
-    if (isBookMode() && curBook) {
-      scrollBookCenteredHorizontalInstant(curBook);
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    } else if (isSigMode() && curBook) {
-      const curItem = getCurrentGroupItem(curBook) || curSig;
-      if (curItem) scrollElementCenteredVerticalInstant(curItem);
-      else window.scrollTo({ top: 0, behavior: 'instant' });
-    } else if (curBook) {
-      const curPage = getCurrentPage(curBook) || getBookPages(curBook)[0];
-      if (curPage) {
-        scrollSpreadPagesIntoViewInstant(isPageMode() ? [curPage] : getSpreadPagesForPage(curPage));
-      } else {
-        window.scrollTo({ top: 0, behavior: 'instant' });
-      }
-    } else {
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    }
   }
 
   function switchLocation(targetLoc) {
@@ -13239,7 +11524,6 @@
     resetCustomZoom({ preserveScroll: false });
 
     clearShiftToggle();
-    closePublishPrompt();
     closeTopMenu();
     closeNewDrawer();
     closeClassesDrawer(targetLoc === 'storage' || targetLoc === 'trash');
@@ -13249,8 +11533,6 @@
     unloadAllTrays(targetLoc);
 
     document.body.classList.remove(
-      'published-open',
-      'private-open',
       'trash-open',
       'storage-open',
       'backups-open',
@@ -13272,7 +11554,7 @@
       hydrateActiveTray(targetLoc);
       if (targetLoc === 'storage') {
         const user = cloud ? cloud.getCurrentUser() : null;
-        if (user && user.emailVerified && r2ImportedUid !== user.uid) {
+        if (user && user.emailVerified && shouldImportR2ForUser(user.uid)) {
           void importR2ImagesIntoStorage({ silent: true });
         }
       }
@@ -13504,7 +11786,7 @@
         const wasNewMode = getActiveClassName() === NEW_CLASS_MODE;
         const applied = toggleActiveClassOnElements();
         if (applied && !wasNewMode && selectedEls.some((el) => booksContainer.contains(el))) {
-          clearSelectionKeepCursor({ preserveToggleCycle: true });
+          clearSelectionKeepCursor();
         }
         syncSelectionActionsUI();
         return applied;
@@ -13665,10 +11947,6 @@
     document.body.classList.remove('storage-open');
 
     const ownerBook = srcEl.classList.contains('book') ? srcEl : srcEl.closest('.book');
-    if (ownerBook) {
-      lastBookShelf = getBookShelfKey(ownerBook);
-      applyShelfBodyClasses(lastBookShelf);
-    }
 
     if (srcEl.classList.contains('book')) {
       setViewMode('book', { targetBook: srcEl });
@@ -13762,7 +12040,7 @@
       e.stopPropagation();
       setSelected(null);
       closeStorageClassFilter();
-      syncStorageShelfFilter(lastBookShelf);
+      syncStorageShelfFilter();
       syncViewModeButtons();
       requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
     });
@@ -13854,7 +12132,6 @@
     if (!isOverlayOpen()) {
       captureStorageReturnState();
     }
-    closePublishPrompt();
     closeTopMenu();
     closeNewDrawer();
     closeClassesDrawer(true);
@@ -13863,7 +12140,7 @@
     storageClassFilter = { classNames, label };
     unloadTrayImages(storageContainer);
     unloadTrayImages(trashContainer);
-    document.body.classList.remove('published-open', 'private-open', 'trash-open', 'backups-open', 'shares-open');
+    document.body.classList.remove('trash-open', 'backups-open', 'shares-open');
     document.body.classList.add('storage-open', 'storage-class-filter');
     syncViewModeButtons();
     setWritable(null);
@@ -14903,643 +13180,6 @@
     setStorageKevinActive(!storageKevinActive);
   });
 
-  let backupsBusy = false;
-
-  function formatBackupTimestamp(ms) {
-    if (!ms) return 'just now';
-    try {
-      return new Intl.DateTimeFormat(undefined, {
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      }).format(new Date(ms));
-    } catch (_) {
-      return new Date(ms).toLocaleString();
-    }
-  }
-
-  function formatBackupReason(reason) {
-    if (reason === 'manual') return 'manual';
-    if (reason === 'pre-restore') return 'before restore';
-    if (reason === 'pre-sync') return 'before sync';
-    return 'auto';
-  }
-
-  function closeBackupsOverlay() {
-    if (!document.body.classList.contains('backups-open')) return;
-    document.body.classList.remove('backups-open');
-    syncViewModeButtons();
-    setCurrentSignature();
-  }
-
-  async function restoreBackupRevision(rev, triggerBtn) {
-    if (!rev || !cloud || backupsBusy) return;
-    backupsBusy = true;
-    saveBackupNowBtn.disabled = true;
-    if (triggerBtn) triggerBtn.disabled = true;
-
-    try {
-      const user = cloud.getCurrentUser();
-      if (user && user.emailVerified && isLocalWorkspaceMeaningful() && typeof cloud.saveRevision === 'function') {
-        await cloud
-          .saveRevision({
-            ...buildCurrentWorkspacePayload(),
-            reason: 'pre-restore',
-            force: true,
-          })
-          .catch(() => {});
-      }
-
-      isApplyingCloudState = true;
-      try {
-        if (rev.colorScheme) setColorScheme(rev.colorScheme);
-        applySnapshot(
-          {
-            html: rev.booksHtml || '',
-            classesHTML: typeof rev.classesHtml === 'string' ? rev.classesHtml : '',
-            storageHTML: typeof rev.storageHtml === 'string' ? rev.storageHtml : undefined,
-            trashHTML: typeof rev.trashHtml === 'string' ? rev.trashHtml : undefined,
-            clipboardId: null,
-            selectedBookButtonIdx: -1,
-          },
-          true
-        );
-        history = [makeSnapshot()];
-        historyIndex = 0;
-        saveToDB().catch(() => {});
-        clearLocalCloudDirty();
-      } finally {
-        isApplyingCloudState = false;
-      }
-
-      if (user) syncedUid = user.uid;
-      closeBackupsOverlay();
-      await flushCloudSync();
-    } catch (err) {
-      console.error('Failed to restore backup:', err);
-    } finally {
-      backupsBusy = false;
-      saveBackupNowBtn.disabled = false;
-      if (triggerBtn) triggerBtn.disabled = false;
-    }
-  }
-
-  async function renderBackupsList() {
-    if (!cloud) return;
-    const user = cloud.getCurrentUser();
-    if (!user || !user.emailVerified) {
-      backupsList.replaceChildren();
-      const empty = document.createElement('div');
-      empty.className = 'backups-empty';
-      empty.textContent = 'sign in to view cloud backups.';
-      backupsList.appendChild(empty);
-      return;
-    }
-
-    backupsList.replaceChildren();
-    const loading = document.createElement('div');
-    loading.className = 'backups-empty';
-    loading.textContent = 'loading backups...';
-    backupsList.appendChild(loading);
-
-    try {
-      const revisions = await cloud.listRevisions();
-      backupsList.replaceChildren();
-      if (!revisions || revisions.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'backups-empty';
-        empty.textContent = 'no backups yet. click "save backup" or edit to create one automatically.';
-        backupsList.appendChild(empty);
-        return;
-      }
-
-      for (const rev of revisions) {
-        const row = document.createElement('div');
-        row.className = 'backup-item';
-
-        const meta = document.createElement('div');
-        meta.className = 'backup-meta';
-
-        const timeEl = document.createElement('div');
-        timeEl.className = 'backup-time';
-        timeEl.textContent = formatBackupTimestamp(rev.createdAtMs);
-
-        const summaryEl = document.createElement('div');
-        summaryEl.className = 'backup-summary';
-        const bLabel = rev.bookCount === 1 ? '1 book' : `${rev.bookCount} books`;
-        const iLabel = rev.imageCount === 1 ? '1 image' : `${rev.imageCount} images`;
-        summaryEl.textContent = `${bLabel} · ${iLabel} · ${formatBackupReason(rev.reason)}`;
-
-        meta.append(timeEl, summaryEl);
-
-        const actions = document.createElement('div');
-        actions.className = 'backup-actions';
-
-        const restoreBtn = createDivButton('', 'restore');
-        restoreBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          restoreBackupRevision(rev, restoreBtn);
-        });
-
-        const delBtn = createDivButton('', 'delete');
-        delBtn.addEventListener('click', async (ev) => {
-          ev.stopPropagation();
-          if (backupsBusy) return;
-          delBtn.disabled = true;
-          restoreBtn.disabled = true;
-          try {
-            await cloud.deleteRevision(rev.id);
-            row.remove();
-            if (backupsList.children.length === 0) {
-              const empty = document.createElement('div');
-              empty.className = 'backups-empty';
-              empty.textContent = 'no backups yet.';
-              backupsList.appendChild(empty);
-            }
-          } catch (err) {
-            console.error('Failed to delete backup:', err);
-            delBtn.disabled = false;
-            restoreBtn.disabled = false;
-          }
-        });
-
-        actions.append(restoreBtn, delBtn);
-        row.append(meta, actions);
-        backupsList.appendChild(row);
-      }
-    } catch (err) {
-      console.error('Failed to list backups:', err);
-      backupsList.replaceChildren();
-      const msg = document.createElement('div');
-      msg.className = 'backups-empty';
-      msg.textContent = 'unable to load backups.';
-      backupsList.appendChild(msg);
-    }
-  }
-
-  saveBackupNowBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    if (!cloud || backupsBusy || isOffline) return;
-    const user = cloud.getCurrentUser();
-    if (!user || !user.emailVerified) return;
-    backupsBusy = true;
-    saveBackupNowBtn.disabled = true;
-    const prevLabel = saveBackupNowBtn.textContent;
-    saveBackupNowBtn.textContent = 'saving...';
-    try {
-      await cloud.saveRevision({
-        ...buildCurrentWorkspacePayload(),
-        reason: 'manual',
-        force: true,
-      });
-      await renderBackupsList();
-    } catch (err) {
-      console.error('Failed to save backup:', err);
-    } finally {
-      backupsBusy = false;
-      saveBackupNowBtn.disabled = false;
-      saveBackupNowBtn.textContent = prevLabel;
-    }
-  });
-
-  closeBackupsBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeBackupsOverlay();
-  });
-
-  backupsBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closePublishPrompt();
-    closeTopMenu();
-    closeStorageClassFilter();
-    if (isSigMode()) discardPendingNewSignatures();
-    document.body.classList.remove('published-open', 'private-open', 'trash-open', 'storage-open', 'shares-open');
-    const opening = !document.body.classList.contains('backups-open');
-    document.body.classList.toggle('backups-open', opening);
-    syncViewModeButtons();
-    setWritable(null);
-    setSelected(null);
-    if (opening) {
-      renderBackupsList();
-    } else {
-      setCurrentSignature();
-    }
-  });
-
-  let sharesBusy = false;
-  let loadedSharesCache = [];
-
-  function closeSharesOverlay() {
-    if (!document.body.classList.contains('shares-open')) return;
-    document.body.classList.remove('shares-open');
-    syncViewModeButtons();
-    setCurrentSignature();
-  }
-
-  function parseShareIdFromInput(raw) {
-    const trimmed = String(raw || '').trim();
-    if (!trimmed) return null;
-    try {
-      const parsed = new URL(trimmed, window.location.origin);
-      const param = parsed.searchParams.get('share');
-      if (param && param.trim()) return param.trim();
-    } catch (_) {}
-    const match = trimmed.match(/[?&]share=([a-zA-Z0-9_\-]+)/);
-    if (match && match[1]) return match[1];
-    if (/^[a-zA-Z0-9_\-]{12,128}$/.test(trimmed)) return trimmed;
-    return null;
-  }
-
-  function countPagesInSharedHtml(bookHtml) {
-    if (typeof bookHtml !== 'string' || !bookHtml) return 0;
-    const matches = bookHtml.match(/<div\b[^>]*\bclass="[^"]*\bpage\b/gi);
-    return matches ? matches.length : 0;
-  }
-
-  function parseSharedBookIntoParts(bookHtml) {
-    if (typeof bookHtml !== 'string' || !bookHtml.trim()) return null;
-    const wrapper = document.createElement('div');
-    wrapper.appendChild(parseHtmlForLiveDom(bookHtml));
-    const rawBook = wrapper.querySelector('.book') || wrapper.firstElementChild;
-    if (!rawBook) return null;
-
-    stripTransientClasses(rawBook);
-    migrateLegacyInputDivs(rawBook);
-    migrateLegacySpreadImages(rawBook);
-    migrateLegacySpreadsToPages(rawBook);
-    migrateLegacyPageNumbers(rawBook);
-
-    const bookCustomClasses = getCustomClasses(rawBook, BOOK_SYSTEM_CLASSES);
-    const signatures = [];
-
-    const existingSigs = Array.from(rawBook.querySelectorAll(':scope > .signature:not(.newsignature)'));
-    if (existingSigs.length > 0) {
-      for (const sig of existingSigs) {
-        sig.classList.remove(
-          'currentsignature',
-          'selected',
-          'preselected',
-          'droppable',
-          'ungrouped',
-          'pending-new-sig'
-        );
-        delete sig.dataset.shareId;
-        delete sig.dataset.bookCover;
-        const pages = getRealPages(sig);
-        if (pages.length === 0) continue;
-        layoutPages(sig, pages);
-        signatures.push(sig);
-      }
-    } else {
-      const pages = Array.from(rawBook.querySelectorAll(':scope > .page:not(.ghost)'));
-      let currentSig = null;
-      const pushNewSig = (firstPage) => {
-        const sigEl = document.createElement('div');
-        const extraClasses = [];
-        if (firstPage && firstPage.dataset.signatureStartSpread === '1') {
-          extraClasses.push('start-spread');
-        }
-        if (firstPage && firstPage.dataset.signatureClass) {
-          extraClasses.push(
-            ...firstPage.dataset.signatureClass
-              .split(/\s+/)
-              .map((c) => c.trim())
-              .filter(Boolean)
-          );
-        }
-        sigEl.className = ['signature', ...extraClasses].join(' ');
-        signatures.push(sigEl);
-        return sigEl;
-      };
-
-      const hasAnySigStart = pages.some((p) => p.dataset.signatureStart === '1');
-      for (const p of pages) {
-        const startsSig = p.dataset.signatureStart === '1';
-        if (!currentSig || startsSig) {
-          currentSig = pushNewSig(startsSig ? p : null);
-          if (!startsSig && rawBook.classList.contains('start-spread') && signatures.length === 1) {
-            currentSig.classList.add('start-spread');
-          }
-          if (!hasAnySigStart && signatures.length === 1 && bookCustomClasses.length > 0) {
-            bookCustomClasses.forEach((c) => currentSig.classList.add(c));
-          }
-        }
-        delete p.dataset.signatureStart;
-        delete p.dataset.signatureStartSpread;
-        delete p.dataset.signatureClass;
-        currentSig.appendChild(p);
-      }
-      for (const sig of signatures) {
-        layoutPages(sig, getRealPages(sig));
-      }
-    }
-
-    for (const sig of signatures) {
-      sig.querySelectorAll('img').forEach((img) => {
-        img.draggable = false;
-        const rawSrc = img.getAttribute('src') || '';
-        const normalizedR2 = img.dataset.r2Url
-          ? extractRawR2UrlFromSrc(img.dataset.r2Url) || img.dataset.r2Url
-          : extractRawR2UrlFromSrc(rawSrc);
-        if (normalizedR2) {
-          img.dataset.r2Url = normalizedR2;
-          const derivedKey = deriveR2KeyFromUrl(normalizedR2);
-          if (derivedKey) img.dataset.r2Key = derivedKey;
-          // Imported R2 share images use the unified local R2 blob cache instead of stale local imgIds
-          delete img.dataset.imgId;
-          const cached = storage.getCachedR2UrlForTier(normalizedR2, storage.imageTier);
-          if (cached) {
-            img.dataset.imgTier = storage.imageTier;
-            img.setAttribute('src', cached);
-          } else {
-            img.removeAttribute('src');
-          }
-        } else if (rawSrc && !rawSrc.startsWith('blob:') && img.dataset.imgId) {
-          delete img.dataset.imgId;
-        }
-      });
-      storage.hydrateImages(sig);
-      sig.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
-        el.contentEditable = 'false';
-      });
-    }
-
-    return signatures.length > 0 ? { signatures, bookCustomClasses } : null;
-  }
-
-  function importShares(shareItems, mode = 'group') {
-    const validShares = (shareItems || []).filter((s) => s && typeof s.bookHtml === 'string' && s.bookHtml.trim());
-    if (validShares.length === 0) return false;
-
-    const prepared = [];
-    for (const share of validShares) {
-      const parts = parseSharedBookIntoParts(share.bookHtml);
-      if (parts && parts.signatures.length > 0) {
-        prepared.push({ share, parts });
-      }
-    }
-    if (prepared.length === 0) return false;
-
-    const importedBooks = [];
-    const importedSigs = [];
-    let targetBook = null;
-
-    recordChange(
-      () => {
-        for (const { share } of prepared) {
-          if (share.classesCss) mergeClassesFromCss(share.classesCss);
-        }
-
-        if (mode === 'book') {
-          for (const { parts } of prepared) {
-            const newBook = document.createElement('div');
-            newBook.className = ['book', ...parts.bookCustomClasses].join(' ');
-            applyActiveShelfClass(newBook);
-            for (const sig of parts.signatures) {
-              newBook.appendChild(sig);
-              importedSigs.push(sig);
-            }
-            newBook.appendChild(createSignature(true));
-            booksContainer.appendChild(newBook);
-            importedBooks.push(newBook);
-          }
-        } else {
-          targetBook = getCurrentBook() || getVisibleBooks()[0] || null;
-          if (!targetBook) {
-            targetBook = createBook(false);
-            applyActiveShelfClass(targetBook);
-            booksContainer.appendChild(targetBook);
-          }
-          const existingRealSigs = getRealSignatures(targetBook);
-          const trailing = targetBook.querySelector(':scope > .signature.newsignature');
-          const allPristineEmpty =
-            existingRealSigs.length === 1 &&
-            isPristineNewSignature(existingRealSigs[0]) &&
-            getRealPages(existingRealSigs[0]).every((p) => isContentEmpty(p));
-
-          for (const { parts } of prepared) {
-            for (const sig of parts.signatures) {
-              if (trailing) trailing.before(sig);
-              else targetBook.appendChild(sig);
-              importedSigs.push(sig);
-            }
-          }
-          if (allPristineEmpty && importedSigs.length > 0) {
-            existingRealSigs[0].remove();
-          }
-          ensureTrailingSignature(targetBook);
-        }
-      },
-      () => {
-        closeSharesOverlay();
-        if (mode === 'book' && importedBooks.length > 0 && booksContainer.contains(importedBooks[0])) {
-          setViewMode('book', { targetBook: importedBooks[0] });
-        } else if (importedSigs.length > 0 && booksContainer.contains(importedSigs[0])) {
-          const ownerBook = importedSigs[0].closest('.book');
-          setViewMode('layout', { targetBook: ownerBook || targetBook, targetSig: importedSigs[0] });
-        }
-        for (const sig of importedSigs) {
-          if (booksContainer.contains(sig)) storage.hydrateImages(sig);
-        }
-      }
-    );
-    saveToDB().catch(() => {});
-    scheduleCloudSync(true);
-    return true;
-  }
-
-  async function importShareFromUrlInput(mode = 'group') {
-    if (!cloud || sharesBusy) return;
-    const shareId = parseShareIdFromInput(sharesUrlInput.value);
-    if (!shareId) {
-      sharesStatus.textContent = 'enter a valid share link or id.';
-      sharesUrlInput.focus();
-      return;
-    }
-    sharesBusy = true;
-    importUrlAsGroupBtn.disabled = true;
-    importUrlAsBookBtn.disabled = true;
-    sharesStatus.textContent = 'loading share...';
-    try {
-      const data = await cloud.loadShare(shareId);
-      if (!data || !data.bookHtml) {
-        sharesStatus.textContent = 'share link not found.';
-        return;
-      }
-      const ok = importShares([{ id: shareId, ...data }], mode);
-      if (ok) {
-        sharesUrlInput.value = '';
-        sharesStatus.textContent = '';
-      } else {
-        sharesStatus.textContent = 'nothing to import from that share.';
-      }
-    } catch (err) {
-      console.error('Failed to import share URL:', err);
-      sharesStatus.textContent = 'unable to load share link.';
-    } finally {
-      sharesBusy = false;
-      importUrlAsGroupBtn.disabled = false;
-      importUrlAsBookBtn.disabled = false;
-    }
-  }
-
-  async function renderSharesList() {
-    if (!cloud) return;
-    sharesStatus.textContent = '';
-    loadedSharesCache = [];
-    importAllSharesGroupsBtn.disabled = true;
-    importAllSharesBooksBtn.disabled = true;
-
-    const user = cloud.getCurrentUser();
-    if (!user || !user.emailVerified) {
-      sharesList.replaceChildren();
-      const empty = document.createElement('div');
-      empty.className = 'shares-empty';
-      empty.textContent = 'sign in to list your saved share links, or paste any share url above.';
-      sharesList.appendChild(empty);
-      return;
-    }
-
-    sharesList.replaceChildren();
-    const loading = document.createElement('div');
-    loading.className = 'shares-empty';
-    loading.textContent = 'loading share links...';
-    sharesList.appendChild(loading);
-
-    try {
-      const shares = typeof cloud.listShares === 'function' ? await cloud.listShares(100) : [];
-      loadedSharesCache = shares || [];
-      sharesList.replaceChildren();
-
-      if (loadedSharesCache.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'shares-empty';
-        empty.textContent = 'no saved share links found. paste a share url above to import one.';
-        sharesList.appendChild(empty);
-        return;
-      }
-
-      importAllSharesGroupsBtn.disabled = false;
-      importAllSharesBooksBtn.disabled = false;
-
-      for (const share of loadedSharesCache) {
-        const row = document.createElement('div');
-        row.className = 'share-item';
-
-        const meta = document.createElement('div');
-        meta.className = 'share-meta';
-
-        const titleEl = document.createElement('div');
-        titleEl.className = 'share-title';
-        titleEl.textContent = share.title || 'Untitled';
-
-        const pageCount = countPagesInSharedHtml(share.bookHtml);
-        const pLabel = pageCount === 1 ? '1 page' : `${pageCount} pages`;
-        const summaryEl = document.createElement('div');
-        summaryEl.className = 'share-summary';
-        const ts = share.updatedAtMs ? formatBackupTimestamp(share.updatedAtMs) : '';
-        summaryEl.textContent = [pLabel, ts, share.id.slice(0, 8)].filter(Boolean).join(' · ');
-
-        meta.append(titleEl, summaryEl);
-
-        const actions = document.createElement('div');
-        actions.className = 'share-actions';
-
-        const asGroupBtn = createDivButton('', 'as group');
-        asGroupBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          if (sharesBusy) return;
-          importShares([share], 'group');
-        });
-
-        const asBookBtn = createDivButton('', 'as book');
-        asBookBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          if (sharesBusy) return;
-          importShares([share], 'book');
-        });
-
-        const copyLinkBtn = createDivButton('', 'copy link');
-        copyLinkBtn.addEventListener('click', async (ev) => {
-          ev.stopPropagation();
-          const url = `${window.location.origin}${window.location.pathname}?share=${share.id}`;
-          try {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              await navigator.clipboard.writeText(url);
-            }
-            copyLinkBtn.textContent = 'copied';
-            setTimeout(() => {
-              if (copyLinkBtn.isConnected) copyLinkBtn.textContent = 'copy link';
-            }, 1400);
-          } catch (_) {}
-        });
-
-        actions.append(asGroupBtn, asBookBtn, copyLinkBtn);
-        row.append(meta, actions);
-        sharesList.appendChild(row);
-      }
-    } catch (err) {
-      console.error('Failed to list shares:', err);
-      sharesList.replaceChildren();
-      const msg = document.createElement('div');
-      msg.className = 'shares-empty';
-      msg.textContent = 'unable to list share links. you can still paste a share url above.';
-      sharesList.appendChild(msg);
-    }
-  }
-
-  importAllSharesGroupsBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (sharesBusy || importAllSharesGroupsBtn.disabled || loadedSharesCache.length === 0) return;
-    importShares(loadedSharesCache, 'group');
-  });
-
-  importAllSharesBooksBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (sharesBusy || importAllSharesBooksBtn.disabled || loadedSharesCache.length === 0) return;
-    importShares(loadedSharesCache, 'book');
-  });
-
-  closeSharesBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeSharesOverlay();
-  });
-
-  importUrlAsGroupBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    importShareFromUrlInput('group');
-  });
-
-  importUrlAsBookBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    importShareFromUrlInput('book');
-  });
-
-  sharesUrlForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    importShareFromUrlInput('group');
-  });
-
-  sharesBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closePublishPrompt();
-    closeTopMenu();
-    closeStorageClassFilter();
-    if (isSigMode()) discardPendingNewSignatures();
-    document.body.classList.remove('published-open', 'private-open', 'trash-open', 'storage-open', 'backups-open');
-    const opening = !document.body.classList.contains('shares-open');
-    document.body.classList.toggle('shares-open', opening);
-    syncViewModeButtons();
-    setWritable(null);
-    setSelected(null);
-    if (opening) {
-      renderSharesList();
-    } else {
-      setCurrentSignature();
-    }
-  });
-
   newToggle.addEventListener('click', (e) => {
     e.stopPropagation();
     if (newDrawer.classList.contains('open')) {
@@ -15938,294 +13578,6 @@
     }
   });
 
-  let importR2Busy = false;
-  let r2ImportedUid = null;
-  let r2ImportGeneration = 0;
-  const recentlyDeletedR2Keys = new Set();
-  let emptyTrashFeedbackTimer = null;
-
-  function scrubDeletedImagesFromTrashHistory(removedImgs) {
-    if (!Array.isArray(removedImgs) || removedImgs.length === 0) return;
-    const removedKeys = new Set();
-    const removedUrls = new Set();
-    const removedIds = new Set();
-    const removedExtKeys = new Set();
-    for (const img of removedImgs) {
-      const key = resolveImgR2Key(img);
-      if (key) removedKeys.add(key);
-      if (img.dataset && img.dataset.r2Url) removedUrls.add(img.dataset.r2Url);
-      if (img.dataset && img.dataset.imgId) removedIds.add(img.dataset.imgId);
-      const extKey = resolveImgExtKey(img);
-      if (extKey) removedExtKeys.add(extKey);
-    }
-    if (
-      removedKeys.size === 0 &&
-      removedUrls.size === 0 &&
-      removedIds.size === 0 &&
-      removedExtKeys.size === 0
-    ) {
-      return;
-    }
-
-    for (const snap of history) {
-      if (!snap || typeof snap.trashHTML !== 'string' || !snap.trashHTML) continue;
-      const temp = inertDoc.createElement('div');
-      temp.innerHTML = snap.trashHTML;
-      let changed = false;
-      temp.querySelectorAll('img').forEach((el) => {
-        const k = resolveImgR2Key(el);
-        const ek = resolveImgExtKey(el);
-        if (
-          (k && removedKeys.has(k)) ||
-          (el.dataset.r2Url && removedUrls.has(el.dataset.r2Url)) ||
-          (el.dataset.imgId && removedIds.has(el.dataset.imgId)) ||
-          (ek && removedExtKeys.has(ek))
-        ) {
-          el.remove();
-          changed = true;
-        }
-      });
-      if (changed) {
-        snap.trashHTML = temp.innerHTML;
-      }
-    }
-  }
-
-  async function permanentlyDeleteTrashedImages(rawTargetImgs, { updateCursor = false } = {}) {
-    if (emptyTrashBusy) return false;
-    const targetImgs = (Array.isArray(rawTargetImgs) ? rawTargetImgs : []).filter(
-      (img) => img && img.tagName === 'IMG' && trashContainer.contains(img)
-    );
-    if (targetImgs.length === 0) return false;
-
-    if (emptyTrashFeedbackTimer) {
-      clearTimeout(emptyTrashFeedbackTimer);
-      emptyTrashFeedbackTimer = null;
-    }
-
-    emptyTrashBusy = true;
-    emptyTrashBtn.disabled = true;
-    emptyTrashBtn.textContent = '...';
-    r2ImportGeneration++;
-
-    let failedCount = 0;
-
-    try {
-      const activeR2Keys = new Set();
-      booksContainer.querySelectorAll('img').forEach((img) => {
-        const k = resolveImgR2Key(img);
-        if (k) activeR2Keys.add(k);
-      });
-      storageContainer.querySelectorAll('img').forEach((img) => {
-        const k = resolveImgR2Key(img);
-        if (k) activeR2Keys.add(k);
-      });
-
-      const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
-      const currentUid = user && user.emailVerified ? user.uid : '';
-      const canReachR2 = Boolean(currentUid) && !isOffline && (typeof navigator === 'undefined' || navigator.onLine !== false);
-
-      const keysToDelete = [];
-      const keysToDeleteSet = new Set();
-      const failedKeys = new Set();
-
-      for (const img of targetImgs) {
-        const key = resolveImgR2Key(img);
-        if (!key || activeR2Keys.has(key)) continue;
-        if (!canReachR2) {
-          failedKeys.add(key);
-          continue;
-        }
-        // Only delete objects owned by the signed-in user; shared images from another uid cannot be deleted from their bucket prefix
-        if (!key.startsWith(`${currentUid}/`)) continue;
-        if (!keysToDeleteSet.has(key)) {
-          keysToDeleteSet.add(key);
-          keysToDelete.push(key);
-        }
-      }
-
-      const deletedKeys = new Set();
-      if (keysToDelete.length > 0) {
-        let nextIdx = 0;
-        const concurrency = Math.min(6, keysToDelete.length);
-        const worker = async () => {
-          while (nextIdx < keysToDelete.length) {
-            const key = keysToDelete[nextIdx++];
-            const ok = await storage.deleteFromR2(key);
-            if (ok) {
-              deletedKeys.add(key);
-              recentlyDeletedR2Keys.add(key);
-            } else {
-              failedKeys.add(key);
-            }
-          }
-        };
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
-      }
-
-      r2ImportGeneration++;
-      failedCount = failedKeys.size;
-
-      const removableImgs = targetImgs.filter((img) => {
-        const key = resolveImgR2Key(img);
-        if (!key || activeR2Keys.has(key)) return true;
-        if (failedKeys.has(key)) return false;
-        if (currentUid && !key.startsWith(`${currentUid}/`)) return true;
-        return deletedKeys.has(key);
-      });
-
-      if (removableImgs.length > 0) {
-        const removableSet = new Set(removableImgs);
-        const allBefore = Array.from(trashContainer.querySelectorAll(':scope > img'));
-        const firstIdx = Math.min(
-          ...removableImgs.map((t) => allBefore.indexOf(t)).filter((i) => i >= 0)
-        );
-        const remaining = allBefore.filter((img) => !removableSet.has(img));
-
-        recordChange(() => {
-          if (updateCursor) {
-            clearSelectionKeepCursor();
-          } else if (selectedEls.some((el) => removableSet.has(el) || trashContainer.contains(el))) {
-            setSelected(null);
-          }
-          removableImgs.forEach((img) => img.remove());
-          if (updateCursor) {
-            const nextImg = remaining[Math.min(firstIdx, remaining.length - 1)] || null;
-            if (nextImg && trashContainer.contains(nextImg)) {
-              setOverlayCursor(nextImg);
-            }
-          }
-        });
-
-        scrubDeletedImagesFromTrashHistory(removableImgs);
-        if (saveTimer) {
-          clearTimeout(saveTimer);
-          saveTimer = null;
-        }
-        await saveToDB().catch(() => {});
-        const flushPromise = flushCloudSync();
-        if (flushPromise && typeof flushPromise.then === 'function') {
-          await flushPromise.catch(() => {});
-        }
-        void storage.gcOrphanedImages(document.body, history, clipboardPool, saveToDB);
-        refreshR2Usage();
-      }
-
-      if (failedCount > 0) {
-        console.warn(
-          `Empty trash kept ${failedCount} image(s) in trash because R2 deletion did not complete.`
-        );
-      }
-
-      return removableImgs.length > 0;
-    } finally {
-      emptyTrashBusy = false;
-      if (failedCount > 0) {
-        emptyTrashBtn.textContent = `retry (${failedCount})`;
-        emptyTrashFeedbackTimer = setTimeout(() => {
-          emptyTrashFeedbackTimer = null;
-          if (!emptyTrashBusy) emptyTrashBtn.textContent = 'empty trash';
-        }, 2500);
-      } else {
-        emptyTrashBtn.textContent = 'empty trash';
-      }
-      syncSelectionActionsUI();
-    }
-  }
-
-  emptyTrashBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const trashedImgs = Array.from(trashContainer.querySelectorAll(':scope > img'));
-    if (trashedImgs.length === 0) return;
-    await permanentlyDeleteTrashedImages(trashedImgs, { updateCursor: false });
-  });
-
-  async function importR2ImagesIntoStorage({ silent = true } = {}) {
-    if (isSharePreview || importR2Busy || emptyTrashBusy) return 0;
-    if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0;
-    const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
-    if (!user || !user.emailVerified) return 0;
-
-    importR2Busy = true;
-    const startGen = r2ImportGeneration;
-
-    try {
-      const result = await storage.listR2Images();
-      if (emptyTrashBusy || r2ImportGeneration !== startGen) {
-        return 0;
-      }
-      const r2Images = result && Array.isArray(result.images) ? result.images : [];
-      r2ImportedUid = user.uid;
-
-      const storageIdx = buildImgLookupIndex(storageContainer);
-      const trashIdx = buildImgLookupIndex(trashContainer);
-
-      const toAdd = [];
-      for (const item of r2Images) {
-        if (item.key && recentlyDeletedR2Keys.has(item.key)) {
-          continue;
-        }
-        const probe = { dataset: { r2Url: item.url, r2Key: item.key } };
-        const existingStorage = storageIdx.find(probe);
-        if (existingStorage) {
-          if (!existingStorage.dataset.r2Key && item.key) {
-            existingStorage.dataset.r2Key = item.key;
-            storageIdx.add(existingStorage);
-          }
-          if (!existingStorage.dataset.filename && item.filename) {
-            existingStorage.dataset.filename = item.filename;
-          }
-          continue;
-        }
-        if (trashIdx.find(probe)) {
-          continue;
-        }
-        toAdd.push(item);
-      }
-
-      const appendNewImages = () => {
-        const frag = document.createDocumentFragment();
-        for (const item of toAdd) {
-          const img = createImgElement(
-            {
-              r2Url: item.url,
-              r2Key: item.key,
-              src: item.url,
-              filename: item.filename || '',
-            },
-            true
-          );
-          img.draggable = false;
-          frag.appendChild(img);
-        }
-        storageContainer.appendChild(frag);
-        syncStorageShelfFilter();
-
-        if (
-          document.body.classList.contains('storage-open') &&
-          !document.body.classList.contains('storage-class-filter')
-        ) {
-          requestAnimationFrame(() => hydrateVisibleTrayImages(storageContainer));
-        }
-      };
-
-      if (toAdd.length > 0) {
-        if (silent) {
-          appendNewImages();
-          replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-        } else {
-          recordChange(appendNewImages);
-        }
-      }
-
-      return toAdd.length;
-    } catch (_) {
-      return 0;
-    } finally {
-      importR2Busy = false;
-    }
-  }
-
   let lastTouchEventAt = 0;
 
   function markTouchEvent() {
@@ -16450,14 +13802,6 @@
 
   document.addEventListener('click', (e) => {
     const targetNode = e.target;
-    if (
-      publishForm.classList.contains('open') &&
-      targetNode &&
-      !publishForm.contains(targetNode) &&
-      targetNode !== publishBtn
-    ) {
-      closePublishPrompt();
-    }
     const clickedInput = targetNode && targetNode.closest ? targetNode.closest(INPUT_SELECTOR) : null;
     if (clickedInput && booksContainer.contains(clickedInput) && writableEl === clickedInput) {
       return;
@@ -16507,7 +13851,7 @@
             stickyCtrl = false;
             syncModifierButtonsUI();
           }
-          clearSelectionKeepCursor({ preserveToggleCycle: true });
+          clearSelectionKeepCursor();
         }
         if (!wasInClassMode) {
           syncClassSelectionUI();
@@ -17493,10 +14837,6 @@
     }
 
     if (e.key === 'Escape') {
-      if (publishForm.classList.contains('open')) {
-        closePublishPrompt();
-        return;
-      }
       if (topLevel.classList.contains('menu-open')) {
         closeTopMenu();
         return;
@@ -17560,7 +14900,6 @@
         setOverlayCursor(null);
         closeStorageClassFilter();
         document.body.classList.remove('trash-open', 'storage-open', 'backups-open', 'shares-open');
-        applyShelfBodyClasses(lastBookShelf);
         unloadAllTrays();
         syncViewModeButtons();
         setCurrentSignature();
@@ -17778,193 +15117,13 @@
       saveTimer = null;
       saveToDB().catch(() => {});
     }
-    if (cloudSyncTimer) {
+    if (hasPendingCloudSyncTimer()) {
       flushCloudSync();
     }
   });
 
   if (navigator.storage && typeof navigator.storage.persist === 'function') {
     navigator.storage.persist().catch(() => {});
-  }
-
-  function isWorkspaceHtmlMeaningful(booksHtml, storageHtml = '', trashHtml = '', classesHtml = '') {
-    if (typeof storageHtml === 'string' && /<img\b/i.test(storageHtml)) return true;
-    if (typeof trashHtml === 'string' && /<img\b/i.test(trashHtml)) return true;
-    if (typeof booksHtml === 'string' && booksHtml.trim()) {
-      const tmp = inertDoc.createElement('div');
-      tmp.innerHTML = booksHtml;
-      if (tmp.querySelector('img')) return true;
-      const books = tmp.querySelectorAll('.book');
-      if (books.length > 1) return true;
-      if (books.length === 1) {
-        const realSigs = Array.from(books[0].querySelectorAll(':scope > .signature:not(.newsignature)'));
-        if (realSigs.length > 1) return true;
-        if (realSigs.length === 1 && !isPristineEmptyPagesContainer(realSigs[0])) return true;
-        const inputs = books[0].querySelectorAll(INPUT_SELECTOR);
-        for (const inp of inputs) {
-          if ((inp.textContent || '').trim().length > 0) return true;
-        }
-      }
-    }
-    if (typeof classesHtml === 'string' && classesHtml.trim()) {
-      const tmp = inertDoc.createElement('div');
-      tmp.innerHTML = classesHtml;
-      const classItems = tmp.querySelectorAll(CLASS_ITEM_SELECTOR);
-      for (const item of classItems) {
-        if (!item.classList.contains('newclass') && (item.textContent || '').trim().length > 0) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  function isLocalWorkspaceMeaningful() {
-    if (storageContainer.querySelector('img') || trashContainer.querySelector('img')) return true;
-    const books = getBooks();
-    if (books.length > 1) return true;
-    if (books.length === 1) {
-      if (books[0].querySelector('img')) return true;
-      const realSigs = getSignatures(books[0]).filter((s) => !s.classList.contains('newsignature'));
-      if (realSigs.length > 1) return true;
-      if (realSigs.length === 1 && !isPristineEmptyPagesContainer(realSigs[0])) return true;
-    }
-    const classItems = classesContainer.querySelectorAll(CLASS_ITEM_SELECTOR);
-    for (const item of classItems) {
-      if (!item.classList.contains('newclass') && (item.textContent || '').trim().length > 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  async function syncWithCloudOnSignIn(user) {
-    if (!cloud || !user || !user.emailVerified || !localBootDone) return;
-    if (syncedUid === user.uid || syncingUid === user.uid) return;
-    if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      setOfflineState(true);
-      return;
-    }
-    syncingUid = user.uid;
-
-    try {
-      const res = await cloud.loadWorkspace();
-      const cloudHasDoc = Boolean(
-        res && res.exists && res.data && typeof res.data.booksHtml === 'string' && res.data.booksHtml.trim()
-      );
-      const cloudMeaningful =
-        cloudHasDoc &&
-        isWorkspaceHtmlMeaningful(
-          res.data.booksHtml,
-          res.data.storageHtml,
-          res.data.trashHtml,
-          res.data.classesHtml
-        );
-      const localMeaningful = isLocalWorkspaceMeaningful();
-
-      if (cloudHasDoc) {
-        const cloudUpdatedMs =
-          res.data.updatedAt && typeof res.data.updatedAt.toMillis === 'function'
-            ? res.data.updatedAt.toMillis()
-            : 0;
-        const localDirtyAt = getLocalCloudDirtyAt();
-        const preferLocalOverCloud =
-          localMeaningful && (!cloudMeaningful || (localDirtyAt > 0 && localDirtyAt > cloudUpdatedMs));
-
-        if (preferLocalOverCloud) {
-          if (cloudMeaningful && typeof cloud.saveRevision === 'function') {
-            await cloud
-              .saveRevision({
-                booksHtml: res.data.booksHtml || '',
-                classesHtml: typeof res.data.classesHtml === 'string' ? res.data.classesHtml : '',
-                storageHtml: typeof res.data.storageHtml === 'string' ? res.data.storageHtml : '',
-                trashHtml: typeof res.data.trashHtml === 'string' ? res.data.trashHtml : '',
-                colorScheme: res.data.colorScheme || 'light',
-                reason: 'pre-sync',
-                force: true,
-              })
-              .catch(() => {});
-          }
-          syncedUid = user.uid;
-          const uploaded =
-            (await storage.uploadLocalImagesInRoot(booksContainer)) +
-            (await storage.uploadLocalImagesInRoot(storageContainer)) +
-            (await storage.uploadLocalImagesInRoot(trashContainer));
-          if (uploaded > 0) {
-            syncStorageFromBooks();
-            replaceCurrentSnapshot({ immediateSave: true });
-          }
-          scheduleCloudSync(true);
-        } else {
-          let didMigrate = false;
-          isApplyingCloudState = true;
-          try {
-            if (!getSavedColorScheme() && res.data.colorScheme) setColorScheme(res.data.colorScheme);
-            didMigrate = Boolean(
-              applySnapshot(
-                {
-                  html: res.data.booksHtml,
-                  classesHTML: typeof res.data.classesHtml === 'string' ? res.data.classesHtml : '',
-                  storageHTML: typeof res.data.storageHtml === 'string' ? res.data.storageHtml : undefined,
-                  trashHTML: typeof res.data.trashHtml === 'string' ? res.data.trashHtml : undefined,
-                  clipboardId: null,
-                  selectedBookButtonIdx: -1,
-                },
-                true
-              )
-            );
-            history = [makeSnapshot()];
-            historyIndex = 0;
-            saveToDB().catch(() => {});
-            clearLocalCloudDirty();
-          } finally {
-            isApplyingCloudState = false;
-          }
-          if (!isSharePreview && !isOverlayOpen()) {
-            setViewMode(determineInitialViewMode());
-          }
-          syncedUid = user.uid;
-          const migrated =
-            (await storage.uploadLocalImagesInRoot(booksContainer)) +
-            (await storage.uploadLocalImagesInRoot(storageContainer)) +
-            (await storage.uploadLocalImagesInRoot(trashContainer));
-          if (migrated > 0 || didMigrate) {
-            syncStorageFromBooks();
-            replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
-          }
-        }
-      } else {
-        syncedUid = user.uid;
-        if (localMeaningful) {
-          const uploaded =
-            (await storage.uploadLocalImagesInRoot(booksContainer)) +
-            (await storage.uploadLocalImagesInRoot(storageContainer)) +
-            (await storage.uploadLocalImagesInRoot(trashContainer));
-          if (uploaded > 0) {
-            syncStorageFromBooks();
-            replaceCurrentSnapshot({ immediateSave: true });
-          }
-          scheduleCloudSync(true);
-        }
-      }
-      void storage.optimizeStoredImages([booksContainer, storageContainer, trashContainer]);
-      if (r2ImportedUid !== user.uid) {
-        void importR2ImagesIntoStorage({ silent: true });
-      }
-      void syncPublishedBooksFromGitHub().then(() => syncRemoteBookStatusesFromWorker());
-    } catch (err) {
-      syncedUid = null;
-      if (
-        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-        (err && err.code === 'unavailable')
-      ) {
-        setOfflineState(true);
-      } else {
-        console.error('Cloud workspace sync failed:', err);
-      }
-    } finally {
-      syncingUid = null;
-    }
   }
 
   // Boot local state first, then sync with Firebase Auth / Firestore
@@ -18022,56 +15181,6 @@
     } else if (!isSharePreview) {
       void syncPublishedBooksFromGitHub();
     }
-  });
-
-  let r2PollTimer = null;
-  let lastR2FetchAt = 0;
-  let r2TooltipText = '';
-
-  function hideR2Tooltip() {
-    r2Tooltip.classList.remove('visible');
-  }
-
-  function positionR2Tooltip() {
-    if (!r2Tooltip.classList.contains('visible')) return;
-    const margin = 8;
-    const anchor = r2Stats.getBoundingClientRect();
-    const tip = r2Tooltip.getBoundingClientRect();
-
-    let left = anchor.left;
-    if (left + tip.width > window.innerWidth - margin) {
-      left = window.innerWidth - tip.width - margin;
-    }
-    if (left < margin) left = margin;
-
-    let top = anchor.bottom + 6;
-    if (top + tip.height > window.innerHeight - margin) {
-      const above = anchor.top - tip.height - 6;
-      top = above >= margin ? above : Math.max(margin, window.innerHeight - tip.height - margin);
-    }
-
-    r2Tooltip.style.left = `${Math.round(left)}px`;
-    r2Tooltip.style.top = `${Math.round(top)}px`;
-  }
-
-  function setR2TooltipText(text) {
-    r2TooltipText = text || '';
-    r2Tooltip.textContent = r2TooltipText;
-    if (!r2TooltipText) {
-      hideR2Tooltip();
-    } else if (r2Tooltip.classList.contains('visible')) {
-      positionR2Tooltip();
-    }
-  }
-
-  r2Stats.addEventListener('mouseenter', () => {
-    if (!r2TooltipText || r2Stats.style.display === 'none') return;
-    r2Tooltip.classList.add('visible');
-    positionR2Tooltip();
-  });
-
-  r2Stats.addEventListener('mouseleave', () => {
-    hideR2Tooltip();
   });
 
   function finishBookWheelSnap() {
@@ -18172,15 +15281,15 @@
     { passive: true }
   );
 
-  window.addEventListener('scroll', hideR2Tooltip, { passive: true });
   window.addEventListener('scroll', scheduleSyncCurrentFromViewport, { passive: true });
   booksContainer.addEventListener('scroll', scheduleSyncCurrentFromViewport, { passive: true });
   booksContainer.addEventListener(
     'wheel',
     (e) => {
       if (!isBookMode() || isOverlayOpen() || e.ctrlKey || e.metaKey) return;
-      const descTarget = e.target && e.target.closest ? e.target.closest('.book-meta-description') : null;
-      if (descTarget && descTarget.scrollHeight > descTarget.clientHeight) return;
+      const metaScrollTarget =
+        e.target && e.target.closest ? e.target.closest('.book-meta-description, .book-meta') : null;
+      if (metaScrollTarget && metaScrollTarget.scrollHeight > metaScrollTarget.clientHeight) return;
       const useVertical = Math.abs(e.deltaY) >= Math.abs(e.deltaX);
       let delta = useVertical ? e.deltaY : e.deltaX;
       if (delta === 0) return;
@@ -18446,8 +15555,6 @@
     { passive: true }
   );
 
-  window.addEventListener('resize', positionR2Tooltip, { passive: true });
-
   if (!isSharePreview && typeof attachEditorZoom === 'function') {
     customZoomApi = attachEditorZoom({
       ui,
@@ -18467,219 +15574,5 @@
     });
   }
 
-  function renderR2Usage(data) {
-    if (!data) {
-      setR2TooltipText(
-        [
-          '-/10 GB',
-          '-/1000000 writes',
-          '-/10000000 reads',
-          '-/5000 unique transforms',
-        ].join('\n')
-      );
-      return;
-    }
-    const limitGb = Math.round((data.storageLimitBytes || 10_000_000_000) / 1_000_000_000);
-    const writesLimit = data.writesLimit || 1_000_000;
-    const readsLimit = data.readsLimit || 10_000_000;
-    const transformsLimit = data.transformationsLimit || 5_000;
-
-    const summaryLines = [
-      `${formatStorageGb(data.storageBytes)}/${limitGb} GB`,
-      `${typeof data.writes === 'number' ? data.writes : '-'}/${writesLimit} writes`,
-      `${typeof data.reads === 'number' ? data.reads : '-'}/${readsLimit} reads`,
-      `${typeof data.transformations === 'number' ? data.transformations : '-'}/${transformsLimit} unique transforms`,
-    ];
-
-    let detailText = '';
-    if (data.actions && typeof data.actions === 'object') {
-      const entries = Object.entries(data.actions).sort((a, b) => Number(b[1]) - Number(a[1]));
-      detailText =
-        entries.length > 0
-          ? entries.map(([k, v]) => `${k}: ${v}`).join('\n')
-          : 'no operations in window';
-    }
-    setR2TooltipText(
-      detailText ? `${summaryLines.join('\n')}\n\n${detailText}` : summaryLines.join('\n')
-    );
-  }
-
-  renderR2Usage(null);
-
-  async function refreshR2Usage() {
-    if (isSharePreview || document.hidden) return;
-    if (isOffline) {
-      setR2TooltipText('offline');
-      return;
-    }
-    lastR2FetchAt = Date.now();
-    const data = await storage.getR2Usage();
-    if (isOffline) {
-      setR2TooltipText('offline');
-      return;
-    }
-    renderR2Usage(data);
-  }
-
-  r2Stats.addEventListener('click', (e) => {
-    e.stopPropagation();
-    refreshR2Usage();
-  });
-
-  async function handleBackOnline() {
-    setOfflineState(false);
-    if (isSharePreview || reconnectSyncRunning) return;
-    if (cloud && !cloudInitDone) {
-      await initCloud();
-    }
-    const user = cloud ? cloud.getCurrentUser() : null;
-    if (!user || !user.emailVerified) return;
-
-    reconnectSyncRunning = true;
-    try {
-      if (syncedUid !== user.uid) {
-        await syncWithCloudOnSignIn(user);
-      }
-      if (syncedUid === user.uid) {
-        const uploaded =
-          (await storage.uploadLocalImagesInRoot(booksContainer)) +
-          (await storage.uploadLocalImagesInRoot(storageContainer)) +
-          (await storage.uploadLocalImagesInRoot(trashContainer));
-        if (uploaded > 0) {
-          syncStorageFromBooks();
-          replaceCurrentSnapshot({ immediateSave: true });
-          pendingCloudSync = true;
-        }
-        if (pendingCloudSync) {
-          await flushCloudSync();
-        }
-      }
-      refreshR2Usage();
-    } finally {
-      reconnectSyncRunning = false;
-    }
-  }
-
-  setOfflineState(isOffline);
-
-  window.addEventListener('offline', () => {
-    setOfflineState(true);
-  });
-
-  window.addEventListener('online', () => {
-    handleBackOnline();
-  });
-
-  window.addEventListener('bookapp:network', (e) => {
-    const online = Boolean(e && e.detail && e.detail.online);
-    if (!online) {
-      setOfflineState(true);
-    } else if (isOffline) {
-      handleBackOnline();
-    }
-  });
-
-  function startR2Polling() {
-    if (isSharePreview) return;
-    r2Stats.style.display = '';
-    refreshR2Usage();
-    if (r2PollTimer) clearInterval(r2PollTimer);
-    r2PollTimer = setInterval(refreshR2Usage, 300000);
-  }
-
-  function stopR2Polling() {
-    if (r2PollTimer) {
-      clearInterval(r2PollTimer);
-      r2PollTimer = null;
-    }
-    r2Stats.style.display = 'none';
-  }
-
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && r2PollTimer && Date.now() - lastR2FetchAt >= 60000) {
-      refreshR2Usage();
-    }
-  });
-
-  let cloudInitDone = false;
-  let cloudInitPending = null;
-
-  function getAuthUsername(user) {
-    if (!user) return '';
-    if (user.email) return user.email.split('@')[0];
-    return user.displayName || '';
-  }
-
-  function initCloud() {
-    if (!cloud || cloudInitDone) return Promise.resolve();
-    if (cloudInitPending) return cloudInitPending;
-
-    cloudInitPending = cloud
-      .init(({ user }) => {
-        cloudInitDone = true;
-        authBtn.style.display = '';
-        authBtn.disabled = false;
-        if (user) {
-          authBtn.textContent = 'sign out';
-          authBtn.title = 'Sign out';
-          shareBtn.style.display = '';
-          publishBtn.style.display = '';
-          sharesBtn.style.display = '';
-          backupsBtn.style.display = '';
-          startR2Polling();
-          syncAllBookMetaUI();
-          syncWithCloudOnSignIn(user);
-        } else {
-          if (window.__ALTCOMICS_MODE__ === 'edit') {
-            window.location.reload();
-            return;
-          }
-          syncedUid = null;
-          syncingUid = null;
-          r2ImportedUid = null;
-          r2ImportGeneration++;
-          recentlyDeletedR2Keys.clear();
-          authBtn.textContent = 'sign in';
-          authBtn.title = 'Sign in with Google';
-          shareBtn.style.display = 'none';
-          publishBtn.style.display = 'none';
-          sharesBtn.style.display = 'none';
-          backupsBtn.style.display = 'none';
-          closeBackupsOverlay();
-          closeSharesOverlay();
-          closePublishPrompt();
-          stopR2Polling();
-          syncAllBookMetaUI();
-        }
-      })
-      .then(() => {
-        cloudInitDone = true;
-      })
-      .catch((err) => {
-        const isNetworkErr =
-          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-          (err && (err.code === 'offline' || err.name === 'TypeError'));
-        if (isNetworkErr) {
-          authBtn.textContent = 'sign in';
-          authBtn.disabled = false;
-          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-            setOfflineState(true);
-          }
-        } else {
-          console.warn('Firebase init unavailable:', err);
-          authBtn.style.display = 'none';
-        }
-      })
-      .finally(() => {
-        cloudInitPending = null;
-      });
-
-    return cloudInitPending;
-  }
-
-  if (cloud) {
-    initCloud();
-  } else {
-    authBtn.style.display = 'none';
-  }
+  startCloudSync();
 })();

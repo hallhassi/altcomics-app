@@ -9,7 +9,8 @@
     "build:site": "node scripts/build-site.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "test": "node --test scripts/test-app.mjs",
+    "lint": "tsc --noEmit && node --test scripts/test-app.mjs"
   },
   "dependencies": {
     "vite": "^8.3.0"
