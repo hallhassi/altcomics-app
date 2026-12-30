@@ -532,7 +532,7 @@
             setViewMode('book', { targetBook: importedBooks[0] });
           } else if (importedSigs.length > 0 && booksContainer.contains(importedSigs[0])) {
             const ownerBook = importedSigs[0].closest('.book');
-            setViewMode('layout', { targetBook: ownerBook || targetBook, targetSig: importedSigs[0] });
+            setViewMode('book', { targetBook: ownerBook || targetBook, targetSig: importedSigs[0] });
           }
           for (const sig of importedSigs) {
             if (booksContainer.contains(sig)) storage.hydrateImages(sig);
@@ -738,7 +738,7 @@
               ...sigCustom,
             ].join(' ');
             bookClone
-              .querySelectorAll(':scope > .book-meta, :scope > .new, :scope > .url, :scope > .publish, .page.ghost')
+              .querySelectorAll(':scope > .book-meta, :scope > .new, :scope > .url, :scope > .publish, .page.ghost, .blank-page-ui')
               .forEach((n) => n.remove());
             migrateLegacyPageNumbers(bookClone);
             bookClone.querySelectorAll('img').forEach((img) => {

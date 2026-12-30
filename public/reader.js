@@ -882,6 +882,74 @@
   const pwa = createPwaInstallController();
   installTripleTapToEdit();
 
+  function buildReaderThresholdTableValues(v) {
+    const clamped = Math.max(0, Math.min(256, v));
+    if (clamped <= 0) return '1';
+    if (clamped >= 256) return '0';
+    return `${'0 '.repeat(clamped)}${'1 '.repeat(256 - clamped).trimEnd()}`;
+  }
+
+  function syncThresholdSvgFilters(cssText) {
+    if (typeof document === 'undefined' || !document.body) return;
+    const raw = String(cssText || '');
+    const values = new Set();
+    const re = /svg-threshold-(\d+)/g;
+    let match;
+    while ((match = re.exec(raw))) {
+      const n = parseInt(match[1], 10);
+      if (Number.isFinite(n) && n >= 0 && n <= 256) {
+        values.add(n);
+      }
+    }
+    let svg = document.getElementById('threshold-svg-filters');
+    if (values.size === 0) {
+      if (svg) svg.remove();
+      return;
+    }
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    if (!svg) {
+      svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('id', 'threshold-svg-filters');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('width', '0');
+      svg.setAttribute('height', '0');
+      svg.style.cssText =
+        'position:fixed;width:0;height:0;overflow:hidden;pointer-events:none;';
+      document.body.appendChild(svg);
+    }
+    const wantedIds = new Set();
+    for (const v of values) {
+      const id = `svg-threshold-${v}`;
+      wantedIds.add(id);
+      if (svg.querySelector(`#${id}`)) continue;
+      const filter = document.createElementNS(SVG_NS, 'filter');
+      filter.setAttribute('id', id);
+      filter.setAttribute('x', '0%');
+      filter.setAttribute('y', '0%');
+      filter.setAttribute('width', '100%');
+      filter.setAttribute('height', '100%');
+      filter.setAttribute('color-interpolation-filters', 'sRGB');
+
+      const sat = document.createElementNS(SVG_NS, 'feColorMatrix');
+      sat.setAttribute('type', 'saturate');
+      sat.setAttribute('values', '0');
+
+      const transfer = document.createElementNS(SVG_NS, 'feComponentTransfer');
+      const table = buildReaderThresholdTableValues(v);
+      for (const tag of ['feFuncR', 'feFuncG', 'feFuncB']) {
+        const fn = document.createElementNS(SVG_NS, tag);
+        fn.setAttribute('type', 'discrete');
+        fn.setAttribute('tableValues', table);
+        transfer.appendChild(fn);
+      }
+      filter.append(sat, transfer);
+      svg.appendChild(filter);
+    }
+    Array.from(svg.children).forEach((child) => {
+      if (!wantedIds.has(child.id)) child.remove();
+    });
+  }
+
   window.BookApp = window.BookApp || {};
   window.BookApp.pwa = pwa;
   window.BookApp.reader = {
@@ -894,14 +962,41 @@
     sanitizeBookFragment,
     upgradeImageToHighRes,
     attachZoomHighResLoader,
+    syncThresholdSvgFilters,
   };
+
+  function syncReaderPageNumberBounds(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    const books = root.classList && root.classList.contains('book')
+      ? [root]
+      : Array.from(root.querySelectorAll('.book'));
+    for (const bookEl of books) {
+      const cs = getComputedStyle(bookEl);
+      const start = Math.max(0, parseInt(cs.getPropertyValue('--pn-start').trim(), 10) || 0);
+      const stop = Math.max(0, parseInt(cs.getPropertyValue('--pn-stop').trim(), 10) || 0);
+      const pages = Array.from(bookEl.querySelectorAll('.page:not(.ghost)')).filter((p) => {
+        const sig = p.closest('.signature');
+        return !sig || (!sig.classList.contains('newsignature') && !sig.classList.contains('pending-new-sig'));
+      });
+      const total = pages.length;
+      pages.forEach((p, idx) => {
+        const outOfRange = (start > 0 && idx < start) || (stop > 0 && idx >= total - stop);
+        p.classList.toggle('page-number-out-of-range', outOfRange);
+      });
+    }
+  }
 
   // Auto-attach for static published pages (body.share-preview with pre-rendered .books)
   const autoInit = () => {
     if (document.body && document.body.classList.contains('share-preview')) {
+      const styleEl = document.getElementById('user-classes-style');
+      if (styleEl) syncThresholdSvgFilters(styleEl.textContent || '');
       const booksEl = document.querySelector('.books');
-      if (booksEl && booksEl.querySelector('img')) {
-        attachZoomHighResLoader(booksEl);
+      if (booksEl) {
+        syncReaderPageNumberBounds(booksEl);
+        if (booksEl.querySelector('img')) {
+          attachZoomHighResLoader(booksEl);
+        }
       }
     }
   };

@@ -883,7 +883,11 @@
             if (!hasSavedScheme && meta && (data.colorScheme === 'dark' || data.colorScheme === 'light')) {
               meta.content = data.colorScheme;
             }
-            styleEl.textContent = typeof data.classesCss === 'string' ? data.classesCss : '';
+            const nextClassesCss = typeof data.classesCss === 'string' ? data.classesCss : '';
+            if (window.BookApp && window.BookApp.reader && typeof window.BookApp.reader.syncThresholdSvgFilters === 'function') {
+              window.BookApp.reader.syncThresholdSvgFilters(nextClassesCss);
+            }
+            styleEl.textContent = nextClassesCss;
             booksEl.replaceChildren(sanitizeBookFragment(data.bookHtml || ''));
             if (window.BookApp && window.BookApp.reader) {
               window.BookApp.reader.attachZoomHighResLoader(booksEl);

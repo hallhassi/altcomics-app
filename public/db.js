@@ -497,6 +497,7 @@
       privateOnly = false,
       closedMessage = '',
       previousSlug = null,
+      bookId = null,
     }) {
       const token = await this.getWorkerAuthToken();
       const res = await fetch(`${getWorkerBaseUrl()}/timed-publish`, {
@@ -519,6 +520,7 @@
           privateOnly,
           closedMessage,
           previousSlug,
+          bookId,
         }),
       });
 

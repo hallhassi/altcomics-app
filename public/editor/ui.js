@@ -48,18 +48,83 @@
     const authBtn = createDivButton('authbtn', '...');
     authBtn.disabled = true;
 
-    const undoBtn = createDivButton('tool-btn undobtn', 'undo');
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const LUCIDE_SHAPES = {
+      undo: [
+        ['path', { d: 'M3 7v6h6' }],
+        ['path', { d: 'M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13' }],
+      ],
+      redo: [
+        ['path', { d: 'M21 7v6h-6' }],
+        ['path', { d: 'M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7' }],
+      ],
+      clipboard: [
+        ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
+        ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
+      ],
+      'clipboard-minus': [
+        ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
+        ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
+        ['path', { d: 'M9 14h6' }],
+      ],
+      'clipboard-plus': [
+        ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
+        ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
+        ['path', { d: 'M9 14h6' }],
+        ['path', { d: 'M12 17v-6' }],
+      ],
+      trash: [
+        ['path', { d: 'M3 6h18' }],
+        ['path', { d: 'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6' }],
+        ['path', { d: 'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2' }],
+      ],
+    };
+
+    function createLucideIcon(name) {
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('class', 'lucide-icon');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.8');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const shapes = LUCIDE_SHAPES[name] || [];
+      for (const [tag, attrs] of shapes) {
+        const node = document.createElementNS(SVG_NS, tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          node.setAttribute(k, v);
+        }
+        svg.appendChild(node);
+      }
+      return svg;
+    }
+
+    function createIconButton(className, iconName, attrs = {}) {
+      const btn = createDivButton(className, '', attrs);
+      btn.appendChild(createLucideIcon(iconName));
+      return btn;
+    }
+
+    const undoBtn = createIconButton('tool-btn icon-square-btn undobtn', 'undo', {
+      'aria-label': 'Undo',
+    });
     undoBtn.disabled = true;
 
-    const redoBtn = createDivButton('tool-btn redobtn', 'redo');
+    const redoBtn = createIconButton('tool-btn icon-square-btn redobtn', 'redo', {
+      'aria-label': 'Redo',
+    });
     redoBtn.disabled = true;
 
-    const pasteBeforeBtn = createDivButton('tool-btn pastebeforebtn', 'v', {
+    const pasteBeforeBtn = createIconButton('tool-btn icon-square-btn pastebeforebtn', 'clipboard-plus', {
       'aria-label': 'Paste before (Ctrl+Shift+V)',
     });
     pasteBeforeBtn.disabled = true;
 
-    const pasteBtn = createDivButton('tool-btn pastebtn', 'v', {
+    const pasteBtn = createIconButton('tool-btn icon-square-btn pastebtn', 'clipboard-plus', {
       'aria-label': 'Paste after (Ctrl+V)',
     });
     pasteBtn.disabled = true;
@@ -67,66 +132,33 @@
     const selectionActions = document.createElement('div');
     selectionActions.className = 'selection-actions';
 
-    const ctrlBtn = createDivButton('mod-btn ctrl-btn', 'ctrl', {
-      'aria-pressed': 'false',
-      'aria-label': 'Toggle Ctrl multi-select',
-    });
-    const shiftBtn = createDivButton('mod-btn shift-btn', 'shift', {
-      'aria-pressed': 'false',
-      'aria-label': 'Toggle Shift range-select',
-    });
-    const selectAllBtn = createDivButton('mod-btn select-all-btn', 'ctrl a', {
-      'aria-label': 'Select all at current focus level (Ctrl+A)',
-    });
-
-    const cutBtn = createDivButton('tool-btn cutbtn', 'x', {
+    const cutBtn = createIconButton('tool-btn icon-square-btn cutbtn', 'clipboard-minus', {
       'aria-label': 'Cut (Ctrl+X)',
     });
-    const copyBtn = createDivButton('tool-btn copybtn', 'c', {
+    const copyBtn = createIconButton('tool-btn icon-square-btn copybtn', 'clipboard', {
       'aria-label': 'Copy (Ctrl+C)',
     });
-    const deleteBtn = createDivButton('tool-btn deletebtn', 'delete', {
+    const deleteBtn = createIconButton('tool-btn icon-square-btn deletebtn', 'trash', {
       'aria-label': 'Delete',
     });
-    const groupBtn = createDivButton('tool-btn groupbtn', 'group');
-    const ungroupBtn = createDivButton('tool-btn ungroupbtn', 'ungroup');
     const seeAllClassBtn = createDivButton('tool-btn seeallbtn', 'see all');
 
-    selectionActions.append(groupBtn, ungroupBtn, seeAllClassBtn);
+    selectionActions.append(seeAllClassBtn);
 
     const bottomDock = document.createElement('div');
     bottomDock.className = 'bottom-dock';
-
-    const classToggleBtn = createDivButton('tool-btn class-toggle-btn', 'toggle', {
-      'aria-label': 'Apply class edit or toggle active class on selection or current element (C)',
-    });
-    classToggleBtn.disabled = true;
-
-    const bottomClassToggleRow = document.createElement('div');
-    bottomClassToggleRow.className = 'bottom-class-toggle-row';
-    bottomClassToggleRow.append(classToggleBtn);
 
     const bottomDeleteRow = document.createElement('div');
     bottomDeleteRow.className = 'bottom-delete-row';
     bottomDeleteRow.append(deleteBtn);
 
-    const bottomNewRow = document.createElement('div');
-    bottomNewRow.className = 'bottom-new-row';
-
     const bottomActionRow = document.createElement('div');
     bottomActionRow.className = 'bottom-action-row';
     bottomActionRow.append(cutBtn, copyBtn, pasteBeforeBtn, pasteBtn);
 
-    const bottomModRow = document.createElement('div');
-    bottomModRow.className = 'bottom-mod-row';
-    bottomModRow.append(ctrlBtn, shiftBtn, selectAllBtn);
-
     bottomDock.append(
       bottomDeleteRow,
-      bottomNewRow,
-      bottomActionRow,
-      bottomClassToggleRow,
-      bottomModRow
+      bottomActionRow
     );
 
     const menuWrap = document.createElement('div');
@@ -139,11 +171,10 @@
     locationCol.className = 'location-col';
 
     const storageBtn = createDivButton('location-option storagebutton', 'storage', { 'aria-pressed': 'false' });
-    const kevinBtn = createDivButton('location-option kevinbutton', 'kevin', { 'aria-pressed': 'false' });
     const trashBtn = createDivButton('location-option trashbutton', 'trash', { 'aria-pressed': 'false' });
     const emptyTrashBtn = createDivButton('location-option emptytrash', 'empty trash');
     emptyTrashBtn.disabled = true;
-    locationCol.append(storageBtn, kevinBtn, trashBtn, emptyTrashBtn);
+    locationCol.append(storageBtn, trashBtn, emptyTrashBtn);
     locationSwitcher.append(locationCol);
 
     const backupsBtn = createDivButton('backupsbutton', 'backups', { 'aria-pressed': 'false' });
@@ -152,38 +183,21 @@
     const sharesBtn = createDivButton('sharesbutton', 'shares', { 'aria-pressed': 'false' });
     sharesBtn.style.display = 'none';
 
-    const newDrawer = document.createElement('div');
-    newDrawer.className = 'new-drawer';
-    newDrawer.tabIndex = -1;
-
-    const newToggle = createDivButton('new-toggle', 'new', {
-      'aria-expanded': 'false',
-      'aria-label': 'New item or upload',
-    });
-
-    const newBody = document.createElement('div');
-    newBody.className = 'new-body';
-
-    const newBookBtn = createDivButton('new-option new-book-btn', 'book');
-    const newGroupBtn = createDivButton('new-option new-group-btn', 'group');
-    const newSpreadBtn = createDivButton('new-option new-spread-btn', 'spread');
-    const newPageBtn = createDivButton('new-option new-page-btn', 'page');
-    const newUploadBtn = createDivButton('new-option new-upload-btn', 'upload');
-
-    newBody.append(newBookBtn, newGroupBtn, newSpreadBtn, newPageBtn, newUploadBtn);
-    newDrawer.append(newToggle, newBody);
-
-    const mobileUploadBtn = createDivButton('tool-btn mobile-upload-btn', 'upload', {
-      'aria-label': 'Upload images',
-    });
-
     const imageFileInput = document.createElement('input');
     imageFileInput.type = 'file';
     imageFileInput.accept = 'image/*';
     imageFileInput.multiple = true;
     imageFileInput.style.display = 'none';
 
-    const classesBtn = createDivButton('classestoggle', 'classes');
+    const classesBtn = createDivButton('classestoggle', '', {
+      'aria-label': 'Toggle classes drawer',
+      'aria-expanded': 'false',
+      'aria-pressed': 'false',
+    });
+    const classesTabLabel = document.createElement('span');
+    classesTabLabel.className = 'classes-tab-label';
+    classesTabLabel.textContent = 'classes';
+    classesBtn.appendChild(classesTabLabel);
 
     const spreadBtn = createDivButton('spreadtoggle', 'spread');
     spreadBtn.disabled = true;
@@ -193,6 +207,7 @@
 
     const classesContainer = document.createElement('div');
     classesContainer.className = 'classes';
+    classesContainer.append(spreadBtn);
 
     const classesDrawer = document.createElement('div');
     classesDrawer.className = 'classes-drawer';
@@ -200,8 +215,8 @@
 
     const classesBody = document.createElement('div');
     classesBody.className = 'classes-body';
-    classesBody.append(classesBtn, spreadBtn, classesContainer);
-    classesDrawer.append(classesBody);
+    classesBody.append(classesContainer);
+    classesDrawer.append(classesBtn, classesBody);
 
     const r2Stats = createDivButton('r2', 'stats');
     r2Stats.style.display = 'none';
@@ -228,6 +243,7 @@
       document.body.classList.add('mode-book');
       topLevelButtons.append(
         indexLink,
+        darkModeBtn,
         shareBtn,
         sharesBtn,
         backupsBtn,
@@ -238,14 +254,13 @@
       );
       menuWrap.append(menuToggleBtn, topLevelButtons);
       topLevel.append(menuWrap);
-      topLeftRow.append(darkModeBtn, locationSwitcher);
-      topLeftCol.append(topLeftRow, classesDrawer);
+      topLeftRow.append(topLevel, locationSwitcher);
+      topLeftCol.append(topLeftRow);
       topLeftBar.append(topLeftCol);
-      bottomNewRow.append(newDrawer, mobileUploadBtn);
       toolsContainer.append(
-        topLevel,
         undoBtn,
         redoBtn,
+        classesDrawer,
         selectionActions
       );
     }
@@ -352,39 +367,20 @@
       pasteBeforeBtn,
       pasteBtn,
       selectionActions,
-      ctrlBtn,
-      shiftBtn,
-      selectAllBtn,
       cutBtn,
       copyBtn,
       deleteBtn,
-      groupBtn,
-      ungroupBtn,
       seeAllClassBtn,
-      classToggleBtn,
       bottomDock,
-      bottomClassToggleRow,
       bottomDeleteRow,
-      bottomNewRow,
       bottomActionRow,
-      bottomModRow,
       menuWrap,
       locationSwitcher,
       locationCol,
       storageBtn,
-      kevinBtn,
       trashBtn,
       backupsBtn,
       sharesBtn,
-      newDrawer,
-      newToggle,
-      newBody,
-      newBookBtn,
-      newGroupBtn,
-      newSpreadBtn,
-      newPageBtn,
-      newUploadBtn,
-      mobileUploadBtn,
       imageFileInput,
       classesBtn,
       spreadBtn,

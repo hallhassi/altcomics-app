@@ -205,6 +205,188 @@ test('editorUtils: storage formatting, CSS helpers, and slug validation', () => 
   assert.equal(utils.RESERVED_PUBLISH_SLUGS.has('index'), true);
 });
 
+test('editorUtils: margin/position class detection, extraction, and formatting', () => {
+  const utils = loadEditorUtils();
+
+  assert.equal(utils.isMarginPositionClassCss('margin: 1em;'), true);
+  assert.equal(utils.isMarginPositionClassCss('margin: 10% 1em 5%;'), true);
+  assert.equal(utils.isMarginPositionClassCss('m: 10% 1em;'), true);
+  assert.equal(utils.isMarginPositionClassCss('img { m: 10% 2em 5% 1em; }'), true);
+  assert.equal(utils.isMarginPositionClassCss('margin-top: 2em;\nmargin-left: 1em;'), true);
+  assert.equal(utils.isMarginPositionClassCss('position: relative;\ntop: 1em;\nleft: 2em;'), true);
+  assert.equal(utils.isMarginPositionClassCss('color: red;'), false);
+  assert.equal(utils.isMarginPositionClassCss('margin: 1em;\ncolor: red;'), false);
+  assert.equal(utils.isMarginPositionClassCss('page::after { content: counter(book-page); position: absolute; bottom: 1em; }'), false);
+
+  assert.deepEqual(Array.from(utils.extractMarginBoxValues('margin: 1em;').values), ['1em', '1em', '1em', '1em']);
+  assert.deepEqual(Array.from(utils.extractMarginBoxValues('margin: 10% 1em;').values), ['10%', '1em', '10%', '1em']);
+  assert.deepEqual(Array.from(utils.extractMarginBoxValues('margin: 10% 1em 5%;').values), ['10%', '1em', '5%', '1em']);
+  assert.deepEqual(Array.from(utils.extractMarginBoxValues('margin: 1px 2px 3px 4px;').values), ['1px', '2px', '3px', '4px']);
+  assert.equal(utils.extractMarginBoxValues('m: 5% 1em;').mirrored, true);
+  assert.deepEqual(Array.from(utils.extractMarginBoxValues('margin-top: 2em; margin-right: 1em;').values), ['2em', '1em', '0', '0']);
+  assert.deepEqual(Array.from(utils.extractMarginBoxValues('position: relative; top: 1em; left: 2em;').values), ['1em', '0', '0', '2em']);
+
+  assert.equal(utils.buildMarginClassCss(['1em', '1em', '1em', '1em']), 'margin: 1em;');
+  assert.equal(utils.buildMarginClassCss(['10%', '1em', '10%', '1em']), 'margin: 10% 1em;');
+  assert.equal(utils.buildMarginClassCss(['10%', '1em', '5%', '1em']), 'margin: 10% 1em 5%;');
+  assert.equal(utils.buildMarginClassCss(['1px', '2px', '3px', '4px']), 'm: 1px 2px 3px 4px;');
+  assert.equal(utils.buildMarginClassCss(['10%', '2em', '5%', '1em']), 'm: 10% 2em 5% 1em;');
+  assert.equal(utils.buildMarginClassCss(['0', '0', '0', '0']), 'margin: 0;');
+  assert.equal(utils.buildMarginClassCss(['', '', '', '']), '');
+
+  // Page-number config, auto-transform from left, and counter-reset compilation
+  assert.equal(utils.computePageNumberTransform('50%'), 'translateX(-50%)');
+  assert.equal(utils.computePageNumberTransform('0%'), 'translateX(0%)');
+  assert.equal(utils.computePageNumberTransform('100%'), 'translateX(-100%)');
+  assert.equal(utils.computePageNumberTransform('95%'), 'translateX(-95%)');
+  assert.equal(utils.computePageNumberTransform('12px'), 'translateX(0%)');
+
+  const defaultPn = utils.parsePageNumberConfig(utils.PAGE_NUMBER_DEFAULT_CSS);
+  assert.equal(defaultPn.start, 0);
+  assert.equal(defaultPn.stop, 0);
+  assert.equal(defaultPn.fontSize, '12px');
+  assert.equal(defaultPn.bottom, '2.5%');
+  assert.equal(defaultPn.left, '50%');
+  assert.equal(defaultPn.transform, 'translateX(-50%)');
+
+  const builtPn = utils.buildPageNumberCss({
+    start: 2,
+    stop: 1,
+    fontSize: '14px',
+    bottom: '4%',
+    left: '90%',
+  });
+  assert.match(builtPn, /transform:\s*translateX\(-90%\);/);
+  assert.match(builtPn, /--pn-start:\s*2;/);
+  assert.match(builtPn, /--pn-stop:\s*1;/);
+
+  const compiledDefaultPn = utils.compileUserClassCss('page-number', utils.PAGE_NUMBER_DEFAULT_CSS);
+  assert.match(compiledDefaultPn, /counter-reset:\s*book-page\s+0;/);
+  assert.doesNotMatch(compiledDefaultPn, /:nth-child\(-n \+/);
+
+  const compiledRangePn = utils.compileUserClassCss('page-number', builtPn);
+  assert.match(compiledRangePn, /counter-reset:\s*book-page\s+-2;/);
+  assert.match(compiledRangePn, /:nth-child\(-n \+ 2\)::after/);
+  assert.match(compiledRangePn, /:nth-last-child\(-n \+ 1\)::after/);
+
+  const builtPnWithExtras = utils.buildPageNumberCss({
+    start: 0,
+    stop: 0,
+    fontSize: '12px',
+    bottom: '2.5%',
+    left: '50%',
+    extraPairs: [
+      { key: 'color', value: 'black' },
+      { key: 'font-family', value: 'monospace' },
+    ],
+  });
+  const parsedPnWithExtras = utils.parsePageNumberConfig(builtPnWithExtras);
+  assert.deepEqual(
+    Array.from(parsedPnWithExtras.extraPairs, (p) => ({ key: p.key, value: p.value })),
+    [
+      { key: 'color', value: 'black' },
+      { key: 'font-family', value: 'monospace' },
+    ]
+  );
+  const compiledPnColor = utils.compileUserClassCss('page-number', builtPnWithExtras);
+  assert.match(compiledPnColor, /color:\s*black;/);
+  assert.match(compiledPnColor, /color-scheme:\s*only light;/);
+  assert.match(compiledPnColor, /forced-color-adjust:\s*none;/);
+
+  const compiledColorClass = utils.compileUserClassCss('ucls_1', 'color: #111;');
+  assert.match(compiledColorClass, /color:\s*#111;/);
+  assert.match(compiledColorClass, /color-scheme:\s*only light;/);
+  assert.match(compiledColorClass, /forced-color-adjust:\s*none;/);
+  assert.match(compiledColorClass, /--page-text-color:\s*#111;/);
+
+  // Threshold class config, clamping, SVG filter markup, and compilation
+  assert.equal(utils.THRESHOLD_CLASS, 'threshold');
+  assert.equal(utils.THRESHOLD_DEFAULT_VALUE, 128);
+  assert.equal(utils.clampThresholdValue('0'), 0);
+  assert.equal(utils.clampThresholdValue('128'), 128);
+  assert.equal(utils.clampThresholdValue('256'), 256);
+  assert.equal(utils.clampThresholdValue('-10'), 0);
+  assert.equal(utils.clampThresholdValue('999'), 256);
+  assert.equal(utils.clampThresholdValue('abc'), 128);
+  assert.equal(utils.buildThresholdTableValues(0), '1');
+  assert.equal(utils.buildThresholdTableValues(256), '0');
+  const midTable = utils.buildThresholdTableValues(128).split(' ');
+  assert.equal(midTable.length, 256);
+  assert.equal(midTable[127], '0');
+  assert.equal(midTable[128], '1');
+  assert.match(utils.buildThresholdSvgFilterMarkup(128), /id="svg-threshold-128"/);
+  assert.match(utils.buildThresholdSvgFilterMarkup(128), /feColorMatrix type="saturate" values="0"/);
+  assert.equal(utils.isThresholdCss(utils.THRESHOLD_DEFAULT_CSS), true);
+  assert.equal(utils.parseThresholdConfig(utils.THRESHOLD_DEFAULT_CSS).value, 128);
+  assert.equal(utils.parseThresholdConfig(utils.buildThresholdCss(200)).value, 200);
+  assert.equal(utils.shortenClassCss(utils.THRESHOLD_DEFAULT_CSS), 'threshold');
+  const compiledThreshold = utils.compileUserClassCss('threshold', utils.buildThresholdCss(64));
+  assert.match(compiledThreshold, /--threshold:\s*64;/);
+  assert.match(compiledThreshold, /filter:\s*url\(#svg-threshold-64\);/);
+});
+
+test('editorUtils: flexible image URL parsing in any format', () => {
+  const utils = loadEditorUtils();
+
+  const standard = utils.extractImageCandidatesFromText('https://example.com/art/page1.webp?v=2');
+  assert.equal(standard.length, 1);
+  assert.equal(standard[0].explicitImage, true);
+  assert.equal(standard[0].needsProbe, false);
+
+  const queryFmt = utils.extractImageCandidatesFromText('https://pbs.twimg.com/media/Abc123?format=jpg&name=large');
+  assert.equal(queryFmt.length, 1);
+  assert.equal(queryFmt[0].explicitImage, true);
+
+  const extensionless = utils.extractImageCandidatesFromText('https://images.unsplash.com/photo-1500000000?w=1080');
+  assert.equal(extensionless.length, 1);
+  assert.equal(extensionless[0].explicitImage, false);
+  assert.equal(extensionless[0].needsProbe, true);
+
+  const md = utils.extractImageCandidatesFromText('![cover art](https://cdn.example.com/item/42 "title")');
+  assert.equal(md.length, 1);
+  assert.equal(md[0].url, 'https://cdn.example.com/item/42');
+  assert.equal(md[0].alt, 'cover art');
+  assert.equal(md[0].explicitImage, true);
+
+  const html = utils.extractImageCandidatesFromText('<img src="https://cdn.example.com/pic?id=9&amp;w=800" alt="panel">');
+  assert.equal(html.length, 1);
+  assert.equal(html[0].url, 'https://cdn.example.com/pic?id=9&w=800');
+  assert.equal(html[0].explicitImage, true);
+
+  const bb = utils.extractImageCandidatesFromText('[img]https://example.com/a.png[/img]');
+  assert.equal(bb.length, 1);
+  assert.equal(bb[0].url, 'https://example.com/a.png');
+  assert.equal(bb[0].explicitImage, true);
+
+  const css = utils.extractImageCandidatesFromText('background-image: url("https://example.com/bg");');
+  assert.equal(css.length, 1);
+  assert.equal(css[0].url, 'https://example.com/bg');
+  assert.equal(css[0].explicitImage, true);
+
+  const quoted = utils.extractImageCandidatesFromText('<//cdn.example.com/img.avif>');
+  assert.equal(quoted.length, 1);
+  assert.equal(quoted[0].url, 'https://cdn.example.com/img.avif');
+  assert.equal(quoted[0].explicitImage, true);
+
+  const wwwUrl = utils.extractImageCandidatesFromText('www.example.com/photo.jpeg');
+  assert.equal(wwwUrl.length, 1);
+  assert.equal(wwwUrl[0].url, 'https://www.example.com/photo.jpeg');
+  assert.equal(wwwUrl[0].explicitImage, true);
+
+  const dataUrl = utils.extractImageCandidatesFromText('data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(dataUrl.length, 1);
+  assert.equal(dataUrl[0].kind, 'data');
+  assert.equal(dataUrl[0].explicitImage, true);
+
+  const multi = utils.extractImageCandidatesFromText('https://example.com/1.jpg\n![two](https://example.com/2)');
+  assert.equal(multi.length, 2);
+
+  // Plain text or mixed prose should NOT be treated as image URLs
+  assert.equal(utils.extractImageCandidatesFromText('Hello world').length, 0);
+  assert.equal(utils.extractImageCandidatesFromText('Check out https://example.com/a.jpg').length, 0);
+  assert.equal(utils.extractImageCandidatesFromText('https://example.com/a.jpg\nsome caption text').length, 0);
+});
+
 test('worker helpers: SSRF protection, slug normalization, and HTML sanitization', () => {
   const w = loadWorkerHelpers();
 

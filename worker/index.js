@@ -1448,9 +1448,14 @@ function buildManifestEntryFromRecord(slug, record) {
       ? record.countdown
       : !privateOnly && status !== 'private' && hasWindow;
   const permanent = Boolean(record.permanent);
+  const bookId =
+    typeof record.bookId === 'string' && record.bookId.trim()
+      ? record.bookId.trim().slice(0, 128)
+      : null;
   return {
     slug: record.slug || slug,
     title: record.title || slug,
+    bookId,
     status,
     countdown,
     permanent,
@@ -2468,12 +2473,50 @@ export default {
         body && typeof body.previousSlug === 'string'
           ? normalizePublishSlug(body.previousSlug)
           : null;
+      const incomingBookId =
+        body && typeof body.bookId === 'string' && body.bookId.trim()
+          ? body.bookId.trim().slice(0, 128)
+          : null;
 
       try {
+        const currentManifest = await readSiteManifest(env);
+        const existingBookEntry =
+          currentManifest && currentManifest.books
+            ? Object.entries(currentManifest.books).find(
+                ([k]) => k.toLowerCase() === slug.toLowerCase()
+              )?.[1] || null
+            : null;
+        if (
+          existingBookEntry &&
+          existingBookEntry.bookId &&
+          incomingBookId &&
+          existingBookEntry.bookId !== incomingBookId
+        ) {
+          return jsonResponse(
+            { error: 'Another book already uses this title' },
+            409,
+            corsHeaders
+          );
+        }
+
+        const prevManifestEntry =
+          previousSlug && previousSlug !== slug && currentManifest && currentManifest.books
+            ? currentManifest.books[previousSlug] || null
+            : null;
+        const canDeletePrevious =
+          Boolean(previousSlug && previousSlug !== slug) &&
+          (!prevManifestEntry ||
+            !prevManifestEntry.bookId ||
+            !incomingBookId ||
+            prevManifestEntry.bookId === incomingBookId);
+
+        const resolvedBookId =
+          incomingBookId || (existingBookEntry && existingBookEntry.bookId) || null;
         const updatedAt = new Date().toISOString();
         const payloadObj = {
           slug,
           title,
+          bookId: resolvedBookId,
           colorScheme,
           classesCss,
           bookHtml,
@@ -2496,11 +2539,11 @@ export default {
           },
         });
 
-        if (previousSlug && previousSlug !== slug) {
+        if (canDeletePrevious) {
           await env.IMAGES_BUCKET.delete(`${PRIVATE_BOOKS_PREFIX}${previousSlug}.enc`).catch(() => {});
         }
         await updateSiteManifest(env, (manifest) => {
-          if (previousSlug && previousSlug !== slug) {
+          if (canDeletePrevious) {
             delete manifest.books[previousSlug];
           }
           manifest.books[slug] = buildManifestEntryFromRecord(slug, payloadObj);

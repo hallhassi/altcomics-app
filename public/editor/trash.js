@@ -27,7 +27,6 @@
       flushCloudSync,
       syncSelectionActionsUI,
       createImgElement,
-      syncStorageShelfFilter,
       hydrateVisibleTrayImages,
       replaceCurrentSnapshot,
     } = ctx;
@@ -443,7 +442,6 @@
             frag.appendChild(img);
           }
           storageContainer.appendChild(frag);
-          syncStorageShelfFilter();
 
           if (
             document.body.classList.contains('storage-open') &&

@@ -7,7 +7,7 @@
   const IMAGE_EXT_RE = /\.(?:png|pnj|jpg|jpeg|jfif|gif|webp|bmp|avif|ico|apng)$/i;
   const TEXT_EXT_RE = /\.(?:txt|md|markdown|csv|json|xml|yaml|yml|log|html?|css|js|ts|py)$/i;
   const COLOR_SCHEME_STORAGE_KEY = 'altcomics-color-scheme';
-  const VIEW_MODES = ['book', 'layout', 'spread', 'page'];
+  const VIEW_MODES = ['book', 'spread', 'page'];
   const ZOOM_HIGH_RES_THRESHOLD = 1.05;
   const PUBLISH_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
   const RESERVED_PUBLISH_SLUGS = new Set([
@@ -277,28 +277,258 @@
     return imgEntries;
   }
 
+  const DATA_IMAGE_URL_RE = /^data:image\/[a-z0-9.+-]+(?:;[a-z0-9.=+-]+)*,/i;
+  const IMAGE_PATH_EXT_RE =
+    /\.(?:png|pnj|jpg|jpeg|jfif|gif|webp|bmp|avif|ico|apng|tif|tiff|heic|heif|svg|jxl)(?:[:!][a-z0-9_-]+)?$/i;
+  const IMAGE_QUERY_FORMAT_RE =
+    /(?:^|[?&])(?:format|fm|f|ext|type|output|imgtype)=(?:png|pnj|jpg|jpeg|jfif|gif|webp|bmp|avif|ico|apng|tif|tiff|heic|heif|svg|jxl)(?:&|$)/i;
+
+  function isDataImageUrl(raw) {
+    if (!raw || typeof raw !== 'string') return false;
+    return DATA_IMAGE_URL_RE.test(raw.trim());
+  }
+
+  function decodeBasicHtmlEntities(str) {
+    return String(str || '')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>');
+  }
+
+  function normalizeCandidateUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    let s = decodeBasicHtmlEntities(raw).trim();
+    if (!s) return '';
+
+    // Unwrap matching quotes, backticks, or angle brackets (e.g. <https://...>, "https://...")
+    let changed = true;
+    while (changed && s.length >= 2) {
+      changed = false;
+      const first = s[0];
+      const last = s[s.length - 1];
+      if (
+        (first === '<' && last === '>') ||
+        (first === '"' && last === '"') ||
+        (first === "'" && last === "'") ||
+        (first === '`' && last === '`')
+      ) {
+        s = s.slice(1, -1).trim();
+        changed = true;
+      }
+    }
+    if (!s || /\s/.test(s)) return '';
+
+    if (isDataImageUrl(s)) return s;
+
+    if (s.startsWith('//') && s.length > 2 && !s.startsWith('///')) {
+      s = `https:${s}`;
+    } else if (/^www\.[a-z0-9.-]+\.[a-z]{2,}(?:[/?#]|$)/i.test(s)) {
+      s = `https://${s}`;
+    }
+
+    if (!isSafeHttpUrl(s)) return '';
+    try {
+      const parsed = new URL(s);
+      if (!parsed.hostname || (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')) {
+        return '';
+      }
+      return parsed.href;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function isLikelyImageUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    const trimmed = rawUrl.trim();
+    if (isDataImageUrl(trimmed)) return true;
+    if (!isSafeHttpUrl(trimmed)) return false;
+    if (deriveExternalGalleryPairFromUrl(trimmed)) return true;
+    try {
+      const parsed = new URL(trimmed);
+      let decodedPath = parsed.pathname || '';
+      try {
+        decodedPath = decodeURIComponent(decodedPath);
+      } catch (_) {}
+      if (IMAGE_PATH_EXT_RE.test(decodedPath)) return true;
+      if (IMAGE_QUERY_FORMAT_RE.test(parsed.search || '')) return true;
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function makeImageCandidate(url, { explicitImage = false, alt = '' } = {}) {
+    const normalized = normalizeCandidateUrl(url);
+    if (!normalized) return null;
+    if (isDataImageUrl(normalized)) {
+      return {
+        url: normalized,
+        kind: 'data',
+        explicitImage: true,
+        needsProbe: false,
+        alt: alt || '',
+      };
+    }
+    const pair = deriveExternalGalleryPairFromUrl(normalized);
+    const likely = Boolean(explicitImage || pair || isLikelyImageUrl(normalized));
+    return {
+      url: pair ? pair.extFull : normalized,
+      extThumb: pair ? pair.extThumb : null,
+      extFull: pair ? pair.extFull : null,
+      extSource: pair ? 'kevin' : null,
+      kind: 'http',
+      explicitImage: likely,
+      needsProbe: !likely,
+      alt: alt || '',
+    };
+  }
+
+  function extractHtmlImgCandidates(rawHtml) {
+    if (!rawHtml || typeof rawHtml !== 'string' || !/<img\b/i.test(rawHtml)) return [];
+    const results = [];
+    const seen = new Set();
+    const imgTagRe = /<img\b([^>]*?)\/?>/gi;
+    let m;
+    while ((m = imgTagRe.exec(rawHtml)) !== null) {
+      const attrs = m[1] || '';
+      const readAttr = (name) => {
+        const re = new RegExp(
+          `(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + '`' + `]+))`,
+          'i'
+        );
+        const am = attrs.match(re);
+        return am ? decodeBasicHtmlEntities(am[1] ?? am[2] ?? am[3] ?? '').trim() : '';
+      };
+      const alt = readAttr('alt');
+      let bestUrl = '';
+      const srcset = readAttr('srcset') || readAttr('data-srcset');
+      if (srcset) {
+        const candidates = parseSrcsetCandidates(srcset);
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => b.weight - a.weight);
+          bestUrl = candidates[0].url;
+        }
+      }
+      if (!bestUrl) {
+        bestUrl =
+          readAttr('data-full-src') ||
+          readAttr('data-orig-src') ||
+          readAttr('data-src') ||
+          readAttr('src');
+      }
+      const cand = makeImageCandidate(bestUrl, { explicitImage: true, alt });
+      if (cand && !seen.has(cand.url)) {
+        seen.add(cand.url);
+        results.push(cand);
+      }
+    }
+    return results;
+  }
+
+  function parseImageUrlCandidate(rawLine) {
+    if (!rawLine || typeof rawLine !== 'string') return [];
+    const s = rawLine.trim();
+    if (!s) return [];
+
+    // 1. Data URL (data:image/...)
+    if (isDataImageUrl(s) && !/\s/.test(s)) {
+      const c = makeImageCandidate(s, { explicitImage: true });
+      return c ? [c] : [];
+    }
+
+    // 2. HTML snippet containing <img> tag(s) (with no unrelated text outside tags)
+    if (/<img\b/i.test(s)) {
+      const strippedText = s
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;/gi, ' ')
+        .trim();
+      if (!strippedText) {
+        const htmlCands = extractHtmlImgCandidates(s);
+        if (htmlCands.length > 0) return htmlCands;
+      }
+    }
+
+    // 3. Markdown image: ![alt](url "optional title") or ![alt](<url>)
+    const mdImg = s.match(/^!\[([^\]]*)\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)$/);
+    if (mdImg) {
+      const c = makeImageCandidate(mdImg[2], { explicitImage: true, alt: mdImg[1] || '' });
+      return c ? [c] : [];
+    }
+
+    // 4. BBCode image: [img]url[/img] or [img=...]url[/img]
+    const bbImg = s.match(/^\[img(?:=[^\]]*)?\]\s*([\s\S]+?)\s*\[\/img\]$/i);
+    if (bbImg) {
+      const c = makeImageCandidate(bbImg[1], { explicitImage: true });
+      return c ? [c] : [];
+    }
+
+    // 5. CSS url(...) or background-image: url(...);
+    const cssUrl = s.match(/^(?:background(?:-image)?\s*:\s*)?url\(\s*([^)]+?)\s*\)\s*;?$/i);
+    if (cssUrl) {
+      const c = makeImageCandidate(cssUrl[1], { explicitImage: true });
+      return c ? [c] : [];
+    }
+
+    // 6. Markdown link: [label](url)
+    const mdLink = s.match(/^\[([^\]]*)\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$/);
+    if (mdLink) {
+      const c = makeImageCandidate(mdLink[2], { explicitImage: false, alt: mdLink[1] || '' });
+      return c ? [c] : [];
+    }
+
+    // 7. Plain, quoted, bracketed, protocol-relative, or www. single URL
+    const direct = makeImageCandidate(s, { explicitImage: false });
+    return direct ? [direct] : [];
+  }
+
+  function extractImageCandidatesFromText(rawText) {
+    if (!rawText || typeof rawText !== 'string') return [];
+    const trimmed = rawText.trim();
+    if (!trimmed) return [];
+
+    // First try the whole input as a single formatted block (covers multi-line <img> tags or data URLs)
+    const whole = parseImageUrlCandidate(trimmed);
+    if (whole.length > 0) return whole;
+
+    // Otherwise check line-by-line: only treat as image URLs if EVERY non-empty line is a URL candidate
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    if (lines.length === 0) return [];
+
+    const all = [];
+    for (const line of lines) {
+      const cands = parseImageUrlCandidate(line);
+      if (cands.length === 0) return [];
+      all.push(...cands);
+    }
+    return all;
+  }
+
   function extractImageUrlsFromDataTransfer(dt) {
     if (!dt) return [];
 
     const uriList = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
-    const fromUri = uriList
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith('#'))
-      .map((line) => {
-        const m = line.match(IMG_SRC_START);
-        return m ? m[0] : null;
-      })
-      .filter(Boolean);
-    if (fromUri.length > 0) return fromUri;
+    const textCands = extractImageCandidatesFromText(uriList).filter((c) => c.explicitImage);
+    if (textCands.length > 0) {
+      return textCands.map((c) => c.url);
+    }
 
     const html = dt.getData('text/html');
     if (html) {
+      const htmlCands = extractHtmlImgCandidates(html);
+      if (htmlCands.length > 0) {
+        return htmlCands.map((c) => c.url);
+      }
       const temp = inertUtilDoc.createElement('div');
       temp.innerHTML = html;
       const fromHtml = Array.from(temp.querySelectorAll('img[src]'))
-        .map((img) => img.getAttribute('src') || '')
-        .filter((src) => IMG_SRC_START.test(src));
+        .map((img) => normalizeCandidateUrl(img.getAttribute('src') || ''))
+        .filter(Boolean);
       if (fromHtml.length > 0) return fromHtml;
     }
 
@@ -306,7 +536,9 @@
   }
 
   function getPageInsertionRef(page, x, y, excludeEl = null) {
-    const children = Array.from(page.children).filter((c) => c !== excludeEl);
+    const children = Array.from(page.children).filter(
+      (c) => c !== excludeEl && !(c.classList && c.classList.contains('blank-page-ui'))
+    );
     if (children.length === 0) return null;
 
     const rects = children.map((el) => ({ el, r: el.getBoundingClientRect() }));
@@ -734,7 +966,217 @@
     '  pointer-events: none;\n' +
     '  font-size: 12px;\n' +
     '  line-height: 1;\n' +
+    '  --pn-start: 0;\n' +
+    '  --pn-stop: 0;\n' +
     '}';
+
+  function isPageNumberCss(rawCss) {
+    return Boolean(rawCss && /counter\(\s*book-page\s*\)/i.test(String(rawCss)));
+  }
+
+  function computePageNumberTransform(leftVal) {
+    const raw = String(leftVal || '').trim();
+    if (!raw) return 'translateX(-50%)';
+    const pctMatch = raw.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))%$/);
+    if (pctMatch) {
+      const n = parseFloat(pctMatch[1]);
+      if (!Number.isFinite(n) || n === 0) return 'translateX(0%)';
+      return `translateX(${Number((-n).toFixed(4))}%)`;
+    }
+    if (/^0(?:[a-z%]+)?$/i.test(raw)) {
+      return 'translateX(0%)';
+    }
+    const calcPctMatch = raw.match(/^calc\(\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))%/i);
+    if (calcPctMatch) {
+      const n = parseFloat(calcPctMatch[1]);
+      if (Number.isFinite(n)) {
+        return `translateX(${n === 0 ? 0 : Number((-n).toFixed(4))}%)`;
+      }
+    }
+    return 'translateX(0%)';
+  }
+
+  function parseNonNegativePageInt(raw, fallback = 0) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return fallback;
+    if (!/^\d+$/.test(trimmed)) return fallback;
+    const n = parseInt(trimmed, 10);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  }
+
+  const PAGE_NUMBER_CORE_PROPS = new Set(['font-size', 'bottom', 'left']);
+  const PAGE_NUMBER_INTERNAL_PROPS = new Set([
+    'content',
+    'position',
+    'transform',
+    'pointer-events',
+    '--pn-start',
+    '--pn-stop',
+  ]);
+
+  function parsePageNumberConfig(rawCss) {
+    const defaults = {
+      start: 0,
+      stop: 0,
+      fontSize: '12px',
+      bottom: '2.5%',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      extraPairs: [],
+    };
+    const raw = String(rawCss || '').trim();
+    if (!raw) return defaults;
+    const { pairs } = parseClassEditableParts(raw);
+    const out = { ...defaults, extraPairs: [] };
+    for (const p of pairs) {
+      const origKey = String((p && p.key) || '').trim();
+      const k = origKey.toLowerCase();
+      const v = String((p && p.value) || '').trim();
+      if (!k || !v) continue;
+      if (k === '--pn-start') {
+        out.start = parseNonNegativePageInt(v, 0);
+      } else if (k === '--pn-stop') {
+        out.stop = parseNonNegativePageInt(v, 0);
+      } else if (k === 'font-size') {
+        out.fontSize = v;
+      } else if (k === 'bottom') {
+        out.bottom = v;
+      } else if (k === 'left') {
+        out.left = v;
+      } else if (PAGE_NUMBER_INTERNAL_PROPS.has(k)) {
+        continue;
+      } else if (k === 'z-index' && v === '2') {
+        continue;
+      } else if (k === 'line-height' && v === '1') {
+        continue;
+      } else {
+        out.extraPairs.push({ key: origKey, value: v });
+      }
+    }
+    out.transform = computePageNumberTransform(out.left);
+    return out;
+  }
+
+  function buildPageNumberCss({
+    start = 0,
+    stop = 0,
+    fontSize = '12px',
+    bottom = '2.5%',
+    left = '50%',
+    extraPairs = [],
+  } = {}) {
+    const safeStart = parseNonNegativePageInt(start, 0);
+    const safeStop = parseNonNegativePageInt(stop, 0);
+    const safeFontSize = String(fontSize || '').trim() || '12px';
+    const safeBottom = String(bottom || '').trim() || '2.5%';
+    const safeLeft = String(left || '').trim() || '50%';
+    const safeTransform = computePageNumberTransform(safeLeft);
+    const cleanExtras = [];
+    let hasCustomZIndex = false;
+    let hasCustomLineHeight = false;
+    for (const pair of Array.isArray(extraPairs) ? extraPairs : []) {
+      const k = String((pair && pair.key) || '').trim();
+      const v = String((pair && pair.value) || '').trim();
+      if (!k || !v) continue;
+      const lower = k.toLowerCase();
+      if (PAGE_NUMBER_INTERNAL_PROPS.has(lower) || PAGE_NUMBER_CORE_PROPS.has(lower)) continue;
+      if (lower === 'z-index') hasCustomZIndex = true;
+      if (lower === 'line-height') hasCustomLineHeight = true;
+      cleanExtras.push(`  ${k}: ${v};`);
+    }
+    const lines = [
+      'page::after {',
+      '  content: counter(book-page);',
+      '  position: absolute;',
+      `  bottom: ${safeBottom};`,
+      `  left: ${safeLeft};`,
+      `  transform: ${safeTransform};`,
+    ];
+    if (!hasCustomZIndex) lines.push('  z-index: 2;');
+    lines.push('  pointer-events: none;');
+    lines.push(`  font-size: ${safeFontSize};`);
+    if (!hasCustomLineHeight) lines.push('  line-height: 1;');
+    for (const extraLine of cleanExtras) {
+      lines.push(extraLine);
+    }
+    lines.push(`  --pn-start: ${safeStart};`);
+    lines.push(`  --pn-stop: ${safeStop};`);
+    lines.push('}');
+    return lines.join('\n');
+  }
+
+  const THRESHOLD_CLASS = 'threshold';
+  const THRESHOLD_MIN = 0;
+  const THRESHOLD_MAX = 256;
+  const THRESHOLD_DEFAULT_VALUE = 128;
+
+  function clampThresholdValue(raw, fallback = THRESHOLD_DEFAULT_VALUE) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed || !/^-?\d+$/.test(trimmed)) return fallback;
+    const n = parseInt(trimmed, 10);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(THRESHOLD_MIN, Math.min(THRESHOLD_MAX, n));
+  }
+
+  function getThresholdFilterId(value) {
+    const v = clampThresholdValue(value, THRESHOLD_DEFAULT_VALUE);
+    return `svg-threshold-${v}`;
+  }
+
+  function buildThresholdTableValues(value) {
+    const v = clampThresholdValue(value, THRESHOLD_DEFAULT_VALUE);
+    if (v <= 0) return '1';
+    if (v >= 256) return '0';
+    return `${'0 '.repeat(v)}${'1 '.repeat(256 - v).trimEnd()}`;
+  }
+
+  function buildThresholdSvgFilterMarkup(value) {
+    const v = clampThresholdValue(value, THRESHOLD_DEFAULT_VALUE);
+    const id = getThresholdFilterId(v);
+    const table = buildThresholdTableValues(v);
+    return (
+      `<filter id="${id}" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">` +
+      `<feColorMatrix type="saturate" values="0"/>` +
+      `<feComponentTransfer>` +
+      `<feFuncR type="discrete" tableValues="${table}"/>` +
+      `<feFuncG type="discrete" tableValues="${table}"/>` +
+      `<feFuncB type="discrete" tableValues="${table}"/>` +
+      `</feComponentTransfer>` +
+      `</filter>`
+    );
+  }
+
+  function isThresholdCss(rawCss) {
+    const raw = String(rawCss || '').trim();
+    if (!raw) return false;
+    return /(?:^|[;{\s])--threshold\s*:/i.test(raw) || /url\(\s*['"]?#svg-threshold-\d+['"]?\s*\)/i.test(raw);
+  }
+
+  function parseThresholdConfig(rawCss) {
+    const raw = String(rawCss || '').trim();
+    if (!raw) return { value: THRESHOLD_DEFAULT_VALUE };
+    const varMatch = raw.match(/--threshold\s*:\s*(-?\d+)/i);
+    if (varMatch) {
+      return { value: clampThresholdValue(varMatch[1], THRESHOLD_DEFAULT_VALUE) };
+    }
+    const urlMatch = raw.match(/#svg-threshold-(\d+)/i);
+    if (urlMatch) {
+      return { value: clampThresholdValue(urlMatch[1], THRESHOLD_DEFAULT_VALUE) };
+    }
+    const propMatch = raw.match(/(?:^|[;{\s])threshold\s*:\s*(-?\d+)/i);
+    if (propMatch) {
+      return { value: clampThresholdValue(propMatch[1], THRESHOLD_DEFAULT_VALUE) };
+    }
+    return { value: THRESHOLD_DEFAULT_VALUE };
+  }
+
+  function buildThresholdCss(value = THRESHOLD_DEFAULT_VALUE) {
+    const v = clampThresholdValue(value, THRESHOLD_DEFAULT_VALUE);
+    const id = getThresholdFilterId(v);
+    return `--threshold: ${v};\nfilter: url(#${id});`;
+  }
+
+  const THRESHOLD_DEFAULT_CSS = buildThresholdCss(THRESHOLD_DEFAULT_VALUE);
 
   const TARGET_TYPE_ORDER = ['book', 'group', 'spread', 'page', 'child'];
   const TARGET_TYPE_LEVEL = {
@@ -943,7 +1385,7 @@
     ) {
       targetType = 'child';
       level = 3;
-      domBase = ':is(img, p)';
+      domBase = ':is(img, p, h1, h2, h3, h4, h5, h6, blockquote)';
     }
 
     return {
@@ -1060,9 +1502,28 @@
     return { rightDecl, leftDecl };
   }
 
-  function expandClassDeclarations(rawBody) {
+  function isDynamicColorValue(rawVal) {
+    const v = String(rawVal || '')
+      .replace(/\s*!important\s*$/i, '')
+      .trim()
+      .toLowerCase();
+    return (
+      !v ||
+      v === 'inherit' ||
+      v === 'initial' ||
+      v === 'unset' ||
+      v === 'revert' ||
+      v === 'revert-layer' ||
+      v === 'currentcolor' ||
+      v === 'canvastext' ||
+      v === 'canvas' ||
+      v.startsWith('light-dark(')
+    );
+  }
+
+  function expandClassDeclarations(rawBody, { allowColorSchemeOverride = false } = {}) {
     const cleaned = normalizeCssDeclarations(rawBody);
-    if (!cleaned) return { baseBody: '', leftBody: '' };
+    if (!cleaned) return { baseBody: '', leftBody: '', explicitColor: '' };
 
     const parts = [];
     let cur = '';
@@ -1093,6 +1554,9 @@
 
     const baseDecls = [];
     const leftDecls = [];
+    let explicitColor = '';
+    let hasExplicitColorScheme = false;
+    let hasExplicitForcedColorAdjust = false;
 
     for (const part of parts) {
       const colonIdx = part.indexOf(':');
@@ -1102,20 +1566,38 @@
       }
       const prop = part.slice(0, colonIdx).trim();
       const val = part.slice(colonIdx + 1).trim();
-      if (prop.toLowerCase() === 'm') {
+      const lower = prop.toLowerCase();
+      if (lower === 'm') {
         const expanded = parseMirroredMarginValue(val);
         if (expanded) {
           baseDecls.push(expanded.rightDecl);
           if (expanded.leftDecl) leftDecls.push(expanded.leftDecl);
         }
       } else {
+        if (lower === 'color' && !isDynamicColorValue(val)) {
+          explicitColor = val;
+        } else if (lower === 'color-scheme') {
+          hasExplicitColorScheme = true;
+        } else if (lower === 'forced-color-adjust') {
+          hasExplicitForcedColorAdjust = true;
+        }
         baseDecls.push(`${prop}: ${val};`);
+      }
+    }
+
+    if (explicitColor) {
+      if (allowColorSchemeOverride && !hasExplicitColorScheme) {
+        baseDecls.push('color-scheme: only light;');
+      }
+      if (!hasExplicitForcedColorAdjust) {
+        baseDecls.push('forced-color-adjust: none;');
       }
     }
 
     return {
       baseBody: baseDecls.join('\n'),
       leftBody: leftDecls.join('\n'),
+      explicitColor,
     };
   }
 
@@ -1295,11 +1777,30 @@
     raw: 'child',
     targetType: 'child',
     level: 3,
-    domBase: ':is(img, p)',
+    domBase: ':is(img, p, h1, h2, h3, h4, h5, h6, blockquote)',
     pseudoEl: '',
     rest: '',
     special: false,
   };
+
+  const DEFAULT_PAGE_TARGET_PARSED = {
+    raw: 'page',
+    targetType: 'page',
+    level: 2,
+    domBase: '.page:not(.ghost)',
+    pseudoEl: '',
+    rest: '',
+    special: false,
+  };
+
+  function compilePageTextColorOverrideRule(cls, explicitColor, { bookScope = '' } = {}) {
+    if (!cls || !explicitColor) return '';
+    const pageSels = compileCascadingSelectorsForTarget(cls, DEFAULT_PAGE_TARGET_PARSED, {
+      bookScope,
+    });
+    if (pageSels.length === 0) return '';
+    return `${pageSels.join(',\n')} {\n--page-text-color: ${explicitColor};\n--page-color-scheme: only light;\n--page-forced-color-adjust: none;\n}`;
+  }
 
   function compileUserClassCss(cls, rawCss, { bookScope = '' } = {}) {
     const raw = String(rawCss || '')
@@ -1309,7 +1810,9 @@
       .trim();
     if (!cls || !raw) return '';
     if (!raw.includes('{')) {
-      const { baseBody, leftBody } = expandClassDeclarations(raw);
+      const { baseBody, leftBody, explicitColor } = expandClassDeclarations(raw, {
+        allowColorSchemeOverride: true,
+      });
       const rules = [];
       if (baseBody) {
         const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
@@ -1324,6 +1827,10 @@
         });
         rules.push(`${leftSels.join(',\n')} {\n${leftBody}\n}`);
       }
+      if (explicitColor) {
+        const pageColorRule = compilePageTextColorOverrideRule(cls, explicitColor, { bookScope });
+        if (pageColorRule) rules.push(pageColorRule);
+      }
       return rules.join('\n');
     }
 
@@ -1331,15 +1838,21 @@
     const outRules = [];
 
     for (const block of blocks) {
-      const { baseBody, leftBody } = expandClassDeclarations(block.body);
+      const parsedSelectors = block.selectors
+        .map((sel) => parseSingleTargetSelector(sel))
+        .filter(Boolean);
+      const allowColorSchemeOverride =
+        parsedSelectors.length > 0 &&
+        parsedSelectors.every((parsed) => parsed.level === 3 || Boolean(parsed.pseudoEl));
+      const { baseBody, leftBody, explicitColor } = expandClassDeclarations(block.body, {
+        allowColorSchemeOverride,
+      });
       const scoped = [];
       const seen = new Set();
       const leftScoped = [];
       const leftSeen = new Set();
 
-      for (const sel of block.selectors) {
-        const parsed = parseSingleTargetSelector(sel);
-        if (!parsed) continue;
+      for (const parsed of parsedSelectors) {
         for (const compiledSel of compileCascadingSelectorsForTarget(cls, parsed, { bookScope })) {
           if (compiledSel && !seen.has(compiledSel)) {
             seen.add(compiledSel);
@@ -1364,10 +1877,19 @@
       if (leftScoped.length > 0 && leftBody) {
         outRules.push(`${leftScoped.join(',\n')} {\n${leftBody}\n}`);
       }
+      if (
+        explicitColor &&
+        parsedSelectors.some((p) => !p.pseudoEl && (p.targetType === 'book' || p.targetType === 'group' || p.targetType === 'page' || p.targetType === 'spread'))
+      ) {
+        const pageColorRule = compilePageTextColorOverrideRule(cls, explicitColor, { bookScope });
+        if (pageColorRule) outRules.push(pageColorRule);
+      }
     }
 
     if (topDecls.length > 0) {
-      const { baseBody, leftBody } = expandClassDeclarations(topDecls.join('\n'));
+      const { baseBody, leftBody, explicitColor } = expandClassDeclarations(topDecls.join('\n'), {
+        allowColorSchemeOverride: true,
+      });
       const topRules = [];
       if (baseBody) {
         const baseSels = compileCascadingSelectorsForTarget(cls, DEFAULT_CHILD_TARGET_PARSED, {
@@ -1382,8 +1904,32 @@
         });
         topRules.push(`${leftSels.join(',\n')} {\n${leftBody}\n}`);
       }
+      if (explicitColor) {
+        const pageColorRule = compilePageTextColorOverrideRule(cls, explicitColor, { bookScope });
+        if (pageColorRule) topRules.push(pageColorRule);
+      }
       if (topRules.length > 0) {
         outRules.unshift(...topRules);
+      }
+    }
+    if (isPageNumberCss(raw)) {
+      const pnCfg = parsePageNumberConfig(raw);
+      const bookSel = bookScope ? `.book${bookScope}` : '.book';
+      const bookCond = `${bookSel}:is(.${cls}, :has(.${cls}))`;
+      outRules.push(
+        `${bookCond} {\n  counter-reset: book-page ${pnCfg.start > 0 ? -pnCfg.start : 0};\n  --pn-start: ${pnCfg.start};\n  --pn-stop: ${pnCfg.stop};\n}`
+      );
+      if (pnCfg.start > 0) {
+        outRules.push(
+          `:where(${bookCond}) > :where(.signature:not(.newsignature):not(.pending-new-sig):only-of-type) > :where(.page:not(.ghost)):nth-child(-n + ${pnCfg.start})::after,\n` +
+            `:where(${bookCond}) > :where(.page:not(.ghost)):nth-child(-n + ${pnCfg.start})::after {\n  content: none !important;\n}`
+        );
+      }
+      if (pnCfg.stop > 0) {
+        outRules.push(
+          `:where(${bookCond}) > :where(.signature:not(.newsignature):not(.pending-new-sig):only-of-type) > :where(.page:not(.ghost)):nth-last-child(-n + ${pnCfg.stop})::after,\n` +
+            `:where(${bookCond}) > :where(.page:not(.ghost)):nth-last-child(-n + ${pnCfg.stop})::after {\n  content: none !important;\n}`
+        );
       }
     }
     return outRules.join('\n');
@@ -1478,6 +2024,9 @@
     if (/counter\(\s*book-page\s*\)/i.test(raw)) {
       return 'numbers';
     }
+    if (isThresholdCss(raw)) {
+      return 'threshold';
+    }
     if (raw.includes('{')) {
       const { topDecls, blocks } = parseClassRuleBlocks(raw);
       const vals = [];
@@ -1493,6 +2042,151 @@
     return parts.join('\n') || raw;
   }
 
+  const MARGIN_POSITION_PROPS = new Set([
+    'm',
+    'margin',
+    'margin-top',
+    'margin-right',
+    'margin-bottom',
+    'margin-left',
+    'margin-inline',
+    'margin-inline-start',
+    'margin-inline-end',
+    'margin-block',
+    'margin-block-start',
+    'margin-block-end',
+    'position',
+    'top',
+    'right',
+    'bottom',
+    'left',
+    'inset',
+    'inset-inline',
+    'inset-block',
+  ]);
+
+  const MARGIN_WRAPPER_SELECTORS = new Set(['img', 'p', 'child', '*', ':is(img, p)', 'page']);
+
+  function isMarginPositionClassCss(rawCss) {
+    const raw = String(rawCss || '').trim();
+    if (!raw) return false;
+    if (/counter\(\s*book-page\s*\)/i.test(raw)) return false;
+    const { selectorPrefix, pairs } = parseClassEditableParts(raw);
+    if (selectorPrefix) {
+      const sels = splitCssSelectors(selectorPrefix);
+      if (
+        sels.length === 0 ||
+        !sels.every((s) => MARGIN_WRAPPER_SELECTORS.has(String(s || '').trim().toLowerCase()))
+      ) {
+        return false;
+      }
+    }
+    const validPairs = (pairs || []).filter((p) => p && (p.key || p.value));
+    if (validPairs.length === 0) return false;
+    return validPairs.every((p) => {
+      const k = String(p.key || '').trim().toLowerCase();
+      return Boolean(k && MARGIN_POSITION_PROPS.has(k));
+    });
+  }
+
+  function stripImportantSuffix(rawVal) {
+    return String(rawVal || '')
+      .replace(/\s*!important\s*$/i, '')
+      .trim();
+  }
+
+  function extractMarginBoxValues(rawCss) {
+    const { pairs } = parseClassEditableParts(rawCss);
+    const slots = [null, null, null, null];
+    let mirrored = false;
+
+    const assignBox = (rawVal) => {
+      const cleaned = stripImportantSuffix(rawVal);
+      const tokens = splitCssValueTokens(cleaned);
+      if (tokens.length === 1) {
+        slots[0] = tokens[0];
+        slots[1] = tokens[0];
+        slots[2] = tokens[0];
+        slots[3] = tokens[0];
+      } else if (tokens.length === 2) {
+        slots[0] = tokens[0];
+        slots[1] = tokens[1];
+        slots[2] = tokens[0];
+        slots[3] = tokens[1];
+      } else if (tokens.length === 3) {
+        slots[0] = tokens[0];
+        slots[1] = tokens[1];
+        slots[2] = tokens[2];
+        slots[3] = tokens[1];
+      } else if (tokens.length >= 4) {
+        slots[0] = tokens[0];
+        slots[1] = tokens[1];
+        slots[2] = tokens[2];
+        slots[3] = tokens[3];
+      }
+    };
+
+    for (const pair of pairs || []) {
+      const k = String((pair && pair.key) || '').trim().toLowerCase();
+      const v = stripImportantSuffix((pair && pair.value) || '');
+      if (!k || !v) continue;
+      if (k === 'm') {
+        mirrored = true;
+        assignBox(v);
+      } else if (k === 'margin' || k === 'inset') {
+        assignBox(v);
+      } else if (k === 'margin-top' || k === 'top') {
+        slots[0] = v;
+      } else if (k === 'margin-right' || k === 'margin-inline-end' || k === 'right') {
+        slots[1] = v;
+      } else if (k === 'margin-bottom' || k === 'bottom') {
+        slots[2] = v;
+      } else if (k === 'margin-left' || k === 'margin-inline-start' || k === 'left') {
+        slots[3] = v;
+      } else if (k === 'margin-block' || k === 'inset-block') {
+        const tokens = splitCssValueTokens(v);
+        if (tokens.length === 1) {
+          slots[0] = tokens[0];
+          slots[2] = tokens[0];
+        } else if (tokens.length >= 2) {
+          slots[0] = tokens[0];
+          slots[2] = tokens[1];
+        }
+      } else if (k === 'margin-inline' || k === 'inset-inline') {
+        const tokens = splitCssValueTokens(v);
+        if (tokens.length === 1) {
+          slots[1] = tokens[0];
+          slots[3] = tokens[0];
+        } else if (tokens.length >= 2) {
+          slots[3] = tokens[0];
+          slots[1] = tokens[1];
+        }
+      }
+    }
+
+    return {
+      values: slots.map((s) => (s === null ? '0' : s)),
+      mirrored,
+    };
+  }
+
+  function buildMarginClassCss(values, { mirrored = true } = {}) {
+    const raw = [0, 1, 2, 3].map((i) => String((values && values[i]) || '').trim());
+    if (raw.every((v) => !v)) return '';
+    const [t, o, b, i] = raw.map((v) => v || '0');
+    const prop = mirrored && o !== i ? 'm' : 'margin';
+    if (t === o && o === b && b === i) {
+      return `${prop}: ${t};`;
+    }
+    if (t === b && o === i) {
+      return `${prop}: ${t} ${o};`;
+    }
+    if (o === i) {
+      return `${prop}: ${t} ${o} ${b};`;
+    }
+    return `${prop}: ${t} ${o} ${b} ${i};`;
+  }
+
   function stripTransientClasses(root) {
     const transient = [
       'preselected',
@@ -1506,18 +2200,37 @@
       'unused',
       'class-out-of-scope',
       'class-match-highlight',
+      'class-color-active',
       'class-mode-applied',
       'class-mode-active',
+      'margin-backed-hidden',
+      'margin-edit-preview',
+      'threshold-backed-hidden',
+      'threshold-edit-preview',
+      'userclass-edit-preview',
       'storage-shelf-hidden',
+      'css-invalid',
+      'page-number-out-of-range',
     ];
-    if (root && root.classList) {
-      root.classList.remove(...transient);
+    const cleanNode = (el) => {
+      if (!el || !el.classList) return;
+      el.classList.remove(...transient);
+      if (el.style) {
+        el.style.removeProperty('--class-ring-shadow');
+        el.style.removeProperty('--class-color');
+        if (el.getAttribute && el.getAttribute('style') === '') {
+          el.removeAttribute('style');
+        }
+      }
+    };
+    cleanNode(root);
+    if (root && root.querySelectorAll) {
+      root
+        .querySelectorAll(
+          transient.map((c) => '.' + c).join(', ') + ', [style*="--class-ring-shadow"], [style*="--class-color"]'
+        )
+        .forEach(cleanNode);
     }
-    root
-      .querySelectorAll(transient.map((c) => '.' + c).join(', '))
-      .forEach((el) => {
-        el.classList.remove(...transient);
-      });
   }
 
   function formatStorageGb(bytes) {
@@ -1544,6 +2257,22 @@
     RESERVED_PUBLISH_SLUGS,
     PAGE_NUMBER_CLASS,
     PAGE_NUMBER_DEFAULT_CSS,
+    isPageNumberCss,
+    computePageNumberTransform,
+    parsePageNumberConfig,
+    buildPageNumberCss,
+    THRESHOLD_CLASS,
+    THRESHOLD_MIN,
+    THRESHOLD_MAX,
+    THRESHOLD_DEFAULT_VALUE,
+    THRESHOLD_DEFAULT_CSS,
+    clampThresholdValue,
+    getThresholdFilterId,
+    buildThresholdTableValues,
+    buildThresholdSvgFilterMarkup,
+    isThresholdCss,
+    parseThresholdConfig,
+    buildThresholdCss,
     TARGET_TYPE_ORDER,
     TARGET_TYPE_LEVEL,
     getNotClassName,
@@ -1556,6 +2285,12 @@
     isTextFile,
     readFileAsText,
     isSafeHttpUrl,
+    isDataImageUrl,
+    normalizeCandidateUrl,
+    isLikelyImageUrl,
+    extractHtmlImgCandidates,
+    parseImageUrlCandidate,
+    extractImageCandidatesFromText,
     extractExternalGalleryImagesFromDataTransfer,
     extractImageUrlsFromDataTransfer,
     getPageInsertionRef,
@@ -1585,6 +2320,9 @@
     parseClassEditableParts,
     buildClassCssFromEditableParts,
     shortenClassCss,
+    isMarginPositionClassCss,
+    extractMarginBoxValues,
+    buildMarginClassCss,
     stripTransientClasses,
     formatStorageGb,
   };

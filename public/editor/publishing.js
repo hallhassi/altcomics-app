@@ -68,7 +68,31 @@
       let changed = false;
       let nextTransitionMs = Infinity;
 
-      for (const b of getBooks()) {
+      const allBooks = getBooks();
+      const timedSlugOwner = new Map();
+      for (const b of allBooks) {
+        const win = parseYYMMDDWindow(getBookTitle(b));
+        if (!win) continue;
+        const slugKey = getSlugForBook(b);
+        if (!slugKey) continue;
+        const normKey = slugKey.toLowerCase();
+        const existing = timedSlugOwner.get(normKey);
+        if (!existing) {
+          timedSlugOwner.set(normKey, b);
+        } else {
+          const existingOwns =
+            (existing.dataset.publishSlug || '').toLowerCase() === normKey ||
+            getBookStatus(existing) !== 'unpublished';
+          const curOwns =
+            (b.dataset.publishSlug || '').toLowerCase() === normKey ||
+            getBookStatus(b) !== 'unpublished';
+          if (curOwns && !existingOwns) {
+            timedSlugOwner.set(normKey, b);
+          }
+        }
+      }
+
+      for (const b of allBooks) {
         if (b.dataset.explicitPrivate === '1') {
           if (getBookStatus(b) !== 'private') {
             setBookStatus(b, 'private');
@@ -80,6 +104,13 @@
         const status = getBookStatus(b);
         const isPermanent = b.dataset.bookPermanent === '1';
         const win = parseYYMMDDWindow(getBookTitle(b));
+        if (win) {
+          const slugKey = getSlugForBook(b);
+          const normKey = slugKey ? slugKey.toLowerCase() : '';
+          if (normKey && timedSlugOwner.get(normKey) && timedSlugOwner.get(normKey) !== b) {
+            continue;
+          }
+        }
         const releaseMs = win ? win.releaseMs : Date.parse(b.dataset.timedRelease || '');
         const expireMs = win ? win.expiresMs : Date.parse(b.dataset.timedExpires || '');
 
@@ -187,7 +218,9 @@
       const bookId = (bookEl.dataset.bookId || '').trim();
       if (bookId) keys.push(`id:${bookId}`);
       const slug = (bookEl.dataset.publishSlug || getBookTitle(bookEl) || '').trim();
-      if (slug) keys.push(`slug:${slug}`);
+      if (slug && !isSlugOwnedByAnotherBook(slug, bookEl)) {
+        keys.push(`slug:${slug}`);
+      }
       return keys;
     }
 
@@ -197,7 +230,7 @@
       if (!bookEl) return '';
       const clone = inertDoc.importNode(bookEl, true);
       clone
-        .querySelectorAll(':scope > .book-meta, :scope > .signature.newsignature, :scope > .signature.pending-new-sig')
+        .querySelectorAll(':scope > .book-meta, :scope > .signature.newsignature, :scope > .signature.pending-new-sig, .blank-page-ui')
         .forEach((n) => n.remove());
       stripTransientClasses(clone);
       storage.dehydrateImages(clone);
@@ -257,7 +290,7 @@
       if (!bookEl) return null;
       const clone = inertDoc.importNode(bookEl, true);
       clone
-        .querySelectorAll(':scope > .book-meta, :scope > .signature.newsignature, :scope > .signature.pending-new-sig')
+        .querySelectorAll(':scope > .book-meta, :scope > .signature.newsignature, :scope > .signature.pending-new-sig, .blank-page-ui')
         .forEach((n) => n.remove());
       stripTransientClasses(clone);
       migrateLegacyInputDivs(clone);
@@ -502,8 +535,13 @@
       if (metaDirty) syncAllBookMetaUI();
     }
 
-    function getSlugForBook(bookEl) {
-      const raw = (getBookTitle(bookEl) || bookEl.dataset.publishSlug || '')
+    function isDefaultOrEmptyBookTitle(title) {
+      const normalized = String(title || '').trim().toLowerCase();
+      return !normalized || normalized === 'untitled';
+    }
+
+    function slugifyBookTitle(rawValue) {
+      const raw = String(rawValue || '')
         .replace(/[\r\n]+/g, '')
         .trim()
         .replace(/^\/+/, '')
@@ -517,6 +555,81 @@
       return raw;
     }
 
+    function getSlugForBook(bookEl) {
+      return slugifyBookTitle(getBookTitle(bookEl) || (bookEl && bookEl.dataset && bookEl.dataset.publishSlug) || '');
+    }
+
+    function findConflictingBookForTitle(bookEl, rawTitle) {
+      const cleanTitle = String(rawTitle || '').replace(/[\r\n]+/g, '').trim();
+      if (isDefaultOrEmptyBookTitle(cleanTitle)) return null;
+      const lowerTitle = cleanTitle.toLowerCase();
+      const targetSlug = slugifyBookTitle(cleanTitle);
+      const lowerSlug = targetSlug ? targetSlug.toLowerCase() : '';
+
+      for (const other of getBooks()) {
+        if (!other || other === bookEl) continue;
+        const otherTitle = getBookTitle(other);
+        if (!isDefaultOrEmptyBookTitle(otherTitle) && otherTitle.toLowerCase() === lowerTitle) {
+          return other;
+        }
+        if (lowerSlug) {
+          const otherPublishSlug = ((other.dataset && other.dataset.publishSlug) || '').trim().toLowerCase();
+          if (otherPublishSlug && otherPublishSlug === lowerSlug) {
+            return other;
+          }
+          const otherDerivedSlug = getSlugForBook(other);
+          if (
+            !isDefaultOrEmptyBookTitle(otherTitle) &&
+            otherDerivedSlug &&
+            otherDerivedSlug.toLowerCase() === lowerSlug
+          ) {
+            return other;
+          }
+        }
+      }
+      return null;
+    }
+
+    function isSlugOwnedByAnotherBook(slug, bookEl) {
+      if (!slug) return false;
+      const lowerSlug = String(slug).trim().toLowerCase();
+      if (!lowerSlug) return false;
+      const bookAlreadyOwns =
+        Boolean(bookEl && bookEl.dataset && (bookEl.dataset.publishSlug || '').trim().toLowerCase() === lowerSlug);
+      const books = getBooks();
+      const bookIdx = bookEl ? books.indexOf(bookEl) : -1;
+
+      for (let i = 0; i < books.length; i++) {
+        const other = books[i];
+        if (!other || other === bookEl) continue;
+        const otherPublishSlug = ((other.dataset && other.dataset.publishSlug) || '').trim().toLowerCase();
+        if (otherPublishSlug === lowerSlug) {
+          if (!bookAlreadyOwns || i < bookIdx) return true;
+        }
+        const otherSlug = getSlugForBook(other);
+        if (otherSlug && otherSlug.toLowerCase() === lowerSlug) {
+          const otherActive = getBookStatus(other) !== 'unpublished';
+          if (otherActive && !bookAlreadyOwns) return true;
+          if (!bookAlreadyOwns && bookIdx >= 0 && i < bookIdx) return true;
+        }
+      }
+      return false;
+    }
+
+    function showDuplicateTitleFeedback(titleInput) {
+      if (!titleInput) return;
+      titleInput.classList.add('book-meta-title-conflict');
+      titleInput.title = 'Another book already has this title';
+      if (titleInput._conflictTimer) clearTimeout(titleInput._conflictTimer);
+      titleInput._conflictTimer = setTimeout(() => {
+        titleInput._conflictTimer = null;
+        titleInput.classList.remove('book-meta-title-conflict');
+        if (titleInput.title === 'Another book already has this title') {
+          titleInput.removeAttribute('title');
+        }
+      }, 1800);
+    }
+
     function flushBookMetaInputs(bookEl) {
       if (!bookEl || !booksContainer.contains(bookEl)) return false;
       const metaEl = bookEl.querySelector(':scope > .book-meta');
@@ -528,9 +641,14 @@
         const prevTitle = getBookTitle(bookEl);
         const nextTitle = titleInput.value.replace(/[\r\n]+/g, '').trim().slice(0, 64);
         if (nextTitle !== prevTitle) {
-          if (nextTitle) bookEl.dataset.bookTitle = nextTitle;
-          else delete bookEl.dataset.bookTitle;
-          changed = true;
+          if (findConflictingBookForTitle(bookEl, nextTitle)) {
+            titleInput.value = prevTitle;
+            showDuplicateTitleFeedback(titleInput);
+          } else {
+            if (nextTitle) bookEl.dataset.bookTitle = nextTitle;
+            else delete bookEl.dataset.bookTitle;
+            changed = true;
+          }
         }
       }
 
@@ -567,7 +685,17 @@
 
       const slug = getSlugForBook(bookEl);
       if (!slug) return null;
+      if (isSlugOwnedByAnotherBook(slug, bookEl)) {
+        console.warn(`Blocked publishing "${slug}" because another book already uses this title.`);
+        if (!silent) {
+          const titleInput = bookEl.querySelector(':scope > .book-meta > .book-meta-title');
+          showDuplicateTitleFeedback(titleInput);
+          syncAllBookMetaUI();
+        }
+        return null;
+      }
       const title = getBookTitle(bookEl) || slug;
+      const bookId = (bookEl.dataset.bookId || '').trim() || null;
 
       bookBusySet.add(bookEl);
       if (!silent) syncAllBookMetaUI();
@@ -581,11 +709,13 @@
         });
         if (!flatBook) return null;
 
-        const prevSlug =
+        const rawPrevSlug =
           previousSlug ||
           (bookEl.dataset.publishSlug && bookEl.dataset.publishSlug !== slug
             ? bookEl.dataset.publishSlug
             : null);
+        const prevSlug =
+          rawPrevSlug && !isSlugOwnedByAnotherBook(rawPrevSlug, bookEl) ? rawPrevSlug : null;
 
         const res = await storage.publishTimedBook({
           slug,
@@ -600,6 +730,7 @@
           releaseAt,
           expiresAt,
           previousSlug: prevSlug,
+          bookId,
         });
 
         bookEl.dataset.publishSlug = slug;
@@ -782,6 +913,11 @@
             typeof titleInput._initialTitle === 'string' ? titleInput._initialTitle : getBookTitle(bookEl);
           delete titleInput._initialTitle;
           const nextTitle = titleInput.value.replace(/[\r\n]+/g, '').trim().slice(0, 64);
+          if (nextTitle !== prevTitle && findConflictingBookForTitle(bookEl, nextTitle)) {
+            titleInput.value = prevTitle;
+            showDuplicateTitleFeedback(titleInput);
+            return;
+          }
           titleInput.value = nextTitle;
           if (nextTitle === prevTitle) return;
           const prevSlug = bookEl.dataset.publishSlug || prevTitle || null;
@@ -876,8 +1012,15 @@
         if (!el) return;
         el.style.height = 'auto';
         if (el.scrollHeight > 0) {
-          el.style.height = `${Math.min(el.scrollHeight, 48)}px`;
+          const computedMax = parseFloat(getComputedStyle(el).maxHeight);
+          const maxH = Number.isFinite(computedMax) && computedMax > 0 ? computedMax : 48;
+          el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
         }
+      };
+      const setDescEditingState = (editing) => {
+        bookEl.classList.toggle('editing-description', editing);
+        metaEl.classList.toggle('editing-description', editing);
+        if (descInput) descInput.classList.toggle('editing-description', editing);
       };
       if (!descInput) {
         descInput = document.createElement('textarea');
@@ -888,6 +1031,19 @@
         descInput.setAttribute('aria-label', 'Book description');
         descInput.addEventListener('focus', () => {
           descInput._initialDesc = getBookDescription(bookEl);
+          setDescEditingState(true);
+          if (booksContainer && typeof booksContainer.scrollTo === 'function') {
+            const containerRect = booksContainer.getBoundingClientRect();
+            const bookRect = bookEl.getBoundingClientRect();
+            const delta =
+              bookRect.left + bookRect.width / 2 - (containerRect.left + containerRect.width / 2);
+            if (Math.abs(delta) > 4) {
+              booksContainer.scrollTo({
+                left: Math.max(0, booksContainer.scrollLeft + delta),
+                behavior: 'smooth',
+              });
+            }
+          }
           syncDescHeight(descInput);
         });
         descInput.addEventListener('input', () => {
@@ -921,6 +1077,8 @@
           delete descInput._initialDesc;
           const nextDesc = normalizeBookDescription(descInput.value);
           descInput.value = nextDesc;
+          setDescEditingState(false);
+          descInput.scrollTop = 0;
           syncDescHeight(descInput);
           if (nextDesc === prevDesc) return;
           if (prevDesc) bookEl.dataset.bookDescription = prevDesc;
@@ -943,6 +1101,7 @@
       } else if (titleInput.nextElementSibling !== descInput) {
         titleInput.insertAdjacentElement('afterend', descInput);
       }
+      setDescEditingState(descFocused);
       if (!descFocused && descInput.value !== description) {
         descInput.value = description;
       }
@@ -962,7 +1121,9 @@
             ? 'live'
             : isScheduledCountdown
               ? 'scheduled'
-              : status;
+              : status === 'published'
+                ? 'public'
+                : status;
         metaEl.appendChild(statusEl);
       } else if (isBusy) {
         const statusEl = document.createElement('div');
@@ -1058,50 +1219,99 @@
         const hiddenStatic = new Set(Array.isArray(res && res.hiddenStaticSlugs) ? res.hiddenStaticSlugs : []);
         let changed = false;
 
-        for (const b of getBooks()) {
+        const localBooks = getBooks();
+        const matchedRemoteSlugs = new Set();
+        const matchedBooks = new WeakSet();
+        const remoteSlugByLower = new Map();
+        for (const [rSlug, rInfo] of Object.entries(remoteBooks)) {
+          if (rSlug && rInfo) {
+            remoteSlugByLower.set(rSlug.toLowerCase(), { slug: rSlug, info: rInfo });
+          }
+        }
+
+        const applyRemoteInfoToBook = (b, slug, info) => {
+          if (info.status && getBookStatus(b) !== info.status) {
+            setBookStatus(b, info.status);
+            changed = true;
+            const winForSlug = parseYYMMDDWindow(slug);
+            if (info.status === 'private' && winForSlug && Date.now() < winForSlug.expiresMs) {
+              b.dataset.explicitPrivate = '1';
+            } else if (info.status !== 'private') {
+              delete b.dataset.explicitPrivate;
+            }
+          }
+          if (info.countdown) {
+            if (b.dataset.bookCountdown !== '1') {
+              b.dataset.bookCountdown = '1';
+              changed = true;
+            }
+          } else if (b.dataset.bookCountdown) {
+            delete b.dataset.bookCountdown;
+            changed = true;
+          }
+          if (info.permanent) {
+            if (b.dataset.bookPermanent !== '1') {
+              b.dataset.bookPermanent = '1';
+              changed = true;
+            }
+          } else if (b.dataset.bookPermanent) {
+            delete b.dataset.bookPermanent;
+            changed = true;
+          }
+          if (info.releaseAt && info.expiresAt) {
+            b.dataset.timedRelease = info.releaseAt;
+            b.dataset.timedExpires = info.expiresAt;
+          } else {
+            delete b.dataset.timedRelease;
+            delete b.dataset.timedExpires;
+          }
+          b.dataset.publishSlug = slug;
+          if (getBookStatus(b) !== 'published' && b.dataset.publishedDirty !== '1') {
+            bookLastSyncedSig.set(b, getBookContentSignature(b));
+          }
+          matchedRemoteSlugs.add(slug.toLowerCase());
+          matchedBooks.add(b);
+        };
+
+        // Pass 1: exact match by bookId so a duplicate-title book can never hijack another book's remote entry
+        const booksById = new Map();
+        for (const b of localBooks) {
+          const bid = (b.dataset && b.dataset.bookId ? b.dataset.bookId : '').trim();
+          if (bid) booksById.set(bid, b);
+        }
+        for (const [slug, info] of Object.entries(remoteBooks)) {
+          const rBookId = info && typeof info.bookId === 'string' ? info.bookId.trim() : '';
+          if (!rBookId) continue;
+          const targetBook = booksById.get(rBookId);
+          if (targetBook && !matchedBooks.has(targetBook)) {
+            applyRemoteInfoToBook(targetBook, slug, info);
+          }
+        }
+
+        // Pass 2: match remaining books by publishSlug / title (prioritizing books that already own the slug)
+        const prioritizedRemaining = localBooks
+          .filter((b) => !matchedBooks.has(b))
+          .sort((a, b) => {
+            const aOwned = Boolean(a.dataset && a.dataset.publishSlug) || getBookStatus(a) !== 'unpublished';
+            const bOwned = Boolean(b.dataset && b.dataset.publishSlug) || getBookStatus(b) !== 'unpublished';
+            if (aOwned !== bOwned) return aOwned ? -1 : 1;
+            return 0;
+          });
+
+        for (const b of prioritizedRemaining) {
           const slug = (b.dataset.publishSlug || getBookTitle(b) || '').trim();
           if (!slug) continue;
-          const info = remoteBooks[slug];
-          if (info) {
-            if (info.status && getBookStatus(b) !== info.status) {
-              setBookStatus(b, info.status);
-              changed = true;
-              const winForSlug = parseYYMMDDWindow(slug);
-              if (info.status === 'private' && winForSlug && Date.now() < winForSlug.expiresMs) {
-                b.dataset.explicitPrivate = '1';
-              } else if (info.status !== 'private') {
-                delete b.dataset.explicitPrivate;
-              }
+          const lowerSlug = slug.toLowerCase();
+          if (matchedRemoteSlugs.has(lowerSlug)) continue;
+          const entry = remoteSlugByLower.get(lowerSlug);
+          if (entry && entry.info) {
+            const rBookId =
+              typeof entry.info.bookId === 'string' ? entry.info.bookId.trim() : '';
+            const localBookId = (b.dataset && b.dataset.bookId ? b.dataset.bookId : '').trim();
+            if (rBookId && localBookId && rBookId !== localBookId) {
+              continue;
             }
-            if (info.countdown) {
-              if (b.dataset.bookCountdown !== '1') {
-                b.dataset.bookCountdown = '1';
-                changed = true;
-              }
-            } else if (b.dataset.bookCountdown) {
-              delete b.dataset.bookCountdown;
-              changed = true;
-            }
-            if (info.permanent) {
-              if (b.dataset.bookPermanent !== '1') {
-                b.dataset.bookPermanent = '1';
-                changed = true;
-              }
-            } else if (b.dataset.bookPermanent) {
-              delete b.dataset.bookPermanent;
-              changed = true;
-            }
-            if (info.releaseAt && info.expiresAt) {
-              b.dataset.timedRelease = info.releaseAt;
-              b.dataset.timedExpires = info.expiresAt;
-            } else {
-              delete b.dataset.timedRelease;
-              delete b.dataset.timedExpires;
-            }
-            b.dataset.publishSlug = slug;
-            if (getBookStatus(b) !== 'published' && b.dataset.publishedDirty !== '1') {
-              bookLastSyncedSig.set(b, getBookContentSignature(b));
-            }
+            applyRemoteInfoToBook(b, entry.slug, entry.info);
           } else if (hiddenStatic.has(slug) && getBookStatus(b) === 'published') {
             setBookStatus(b, 'unpublished');
             b.dataset.explicitUnpublished = '1';
@@ -1112,16 +1322,24 @@
         // Automatically sync any book with a current or future YYMMDD title sequentially so manifest updates don't race
         const nowMs = Date.now();
         const booksToPush = [];
-        for (const b of getBooks()) {
+        const queuedPushSlugs = new Set();
+        for (const b of localBooks) {
           if (b.dataset.explicitPrivate === '1') continue;
           const slug = getSlugForBook(b);
           if (!slug) continue;
+          const lowerSlug = slug.toLowerCase();
+          if (queuedPushSlugs.has(lowerSlug) || isSlugOwnedByAnotherBook(slug, b)) continue;
           const win = parseYYMMDDWindow(getBookTitle(b));
           if (!win || nowMs >= win.expiresMs) continue;
-          const info = remoteBooks[slug];
+          const entry = remoteSlugByLower.get(lowerSlug);
+          const info = entry ? entry.info : null;
+          if (info && info.bookId && b.dataset.bookId && info.bookId !== b.dataset.bookId) {
+            continue;
+          }
           const needsSync = !info || (info.status !== 'private' && !info.countdown);
           if (needsSync) {
             const st = nowMs >= win.releaseMs ? 'published' : 'staged';
+            queuedPushSlugs.add(lowerSlug);
             booksToPush.push({
               bookEl: b,
               opts: {
@@ -1192,7 +1410,7 @@
         const selRaw = (match[1] || '').trim();
         const body = (match[2] || '').trim();
         if (!selRaw || !body) continue;
-        const clsMatch = selRaw.match(/\.(ucls_[a-zA-Z0-9_-]+|page-number)\b/);
+        const clsMatch = selRaw.match(/\.(ucls_[a-zA-Z0-9_-]+|page-number|threshold)\b/);
         if (!clsMatch) continue;
         const cls = clsMatch[1];
         const clsToken = '.' + cls;
@@ -1200,7 +1418,10 @@
         const selectors = splitCssSelectors(selRaw);
         const isPlainClass = selectors.length === 1 && selectors[0] === clsToken;
         if (!byClass.has(cls)) byClass.set(cls, []);
-        if (selectors.every((s) => /:nth-child\(/i.test(s))) {
+        if (selectors.every((s) => /:nth-(?:last-)?child\(/i.test(s))) {
+          continue;
+        }
+        if (/^\s*counter-reset\s*:/i.test(body) && !/content\s*:/i.test(body)) {
           continue;
         }
         if (isPlainClass) {
@@ -1241,7 +1462,9 @@
           }
           const isLevel3Only =
             subSels.length > 0 &&
-            subSels.every((s) => /^(?::is\(img,\s*p\)|img|p|child|\*)$/i.test(s));
+            subSels.every((s) =>
+              /^(?::is\(img,\s*p(?:,\s*h[1-6]|,\s*blockquote)*\)|img|p|child|\*)$/i.test(s)
+            );
           if (subSels.length > 0 && !isLevel3Only) {
             byClass.get(cls).push(`${subSels.join(', ')} {\n${body}\n}`);
           } else {

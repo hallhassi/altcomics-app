@@ -3,6 +3,9 @@
   const PDF_CANVAS_H = 3300; // 11 in * 300 dpi
   const PDF_PAGE_W_PT = 612; // 8.5 in * 72 pt
   const PDF_PAGE_H_PT = 792; // 11 in * 72 pt
+  const PDF_THRESHOLD_DPI = 1200;
+  const PDF_BITMAP_PX_PER_PT = PDF_THRESHOLD_DPI / 72;
+  const PDF_BITMAP_STRIP_H = 512;
 
   function dataUrlToUint8Array(dataUrl) {
     const base64 = dataUrl.split(',')[1] || '';
@@ -14,26 +17,120 @@
     return bytes;
   }
 
-  async function loadDrawableImage(imgEl, storage) {
-    const localUrl = imgEl.dataset.imgId ? await storage.getBlobUrl(imgEl.dataset.imgId) : null;
-    const remoteUrl =
-      imgEl.dataset.r2Url ||
-      imgEl.dataset.extFull ||
-      imgEl.currentSrc ||
-      imgEl.getAttribute('src') ||
-      imgEl.dataset.extThumb;
-    const url = localUrl || remoteUrl;
-    if (!url) return null;
+  async function deflateBytes(rawBytes) {
+    if (typeof CompressionStream === 'function') {
+      try {
+        const cs = new CompressionStream('deflate');
+        const writer = cs.writable.getWriter();
+        writer.write(rawBytes);
+        writer.close();
+        const chunks = [];
+        let totalLen = 0;
+        const reader = cs.readable.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.length) {
+            chunks.push(value);
+            totalLen += value.length;
+          }
+        }
+        const out = new Uint8Array(totalLen);
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return { bytes: out, compressed: true };
+      } catch (_) {}
+    }
+    return { bytes: rawBytes, compressed: false };
+  }
 
+  function applyPngPredictor1Bit(packed, rowBytes, height) {
+    // PNG Optimum (Predictor 15): per-row 1-byte filter prefix choosing None (0) vs Up (2)
+    const stride = rowBytes + 1;
+    const out = new Uint8Array(stride * height);
+    for (let y = 0; y < height; y++) {
+      const srcOff = y * rowBytes;
+      const dstOff = y * stride;
+      if (y === 0) {
+        out[dstOff] = 0; // PNG None
+        out.set(packed.subarray(srcOff, srcOff + rowBytes), dstOff + 1);
+        continue;
+      }
+      const prevOff = srcOff - rowBytes;
+      let scoreNone = 0;
+      let scoreUp = 0;
+      for (let i = 0; i < rowBytes; i++) {
+        const cur = packed[srcOff + i];
+        const up = (cur - packed[prevOff + i]) & 0xff;
+        scoreNone += cur < 128 ? cur : 256 - cur;
+        scoreUp += up < 128 ? up : 256 - up;
+      }
+      if (scoreUp < scoreNone) {
+        out[dstOff] = 2; // PNG Up
+        for (let i = 0; i < rowBytes; i++) {
+          out[dstOff + 1 + i] = (packed[srcOff + i] - packed[prevOff + i]) & 0xff;
+        }
+      } else {
+        out[dstOff] = 0; // PNG None
+        out.set(packed.subarray(srcOff, srcOff + rowBytes), dstOff + 1);
+      }
+    }
+    return out;
+  }
+
+  function loadImageUrl(url, useCors) {
     return new Promise((resolve) => {
       const im = new Image();
-      if (!localUrl && !url.startsWith('blob:') && !url.startsWith('data:')) {
+      if (useCors) {
         im.crossOrigin = 'anonymous';
       }
       im.onload = () => resolve(im);
       im.onerror = () => resolve(null);
       im.src = url;
     });
+  }
+
+  async function loadDrawableImage(imgEl, storage) {
+    const localUrl = imgEl.dataset.imgId ? await storage.getBlobUrl(imgEl.dataset.imgId) : null;
+    if (localUrl) {
+      const im = await loadImageUrl(localUrl, false);
+      if (im) return im;
+    }
+
+    if (imgEl.dataset.r2Url && storage && typeof storage.getR2LocalUrl === 'function') {
+      try {
+        const cachedR2Url = await storage.getR2LocalUrl(imgEl.dataset.r2Url);
+        if (cachedR2Url) {
+          const im = await loadImageUrl(cachedR2Url, false);
+          if (im) return im;
+        }
+      } catch (_) {}
+    }
+
+    const curSrc = imgEl.currentSrc || imgEl.getAttribute('src') || '';
+    if (curSrc.startsWith('blob:') || curSrc.startsWith('data:')) {
+      const im = await loadImageUrl(curSrc, false);
+      if (im) return im;
+    }
+
+    const remoteUrl =
+      imgEl.dataset.r2Url ||
+      imgEl.dataset.extFull ||
+      imgEl.currentSrc ||
+      imgEl.getAttribute('src') ||
+      imgEl.dataset.extThumb;
+    if (!remoteUrl) return null;
+
+    const isLocalScheme = remoteUrl.startsWith('blob:') || remoteUrl.startsWith('data:');
+    const corsImg = await loadImageUrl(remoteUrl, !isLocalScheme);
+    if (corsImg) return corsImg;
+    if (!isLocalScheme) {
+      return loadImageUrl(remoteUrl, false);
+    }
+    return null;
   }
 
   function parseObjectPositionAxis(token, containerSize, renderedSize, scale) {
@@ -56,9 +153,9 @@
     return (containerSize - renderedSize) * 0.5;
   }
 
-  function drawImageFitted(
-    ctx,
-    drawable,
+  function computeFittedImageRect(
+    sw,
+    sh,
     dx,
     dy,
     dw,
@@ -68,9 +165,7 @@
     scaleX = 1,
     scaleY = 1
   ) {
-    const sw = drawable.naturalWidth || drawable.width || 0;
-    const sh = drawable.naturalHeight || drawable.height || 0;
-    if (!sw || !sh || dw <= 0 || dh <= 0) return;
+    if (!sw || !sh || dw <= 0 || dh <= 0) return null;
 
     const srcAspect = sw / sh;
     const dstAspect = dw / dh;
@@ -120,13 +215,320 @@
     const posYToken = posTokens[1] || '50%';
     const ox = dx + parseObjectPositionAxis(posXToken, dw, drawW, scaleX);
     const oy = dy + parseObjectPositionAxis(posYToken, dh, drawH, scaleY);
+    return { ox, oy, drawW, drawH };
+  }
+
+  function drawImageFitted(
+    ctx,
+    drawable,
+    dx,
+    dy,
+    dw,
+    dh,
+    fitMode,
+    objectPosition = '50% 50%',
+    scaleX = 1,
+    scaleY = 1
+  ) {
+    const sw = drawable.naturalWidth || drawable.width || 0;
+    const sh = drawable.naturalHeight || drawable.height || 0;
+    const rect = computeFittedImageRect(
+      sw,
+      sh,
+      dx,
+      dy,
+      dw,
+      dh,
+      fitMode,
+      objectPosition,
+      scaleX,
+      scaleY
+    );
+    if (!rect) return;
 
     ctx.save();
     ctx.beginPath();
     ctx.rect(dx, dy, dw, dh);
     ctx.clip();
-    ctx.drawImage(drawable, 0, 0, sw, sh, ox, oy, drawW, drawH);
+    ctx.drawImage(drawable, 0, 0, sw, sh, rect.ox, rect.oy, rect.drawW, rect.drawH);
     ctx.restore();
+  }
+
+  function resolveThresholdValue(el, probeEl) {
+    const readNodeThreshold = (node) => {
+      if (!node || node.nodeType !== 1) return null;
+      const cs = getComputedStyle(node);
+      const f = cs.filter || '';
+      const m = f.match(/svg-threshold-(\d+)/i);
+      if (m) return Math.max(0, Math.min(256, parseInt(m[1], 10)));
+      const rawVar = (cs.getPropertyValue('--threshold') || '').trim();
+      if (/^-?\d+$/.test(rawVar)) {
+        return Math.max(0, Math.min(256, parseInt(rawVar, 10)));
+      }
+      return null;
+    };
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const val = readNodeThreshold(cur);
+      if (val !== null) return val;
+      if (cur.classList && cur.classList.contains('book')) break;
+      cur = cur.parentElement;
+    }
+    if (probeEl) {
+      let pCur = probeEl;
+      while (pCur && pCur.nodeType === 1) {
+        const val = readNodeThreshold(pCur);
+        if (val !== null) return val;
+        if (pCur.classList && pCur.classList.contains('book')) break;
+        pCur = pCur.parentElement;
+      }
+    }
+    return null;
+  }
+
+  async function renderThresholdBitmap1200({
+    drawable,
+    contentXPt,
+    contentYPtTop,
+    contentWPt,
+    contentHPt,
+    fit,
+    objectPos,
+    cssToPtX,
+    cssToPtY,
+    thresholdVal,
+    isSpreadLeft,
+    isSpreadRight,
+    opacity,
+  }) {
+    const sw = drawable.naturalWidth || drawable.width || 0;
+    const sh = drawable.naturalHeight || drawable.height || 0;
+    if (!sw || !sh) return null;
+
+    const containerX = isSpreadLeft ? 0 : isSpreadRight ? -PDF_PAGE_W_PT : contentXPt;
+    const containerY = isSpreadLeft || isSpreadRight ? 0 : contentYPtTop;
+    const containerW = isSpreadLeft || isSpreadRight ? PDF_PAGE_W_PT * 2 : contentWPt;
+    const containerH = isSpreadLeft || isSpreadRight ? PDF_PAGE_H_PT : contentHPt;
+
+    const clipX1 = isSpreadLeft || isSpreadRight ? 0 : Math.max(0, contentXPt);
+    const clipY1 = isSpreadLeft || isSpreadRight ? 0 : Math.max(0, contentYPtTop);
+    const clipX2 =
+      isSpreadLeft || isSpreadRight
+        ? PDF_PAGE_W_PT
+        : Math.min(PDF_PAGE_W_PT, contentXPt + contentWPt);
+    const clipY2 =
+      isSpreadLeft || isSpreadRight
+        ? PDF_PAGE_H_PT
+        : Math.min(PDF_PAGE_H_PT, contentYPtTop + contentHPt);
+
+    const fitted = computeFittedImageRect(
+      sw,
+      sh,
+      containerX,
+      containerY,
+      containerW,
+      containerH,
+      fit,
+      objectPos,
+      cssToPtX,
+      cssToPtY
+    );
+    if (!fitted) return null;
+
+    const visX1 = Math.max(clipX1, fitted.ox);
+    const visY1 = Math.max(clipY1, fitted.oy);
+    const visX2 = Math.min(clipX2, fitted.ox + fitted.drawW);
+    const visY2 = Math.min(clipY2, fitted.oy + fitted.drawH);
+    const visW = visX2 - visX1;
+    const visH = visY2 - visY1;
+    if (visW <= 0.01 || visH <= 0.01) return null;
+
+    const bmpW = Math.max(1, Math.round(visW * PDF_BITMAP_PX_PER_PT));
+    const bmpH = Math.max(1, Math.round(visH * PDF_BITMAP_PX_PER_PT));
+    const rowBytes = (bmpW + 7) >> 3;
+    const packed = new Uint8Array(rowBytes * bmpH);
+    let maskPacked = null;
+
+    const scaleToBmpX = bmpW / visW;
+    const scaleToBmpY = bmpH / visH;
+    const drawX = (fitted.ox - visX1) * scaleToBmpX;
+    const drawY = (fitted.oy - visY1) * scaleToBmpY;
+    const drawW = fitted.drawW * scaleToBmpX;
+    const drawH = fitted.drawH * scaleToBmpY;
+
+    const stripCanvas = document.createElement('canvas');
+    stripCanvas.width = bmpW;
+    stripCanvas.height = Math.min(bmpH, PDF_BITMAP_STRIP_H);
+    const stripCtx = stripCanvas.getContext('2d', { willReadFrequently: true });
+    stripCtx.imageSmoothingEnabled = true;
+    stripCtx.imageSmoothingQuality = 'high';
+
+    const cutoff255 = (thresholdVal * 255) / 256;
+    const alwaysWhite = thresholdVal <= 0;
+    const alwaysBlack = thresholdVal >= 256;
+
+    let stripIdx = 0;
+    for (let y0 = 0; y0 < bmpH; y0 += PDF_BITMAP_STRIP_H) {
+      const stripH = Math.min(PDF_BITMAP_STRIP_H, bmpH - y0);
+      stripCtx.clearRect(0, 0, bmpW, stripH);
+      stripCtx.drawImage(drawable, 0, 0, sw, sh, drawX, drawY - y0, drawW, drawH);
+
+      let imgData;
+      try {
+        imgData = stripCtx.getImageData(0, 0, bmpW, stripH);
+      } catch (_) {
+        // Cross-origin tainted image; fall back to standard canvas rendering
+        return null;
+      }
+      const data = imgData.data;
+
+      for (let y = 0; y < stripH; y++) {
+        const dstRowStart = (y0 + y) * rowBytes;
+        let pxOff = y * bmpW * 4;
+        for (let byteIdx = 0; byteIdx < rowBytes; byteIdx++) {
+          let byteVal = 0;
+          let maskByteVal = 0;
+          const xBase = byteIdx << 3;
+          const bitsInByte = Math.min(8, bmpW - xBase);
+          for (let b = 0; b < bitsInByte; b++) {
+            const bit = 0x80 >> b;
+            const a = data[pxOff + 3];
+            if (a < 128) {
+              if (!maskPacked) {
+                maskPacked = new Uint8Array(rowBytes * bmpH);
+                maskPacked.fill(0xff, 0, dstRowStart + byteIdx);
+              }
+              byteVal |= bit;
+            } else {
+              maskByteVal |= bit;
+              if (alwaysWhite) {
+                byteVal |= bit;
+              } else if (!alwaysBlack) {
+                const lum =
+                  0.2126 * data[pxOff] + 0.7152 * data[pxOff + 1] + 0.0722 * data[pxOff + 2];
+                if (lum >= cutoff255) {
+                  byteVal |= bit;
+                }
+              }
+            }
+            pxOff += 4;
+          }
+          packed[dstRowStart + byteIdx] = byteVal;
+          if (maskPacked) {
+            maskPacked[dstRowStart + byteIdx] = maskByteVal;
+          }
+        }
+      }
+
+      stripIdx++;
+      if (stripIdx % 4 === 0 && y0 + stripH < bmpH) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    // Release strip canvas backing store immediately
+    stripCanvas.width = 0;
+    stripCanvas.height = 0;
+
+    // Apply PNG Optimum row predictor (Predictor 15) before FlateDecode when CompressionStream is available
+    const pngPredicted = applyPngPredictor1Bit(packed, rowBytes, bmpH);
+    let deflated = await deflateBytes(pngPredicted);
+    let pngPredictor = deflated.compressed;
+    if (!deflated.compressed) {
+      deflated = { bytes: packed, compressed: false };
+    }
+
+    let maskDeflated = null;
+    let maskPngPredictor = false;
+    if (maskPacked) {
+      const maskPredicted = applyPngPredictor1Bit(maskPacked, rowBytes, bmpH);
+      maskDeflated = await deflateBytes(maskPredicted);
+      maskPngPredictor = maskDeflated.compressed;
+      if (!maskDeflated.compressed) {
+        maskDeflated = { bytes: maskPacked, compressed: false };
+      }
+    }
+
+    return {
+      kind: 'bitmap1',
+      width: bmpW,
+      height: bmpH,
+      data: deflated.bytes,
+      compressed: deflated.compressed,
+      pngPredictor,
+      maskData: maskDeflated ? maskDeflated.bytes : null,
+      maskCompressed: maskDeflated ? maskDeflated.compressed : false,
+      maskPngPredictor,
+      pdfX: visX1,
+      pdfY: PDF_PAGE_H_PT - visY2,
+      pdfW: visW,
+      pdfH: visH,
+      opacity: Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1,
+    };
+  }
+
+  async function extractOverlayCanvasLayer(canvas) {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = imgData.data;
+    const w = canvas.width;
+    const h = canvas.height;
+
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      let off = y * w * 4 + 3;
+      for (let x = 0; x < w; x++) {
+        if (data[off] > 0) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        off += 4;
+      }
+    }
+    if (maxX < minX || maxY < minY) return null;
+
+    const cropW = maxX - minX + 1;
+    const cropH = maxY - minY + 1;
+    const rgb = new Uint8Array(cropW * cropH * 3);
+    const alpha = new Uint8Array(cropW * cropH);
+    let rPos = 0;
+    let aPos = 0;
+    for (let y = minY; y <= maxY; y++) {
+      let off = (y * w + minX) * 4;
+      for (let x = 0; x < cropW; x++) {
+        rgb[rPos++] = data[off];
+        rgb[rPos++] = data[off + 1];
+        rgb[rPos++] = data[off + 2];
+        alpha[aPos++] = data[off + 3];
+        off += 4;
+      }
+    }
+
+    const rgbDeflated = await deflateBytes(rgb);
+    const alphaDeflated = await deflateBytes(alpha);
+
+    const ptPerPxX = PDF_PAGE_W_PT / PDF_CANVAS_W;
+    const ptPerPxY = PDF_PAGE_H_PT / PDF_CANVAS_H;
+
+    return {
+      kind: 'rgba',
+      width: cropW,
+      height: cropH,
+      data: rgbDeflated.bytes,
+      compressed: rgbDeflated.compressed,
+      maskData: alphaDeflated.bytes,
+      maskCompressed: alphaDeflated.compressed,
+      pdfX: minX * ptPerPxX,
+      pdfY: PDF_PAGE_H_PT - (maxY + 1) * ptPerPxY,
+      pdfW: cropW * ptPerPxX,
+      pdfH: cropH * ptPerPxY,
+      opacity: 1,
+    };
   }
 
   function breakLongWord(ctx, word, maxWidth) {
@@ -259,6 +661,7 @@
     parent.appendChild(probePage);
 
     for (const child of Array.from(pageEl.children)) {
+      if (child.classList && child.classList.contains('blank-page-ui')) continue;
       const probeChild = document.createElement(child.tagName.toLowerCase());
       probeChild.className = child.className;
       probePage.appendChild(probeChild);
@@ -273,65 +676,175 @@
     };
   }
 
-  async function renderChildToCanvas(
-    ctx,
-    child,
-    probeChild,
-    pageRect,
-    scaleX,
-    scaleY,
-    scaleAvg,
-    storage,
-    skipExternalImages = false
-  ) {
-    const r = child.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return;
+  async function renderPageToLayers(pageEl, storage, pageNum, skipExternalImages = false) {
+    const layers = [];
+    let canvas = null;
+    let ctx = null;
+    let canvasDirty = false;
+    let canvasIsBase = true;
+    let hasBaseWhitePainted = false;
 
-    const cs = getComputedStyle(child);
-    const lightStyle = probeChild ? getComputedStyle(probeChild) : cs;
+    const ensureCanvas = () => {
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.width = PDF_CANVAS_W;
+        canvas.height = PDF_CANVAS_H;
+        ctx = canvas.getContext('2d');
+        if (canvasIsBase) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+        }
+      }
+      return ctx;
+    };
 
-    const padL = parseFloat(cs.paddingLeft) || 0;
-    const padR = parseFloat(cs.paddingRight) || 0;
-    const padT = parseFloat(cs.paddingTop) || 0;
-    const padB = parseFloat(cs.paddingBottom) || 0;
+    const flushCanvas = async () => {
+      if (!canvas || !canvasDirty) {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+          canvas = null;
+          ctx = null;
+        }
+        canvasIsBase = false;
+        canvasDirty = false;
+        return;
+      }
+      if (canvasIsBase) {
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        layers.push({
+          kind: 'jpeg',
+          width: PDF_CANVAS_W,
+          height: PDF_CANVAS_H,
+          data: dataUrlToUint8Array(dataUrl),
+          pdfX: 0,
+          pdfY: 0,
+          pdfW: PDF_PAGE_W_PT,
+          pdfH: PDF_PAGE_H_PT,
+          opacity: 1,
+        });
+        hasBaseWhitePainted = true;
+      } else {
+        const overlayLayer = await extractOverlayCanvasLayer(canvas);
+        if (overlayLayer) {
+          layers.push(overlayLayer);
+        }
+      }
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas = null;
+      ctx = null;
+      canvasIsBase = false;
+      canvasDirty = false;
+    };
 
-    const boxX = (r.left - pageRect.left) * scaleX;
-    const boxY = (r.top - pageRect.top) * scaleY;
-    const boxW = r.width * scaleX;
-    const boxH = r.height * scaleY;
+    const pageRect = pageEl.getBoundingClientRect();
+    const scaleX = pageRect.width > 0 ? PDF_CANVAS_W / pageRect.width : 1;
+    const scaleY = pageRect.height > 0 ? PDF_CANVAS_H / pageRect.height : 1;
+    const scaleAvg = (scaleX + scaleY) / 2;
+    const cssToPtX = pageRect.width > 0 ? PDF_PAGE_W_PT / pageRect.width : 1;
+    const cssToPtY = pageRect.height > 0 ? PDF_PAGE_H_PT / pageRect.height : 1;
 
-    const contentX = (r.left - pageRect.left + padL) * scaleX;
-    const contentY = (r.top - pageRect.top + padT) * scaleY;
-    const contentW = Math.max(1, (r.width - padL - padR) * scaleX);
-    const contentH = Math.max(1, (r.height - padT - padB) * scaleY);
+    const probe = createLightModeProbe(pageEl);
 
-    ctx.save();
-    const opacity = parseFloat(cs.opacity);
-    if (!Number.isNaN(opacity)) ctx.globalAlpha = opacity;
+    const renderChild = async (child, probeChild, clipToPage = false) => {
+      const r = child.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
 
-    if (
-      lightStyle.backgroundColor &&
-      lightStyle.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-      lightStyle.backgroundColor !== 'transparent'
-    ) {
-      ctx.fillStyle = lightStyle.backgroundColor;
-      ctx.fillRect(boxX, boxY, boxW, boxH);
-    }
+      const cs = getComputedStyle(child);
+      const lightStyle = probeChild ? getComputedStyle(probeChild) : cs;
 
-    if (child.tagName === 'IMG') {
-      const isExternalImg = Boolean(
-        child.dataset && (child.dataset.extFull || child.dataset.extThumb || child.dataset.extSource)
-      );
-      const drawable = skipExternalImages && isExternalImg ? null : await loadDrawableImage(child, storage);
-      if (drawable) {
+      const padL = parseFloat(cs.paddingLeft) || 0;
+      const padR = parseFloat(cs.paddingRight) || 0;
+      const padT = parseFloat(cs.paddingTop) || 0;
+      const padB = parseFloat(cs.paddingBottom) || 0;
+
+      const boxX = (r.left - pageRect.left) * scaleX;
+      const boxY = (r.top - pageRect.top) * scaleY;
+      const boxW = r.width * scaleX;
+      const boxH = r.height * scaleY;
+
+      const contentX = (r.left - pageRect.left + padL) * scaleX;
+      const contentY = (r.top - pageRect.top + padT) * scaleY;
+      const contentW = Math.max(1, (r.width - padL - padR) * scaleX);
+      const contentH = Math.max(1, (r.height - padT - padB) * scaleY);
+
+      const opacityRaw = parseFloat(cs.opacity);
+      const opacity = Number.isNaN(opacityRaw) ? 1 : Math.max(0, Math.min(1, opacityRaw));
+
+      if (
+        lightStyle.backgroundColor &&
+        lightStyle.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+        lightStyle.backgroundColor !== 'transparent'
+      ) {
+        const targetCtx = ensureCanvas();
+        targetCtx.save();
+        if (clipToPage) {
+          targetCtx.beginPath();
+          targetCtx.rect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+          targetCtx.clip();
+        }
+        targetCtx.globalAlpha = opacity;
+        targetCtx.fillStyle = lightStyle.backgroundColor;
+        targetCtx.fillRect(boxX, boxY, boxW, boxH);
+        targetCtx.restore();
+        canvasDirty = true;
+      }
+
+      if (child.tagName === 'IMG') {
+        const isExternalImg = Boolean(
+          child.dataset && (child.dataset.extFull || child.dataset.extThumb || child.dataset.extSource)
+        );
+        const drawable =
+          skipExternalImages && isExternalImg ? null : await loadDrawableImage(child, storage);
+        if (!drawable) return;
+
         const isSpreadLeft = child.classList.contains('spread-left');
         const isSpreadRight = child.classList.contains('spread-right');
         const fit = cs.objectFit || 'cover';
         const objectPos = cs.objectPosition || '50% 50%';
+        const thresholdVal = resolveThresholdValue(child, probeChild);
+
+        if (thresholdVal !== null && Number.isFinite(thresholdVal)) {
+          const contentXPt = (r.left - pageRect.left + padL) * cssToPtX;
+          const contentYPtTop = (r.top - pageRect.top + padT) * cssToPtY;
+          const contentWPt = Math.max(0.1, (r.width - padL - padR) * cssToPtX);
+          const contentHPt = Math.max(0.1, (r.height - padT - padB) * cssToPtY);
+
+          const bitmapLayer = await renderThresholdBitmap1200({
+            drawable,
+            contentXPt,
+            contentYPtTop,
+            contentWPt,
+            contentHPt,
+            fit,
+            objectPos,
+            cssToPtX,
+            cssToPtY,
+            thresholdVal,
+            isSpreadLeft,
+            isSpreadRight,
+            opacity,
+          });
+          if (bitmapLayer) {
+            await flushCanvas();
+            layers.push(bitmapLayer);
+            return;
+          }
+        }
+
+        const targetCtx = ensureCanvas();
+        targetCtx.save();
+        if (clipToPage) {
+          targetCtx.beginPath();
+          targetCtx.rect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+          targetCtx.clip();
+        }
+        targetCtx.globalAlpha = opacity;
         if (isSpreadLeft || isSpreadRight) {
           const spreadX = isSpreadLeft ? 0 : -PDF_CANVAS_W;
           drawImageFitted(
-            ctx,
+            targetCtx,
             drawable,
             spreadX,
             0,
@@ -344,7 +857,7 @@
           );
         } else {
           drawImageFitted(
-            ctx,
+            targetCtx,
             drawable,
             contentX,
             contentY,
@@ -356,37 +869,32 @@
             scaleY
           );
         }
+        targetCtx.restore();
+        canvasDirty = true;
+      } else {
+        const text = child.innerText || child.textContent || '';
+        if (text.trim()) {
+          const targetCtx = ensureCanvas();
+          targetCtx.save();
+          if (clipToPage) {
+            targetCtx.beginPath();
+            targetCtx.rect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+            targetCtx.clip();
+          }
+          targetCtx.globalAlpha = opacity;
+          const fontSize = (parseFloat(cs.fontSize) || 16) * scaleAvg;
+          const lineHeightRaw = parseFloat(cs.lineHeight);
+          const lineHeight = Number.isNaN(lineHeightRaw)
+            ? fontSize * 1.25
+            : lineHeightRaw * scaleAvg;
+          targetCtx.font = `${cs.fontStyle || 'normal'} ${cs.fontWeight || '400'} ${fontSize}px ${cs.fontFamily || 'sans-serif'}`;
+          targetCtx.fillStyle = lightStyle.color || '#000000';
+          drawWrappedText(targetCtx, text, contentX, contentY, contentW, lineHeight, cs.textAlign);
+          targetCtx.restore();
+          canvasDirty = true;
+        }
       }
-    } else {
-      const text = child.innerText || child.textContent || '';
-      if (text.trim()) {
-        const fontSize = (parseFloat(cs.fontSize) || 16) * scaleAvg;
-        const lineHeightRaw = parseFloat(cs.lineHeight);
-        const lineHeight = Number.isNaN(lineHeightRaw) ? fontSize * 1.25 : lineHeightRaw * scaleAvg;
-        ctx.font = `${cs.fontStyle || 'normal'} ${cs.fontWeight || '400'} ${fontSize}px ${cs.fontFamily || 'sans-serif'}`;
-        ctx.fillStyle = lightStyle.color || '#000000';
-        drawWrappedText(ctx, text, contentX, contentY, contentW, lineHeight, cs.textAlign);
-      }
-    }
-
-    ctx.restore();
-  }
-
-  async function renderPageToJpeg(pageEl, storage, pageNum, skipExternalImages = false) {
-    const canvas = document.createElement('canvas');
-    canvas.width = PDF_CANVAS_W;
-    canvas.height = PDF_CANVAS_H;
-    const ctx = canvas.getContext('2d');
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
-
-    const pageRect = pageEl.getBoundingClientRect();
-    const scaleX = pageRect.width > 0 ? PDF_CANVAS_W / pageRect.width : 1;
-    const scaleY = pageRect.height > 0 ? PDF_CANVAS_H / pageRect.height : 1;
-    const scaleAvg = (scaleX + scaleY) / 2;
-
-    const probe = createLightModeProbe(pageEl);
+    };
 
     try {
       const spread = pageEl.closest('.spread');
@@ -394,35 +902,22 @@
         const spreadChildren = Array.from(spread.children).filter(
           (child) => !child.classList.contains('page')
         );
-        if (spreadChildren.length > 0) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
-          ctx.clip();
-          for (const child of spreadChildren) {
-            await renderChildToCanvas(
-              ctx,
-              child,
-              probe.probeChildren.get(child),
-              pageRect,
-              scaleX,
-              scaleY,
-              scaleAvg,
-              storage,
-              skipExternalImages
-            );
-          }
-          ctx.restore();
+        for (const child of spreadChildren) {
+          await renderChild(child, probe.probeChildren.get(child), true);
         }
       }
 
       const pageBg = getComputedStyle(probe.probePage).backgroundColor;
       if (hasCustomBackground(pageBg)) {
-        ctx.fillStyle = pageBg;
-        ctx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+        const targetCtx = ensureCanvas();
+        targetCtx.fillStyle = pageBg;
+        targetCtx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+        canvasDirty = true;
       }
 
-      const pageChildren = Array.from(pageEl.children);
+      const pageChildren = Array.from(pageEl.children).filter(
+        (c) => !(c.classList && c.classList.contains('blank-page-ui'))
+      );
       const spreadBgChildren = pageChildren.filter(
         (c) =>
           c.tagName === 'IMG' &&
@@ -430,49 +925,60 @@
       );
       const foregroundChildren = pageChildren.filter((c) => !spreadBgChildren.includes(c));
       for (const child of [...spreadBgChildren, ...foregroundChildren]) {
-        await renderChildToCanvas(
-          ctx,
-          child,
-          probe.probeChildren.get(child),
-          pageRect,
-          scaleX,
-          scaleY,
-          scaleAvg,
-          storage,
-          skipExternalImages
-        );
+        await renderChild(child, probe.probeChildren.get(child), false);
       }
 
       if (pageNum) {
+        const targetCtx = ensureCanvas();
         const afterCs = getComputedStyle(pageEl, '::after');
         const probeAfterCs = getComputedStyle(probe.probePage, '::after');
         const fontSize = (parseFloat(afterCs.fontSize) || 12) * scaleAvg;
         const bottomOffset = (parseFloat(afterCs.bottom) || 0) * scaleY;
-        ctx.save();
-        ctx.font = `${afterCs.fontStyle || 'normal'} ${afterCs.fontWeight || '400'} ${fontSize}px ${afterCs.fontFamily || 'sans-serif'}`;
-        ctx.fillStyle = probeAfterCs.color || '#000000';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(pageNum, PDF_CANVAS_W / 2, PDF_CANVAS_H - bottomOffset);
-        ctx.restore();
+        const leftPx = parseFloat(afterCs.left);
+        const leftRatio =
+          Number.isFinite(leftPx) && pageRect.width > 0
+            ? Math.max(0, Math.min(1, leftPx / pageRect.width))
+            : 0.5;
+        targetCtx.save();
+        targetCtx.font = `${afterCs.fontStyle || 'normal'} ${afterCs.fontWeight || '400'} ${fontSize}px ${afterCs.fontFamily || 'sans-serif'}`;
+        targetCtx.fillStyle = probeAfterCs.color || '#000000';
+        targetCtx.textAlign = 'left';
+        targetCtx.textBaseline = 'bottom';
+        const textWidth = targetCtx.measureText(pageNum).width;
+        const rawX = Number.isFinite(leftPx) ? leftPx * scaleX : PDF_CANVAS_W / 2;
+        const drawX = rawX - textWidth * leftRatio;
+        targetCtx.fillText(pageNum, drawX, PDF_CANVAS_H - bottomOffset);
+        targetCtx.restore();
+        canvasDirty = true;
       }
+
+      await flushCanvas();
+      return { layers, hasBaseWhitePainted };
+    } catch (err) {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (!skipExternalImages) {
+        console.warn(
+          'PDF page canvas tainted by cross-origin image; retrying without external images:',
+          err
+        );
+        return renderPageToLayers(pageEl, storage, pageNum, true);
+      }
+      throw err;
     } finally {
       probe.cleanup();
     }
-
-    try {
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-      return dataUrlToUint8Array(dataUrl);
-    } catch (err) {
-      if (!skipExternalImages) {
-        console.warn('PDF page canvas tainted by cross-origin image; retrying without external images:', err);
-        return renderPageToJpeg(pageEl, storage, pageNum, true);
-      }
-      throw err;
-    }
   }
 
-  function buildPdfBytes(jpegPages) {
+  function fmtPdfNum(n) {
+    if (!Number.isFinite(n)) return '0';
+    const rounded = Math.round(n * 10000) / 10000;
+    return String(rounded);
+  }
+
+  function buildPdfBytes(pageSpecs) {
     const encoder = new TextEncoder();
     const chunks = [];
     let offset = 0;
@@ -485,8 +991,45 @@
 
     pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
 
-    const numPages = jpegPages.length;
-    const totalObjs = 2 + numPages * 3;
+    let nextObjId = 3; // 1 = Catalog, 2 = Pages
+    const allocObjId = () => nextObjId++;
+
+    const pageEntries = pageSpecs.map((spec) => {
+      const pageObjId = allocObjId();
+      const contentObjId = allocObjId();
+      const xObjects = [];
+      const extGStates = [];
+
+      for (let idx = 0; idx < spec.layers.length; idx++) {
+        const layer = spec.layers[idx];
+        const imgObjId = allocObjId();
+        const maskObjId = layer.maskData ? allocObjId() : null;
+        let gsName = null;
+        let gsObjId = null;
+        if (typeof layer.opacity === 'number' && layer.opacity < 0.999) {
+          gsObjId = allocObjId();
+          gsName = `GS${extGStates.length + 1}`;
+          extGStates.push({ gsName, gsObjId, opacity: layer.opacity });
+        }
+        xObjects.push({
+          name: `Im${idx + 1}`,
+          imgObjId,
+          maskObjId,
+          gsName,
+          layer,
+        });
+      }
+
+      return {
+        pageObjId,
+        contentObjId,
+        xObjects,
+        extGStates,
+        hasBaseWhitePainted: spec.hasBaseWhitePainted,
+      };
+    });
+
+    const totalObjs = nextObjId - 1;
     const offsets = new Array(totalObjs + 1).fill(0);
 
     const startObj = (id) => {
@@ -499,38 +1042,110 @@
     pushStr('<< /Type /Catalog /Pages 2 0 R >>\n');
     endObj();
 
-    const kidsRefs = jpegPages.map((_, i) => `${3 + i * 3} 0 R`);
+    const kidsRefs = pageEntries.map((p) => `${p.pageObjId} 0 R`);
     startObj(2);
-    pushStr(`<< /Type /Pages /Kids [${kidsRefs.join(' ')}] /Count ${numPages} >>\n`);
+    pushStr(`<< /Type /Pages /Kids [${kidsRefs.join(' ')}] /Count ${pageEntries.length} >>\n`);
     endObj();
 
-    for (let i = 0; i < numPages; i++) {
-      const pageObjId = 3 + i * 3;
-      const imgObjId = pageObjId + 1;
-      const contentObjId = pageObjId + 2;
-      const imgName = `Im${i + 1}`;
-      const jpeg = jpegPages[i];
+    for (const entry of pageEntries) {
+      const xObjDict = entry.xObjects.map((x) => `/${x.name} ${x.imgObjId} 0 R`).join(' ');
+      const gsDict = entry.extGStates.map((g) => `/${g.gsName} ${g.gsObjId} 0 R`).join(' ');
+      const resourcesParts = [];
+      if (xObjDict) resourcesParts.push(`/XObject << ${xObjDict} >>`);
+      if (gsDict) resourcesParts.push(`/ExtGState << ${gsDict} >>`);
 
-      startObj(pageObjId);
+      startObj(entry.pageObjId);
       pushStr(
         `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PDF_PAGE_W_PT} ${PDF_PAGE_H_PT}] ` +
-          `/Resources << /XObject << /${imgName} ${imgObjId} 0 R >> >> ` +
-          `/Contents ${contentObjId} 0 R >>\n`
+          `/Resources << ${resourcesParts.join(' ')} >> ` +
+          `/Contents ${entry.contentObjId} 0 R >>\n`
       );
       endObj();
 
-      startObj(imgObjId);
-      pushStr(
-        `<< /Type /XObject /Subtype /Image /Width ${PDF_CANVAS_W} /Height ${PDF_CANVAS_H} ` +
-          `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`
-      );
-      pushBytes(jpeg);
-      pushStr('\nendstream\n');
-      endObj();
+      for (const g of entry.extGStates) {
+        const opStr = fmtPdfNum(g.opacity);
+        startObj(g.gsObjId);
+        pushStr(`<< /Type /ExtGState /ca ${opStr} /CA ${opStr} >>\n`);
+        endObj();
+      }
 
-      const contentStream = `q\n${PDF_PAGE_W_PT} 0 0 ${PDF_PAGE_H_PT} 0 0 cm\n/${imgName} Do\nQ\n`;
+      const contentOps = [];
+      if (!entry.hasBaseWhitePainted) {
+        contentOps.push(`1 1 1 rg 0 0 ${PDF_PAGE_W_PT} ${PDF_PAGE_H_PT} re f`);
+      }
+
+      for (const x of entry.xObjects) {
+        const { layer } = x;
+        if (layer.kind === 'jpeg') {
+          startObj(x.imgObjId);
+          pushStr(
+            `<< /Type /XObject /Subtype /Image /Width ${layer.width} /Height ${layer.height} ` +
+              `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${layer.data.length} >>\nstream\n`
+          );
+          pushBytes(layer.data);
+          pushStr('\nendstream\n');
+          endObj();
+        } else if (layer.kind === 'bitmap1') {
+          if (x.maskObjId && layer.maskData) {
+            const maskFilter = layer.maskCompressed ? '/Filter /FlateDecode ' : '';
+            const maskDecodeParms = layer.maskPngPredictor
+              ? `/DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 1 /Columns ${layer.width} >> `
+              : '';
+            startObj(x.maskObjId);
+            pushStr(
+              `<< /Type /XObject /Subtype /Image /Width ${layer.width} /Height ${layer.height} ` +
+                `/ColorSpace /DeviceGray /BitsPerComponent 1 ${maskFilter}${maskDecodeParms}/Length ${layer.maskData.length} >>\nstream\n`
+            );
+            pushBytes(layer.maskData);
+            pushStr('\nendstream\n');
+            endObj();
+          }
+          const imgFilter = layer.compressed ? '/Filter /FlateDecode ' : '';
+          const imgDecodeParms = layer.pngPredictor
+            ? `/DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 1 /Columns ${layer.width} >> `
+            : '';
+          const smaskRef = x.maskObjId ? `/SMask ${x.maskObjId} 0 R ` : '';
+          startObj(x.imgObjId);
+          pushStr(
+            `<< /Type /XObject /Subtype /Image /Width ${layer.width} /Height ${layer.height} ` +
+              `/ColorSpace /DeviceGray /BitsPerComponent 1 ${imgFilter}${imgDecodeParms}${smaskRef}/Length ${layer.data.length} >>\nstream\n`
+          );
+          pushBytes(layer.data);
+          pushStr('\nendstream\n');
+          endObj();
+        } else if (layer.kind === 'rgba') {
+          if (x.maskObjId && layer.maskData) {
+            const maskFilter = layer.maskCompressed ? '/Filter /FlateDecode ' : '';
+            startObj(x.maskObjId);
+            pushStr(
+              `<< /Type /XObject /Subtype /Image /Width ${layer.width} /Height ${layer.height} ` +
+                `/ColorSpace /DeviceGray /BitsPerComponent 8 ${maskFilter}/Length ${layer.maskData.length} >>\nstream\n`
+            );
+            pushBytes(layer.maskData);
+            pushStr('\nendstream\n');
+            endObj();
+          }
+          const imgFilter = layer.compressed ? '/Filter /FlateDecode ' : '';
+          const smaskRef = x.maskObjId ? `/SMask ${x.maskObjId} 0 R ` : '';
+          startObj(x.imgObjId);
+          pushStr(
+            `<< /Type /XObject /Subtype /Image /Width ${layer.width} /Height ${layer.height} ` +
+              `/ColorSpace /DeviceRGB /BitsPerComponent 8 ${imgFilter}${smaskRef}/Length ${layer.data.length} >>\nstream\n`
+          );
+          pushBytes(layer.data);
+          pushStr('\nendstream\n');
+          endObj();
+        }
+
+        const gsOp = x.gsName ? `/${x.gsName} gs\n` : '';
+        contentOps.push(
+          `q\n${gsOp}${fmtPdfNum(layer.pdfW)} 0 0 ${fmtPdfNum(layer.pdfH)} ${fmtPdfNum(layer.pdfX)} ${fmtPdfNum(layer.pdfY)} cm\n/${x.name} Do\nQ`
+        );
+      }
+
+      const contentStream = `${contentOps.join('\n')}\n`;
       const contentBytes = encoder.encode(contentStream);
-      startObj(contentObjId);
+      startObj(entry.contentObjId);
       pushStr(`<< /Length ${contentBytes.length} >>\nstream\n`);
       pushBytes(contentBytes);
       pushStr('endstream\n');
@@ -558,14 +1173,30 @@
   async function exportPagesToPdf(pages, storage, onProgress) {
     if (!pages.length) return;
 
-    const pageNumberClasses = ['page-number'];
+    const parsePnRange = (css) => {
+      const startMatch = String(css || '').match(/--pn-start\s*:\s*(\d+)/i);
+      const stopMatch = String(css || '').match(/--pn-stop\s*:\s*(\d+)/i);
+      return {
+        start: startMatch ? parseInt(startMatch[1], 10) : 0,
+        stop: stopMatch ? parseInt(stopMatch[1], 10) : 0,
+      };
+    };
+
+    const pageNumberEntries = [];
+    const seenPnClasses = new Set();
     document.querySelectorAll('.userclass').forEach((pill) => {
       const cls = pill.dataset && pill.dataset.className;
       const css = (pill.dataset && pill.dataset.cssText) || '';
-      if (cls && !pageNumberClasses.includes(cls) && /counter\(\s*book-page\s*\)/i.test(css)) {
-        pageNumberClasses.push(cls);
+      if (cls && (cls === 'page-number' || /counter\(\s*book-page\s*\)/i.test(css))) {
+        if (!seenPnClasses.has(cls)) {
+          seenPnClasses.add(cls);
+          pageNumberEntries.push({ cls, ...parsePnRange(css) });
+        }
       }
     });
+    if (!seenPnClasses.has('page-number')) {
+      pageNumberEntries.push({ cls: 'page-number', start: 0, stop: 0 });
+    }
 
     const isClassEffectiveOnPage = (pageEl, cls) => {
       const notCls = `not-${cls}`;
@@ -581,19 +1212,25 @@
       return false;
     };
 
-    const getEffectivePageNumberEnabled = (pageEl) =>
-      pageNumberClasses.some((cls) => isClassEffectiveOnPage(pageEl, cls));
+    const getEffectivePageNumberText = (pageEl, pageIndex, totalPages) => {
+      for (const entry of pageNumberEntries) {
+        if (!isClassEffectiveOnPage(pageEl, entry.cls)) continue;
+        if (pageIndex < entry.start || pageIndex >= totalPages - entry.stop) continue;
+        return String(pageIndex + 1 - entry.start);
+      }
+      return '';
+    };
 
-    const jpegPages = [];
+    const pageSpecs = [];
     for (let i = 0; i < pages.length; i++) {
       if (onProgress) onProgress(i + 1, pages.length);
       await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 20)));
       const pageEl = pages[i];
-      const pageNum = getEffectivePageNumberEnabled(pageEl) ? String(i - 1) : '';
-      jpegPages.push(await renderPageToJpeg(pageEl, storage, pageNum));
+      const pageNum = getEffectivePageNumberText(pageEl, i, pages.length);
+      pageSpecs.push(await renderPageToLayers(pageEl, storage, pageNum));
     }
 
-    const pdfBytes = buildPdfBytes(jpegPages);
+    const pdfBytes = buildPdfBytes(pageSpecs);
     const blob = new Blob([pdfBytes], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

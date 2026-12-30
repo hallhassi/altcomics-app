@@ -4,16 +4,9 @@
     getSelectedEls,
     getWritableEl,
     isOverlayOpen,
-    isBookMode,
-    isGroupMode,
-    isSpreadMode,
-    isPageMode,
-    isElementsMode,
     getVisibleBooks,
     getAllBooks,
     getCurrentBook,
-    getGroupViewItems,
-    isUngroupedPage,
     getBookPages,
     getRealPages,
     getRealSignatures,
@@ -21,17 +14,27 @@
     getVisualSpreads,
     getEffectiveToggleTargets,
     getCurrentScopeElements,
-    setSelected,
     setWritable,
     recordChange,
-    onClassModeChange,
-    canToggleSpread,
-    toggleSpread,
   }) {
     const {
       INPUT_SELECTOR,
       PAGE_NUMBER_CLASS,
       PAGE_NUMBER_DEFAULT_CSS,
+      isPageNumberCss,
+      computePageNumberTransform,
+      parsePageNumberConfig,
+      buildPageNumberCss,
+      THRESHOLD_CLASS,
+      THRESHOLD_MIN,
+      THRESHOLD_MAX,
+      THRESHOLD_DEFAULT_VALUE,
+      THRESHOLD_DEFAULT_CSS,
+      clampThresholdValue,
+      buildThresholdTableValues,
+      isThresholdCss,
+      parseThresholdConfig,
+      buildThresholdCss,
       getNotClassName,
       readEditableCssText,
       parseClassRuleBlocks,
@@ -40,53 +43,41 @@
       parseClassEditableParts,
       buildClassCssFromEditableParts,
       shortenClassCss,
+      isMarginPositionClassCss,
+      extractMarginBoxValues,
+      buildMarginClassCss,
       imagesMatch,
-      isContentEmpty,
     } = window.BookApp.editorUtils;
     const { booksContainer, classesContainer, userClassesStyle, classesBtn, spreadBtn } = ui;
 
-    const ALL_CLASSES_MODE = '__all__';
-    const SPREAD_CLASS_MODE = '__spread__';
-    const NEW_CLASS_MODE = '__new__';
     const CLASS_COLOR_PALETTE = [
-      '#ff0000', // red
-      '#00ff00', // green
-      '#0000ff', // blue
-      '#ffff00', // yellow
-      '#00ffff', // cyan
-      '#ff00ff', // magenta
-      '#ff8000', // orange
-      '#8000ff', // violet
-      '#00ff80', // spring green
-      '#ff0080', // rose
-      '#0080ff', // azure
-      '#80ff00', // chartreuse
+      '#0000FF', // primary: blue
+      '#D4B000', // primary: slightly darker yellow
+      '#00AA00', // secondary: green
+      '#8000FF', // secondary: purple
+      '#FF8000', // secondary: orange
+      '#00BBBB', // tertiary: cyan
+      '#80CC00', // tertiary: chartreuse/lime
+      '#0080FF', // tertiary: azure
+      '#CC00FF', // tertiary: violet
+      '#008080', // teal
+      '#4B0082', // indigo
+      '#804000', // brown
     ];
+    const MARGIN_FIELD_LABELS = ['top', 'outside', 'bottom', 'inside'];
+    const MARGIN_FIELD_ARIA = ['Top margin', 'Outside margin', 'Bottom margin', 'Inside margin'];
 
-    let activeClassName = null;
-
-    function getClassColorForIndex(idx) {
-      if (idx < CLASS_COLOR_PALETTE.length) {
-        return CLASS_COLOR_PALETTE[idx];
-      }
-      const hue = Math.round(((idx - CLASS_COLOR_PALETTE.length + 1) * 137.508) % 360);
-      return `hsl(${hue}, 100%, 50%)`;
-    }
-
-    function getSpreadClassColor() {
-      return getClassColorForIndex(0);
-    }
-
-    function getClassColorByName(cls) {
-      if (cls === SPREAD_CLASS_MODE) return getSpreadClassColor();
-      const pill = getClassPillByName(cls);
-      if (pill && pill.dataset && pill.dataset.classColor) {
-        return pill.dataset.classColor;
-      }
-      const pills = getUserClassElements();
-      const idx = pills.findIndex((p) => p.dataset && p.dataset.className === cls);
-      return getClassColorForIndex(idx >= 0 ? idx + 1 : 1);
-    }
+    let showAllClasses = false;
+    let lastMarginCss = '';
+    let marginEditState = null;
+    let marginPreviewStyle = null;
+    let lastThresholdCss = '';
+    let thresholdEditState = null;
+    let thresholdPreviewStyle = null;
+    let userClassOverrideState = null;
+    let userClassPreviewStyle = null;
+    let lockedViewOrderKey = '';
+    let lockedClassSignature = '';
 
     function createNewClassDiv() {
       const div = document.createElement('div');
@@ -97,6 +88,81 @@
 
     function getNewClassElement() {
       return classesContainer.querySelector(':scope > .newclass');
+    }
+
+    function ensureSpreadClass() {
+      if (!spreadBtn) return null;
+      classesContainer.querySelectorAll(':scope > .spreadtoggle').forEach((el) => {
+        if (el !== spreadBtn) el.remove();
+      });
+      if (spreadBtn.parentElement !== classesContainer) {
+        classesContainer.prepend(spreadBtn);
+      }
+      return spreadBtn;
+    }
+
+    function createMarginClassDiv() {
+      const div = document.createElement('div');
+      div.className = 'marginclass';
+      div.contentEditable = 'false';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'margin-class-name';
+      nameEl.textContent = 'margin';
+      const valsEl = document.createElement('div');
+      valsEl.className = 'margin-class-values';
+      div.append(nameEl, valsEl);
+      return div;
+    }
+
+    function getMarginClassElement() {
+      return classesContainer.querySelector(':scope > .marginclass');
+    }
+
+    function ensureMarginClass() {
+      ensureSpreadClass();
+      const existingList = Array.from(classesContainer.querySelectorAll(':scope > .marginclass'));
+      while (existingList.length > 1) existingList.pop().remove();
+      let marginEl = classesContainer.querySelector(':scope > .marginclass');
+      if (!marginEl) {
+        marginEl = createMarginClassDiv();
+        classesContainer.prepend(marginEl);
+        lockedViewOrderKey = '';
+        lockedClassSignature = '';
+      }
+      return marginEl;
+    }
+
+    function createThresholdClassDiv() {
+      const div = document.createElement('div');
+      div.className = 'thresholdclass';
+      div.contentEditable = 'false';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'threshold-class-name';
+      nameEl.textContent = 'threshold';
+      const valsEl = document.createElement('div');
+      valsEl.className = 'threshold-class-values';
+      div.append(nameEl, valsEl);
+      return div;
+    }
+
+    function getThresholdClassElement() {
+      return classesContainer.querySelector(':scope > .thresholdclass');
+    }
+
+    function ensureThresholdClass() {
+      ensureSpreadClass();
+      const existingList = Array.from(classesContainer.querySelectorAll(':scope > .thresholdclass'));
+      while (existingList.length > 1) existingList.pop().remove();
+      let thresholdEl = classesContainer.querySelector(':scope > .thresholdclass');
+      if (!thresholdEl) {
+        thresholdEl = createThresholdClassDiv();
+        const marginEl = getMarginClassElement();
+        if (marginEl) marginEl.after(thresholdEl);
+        else classesContainer.prepend(thresholdEl);
+        lockedViewOrderKey = '';
+        lockedClassSignature = '';
+      }
+      return thresholdEl;
     }
 
     function getUserClassElements() {
@@ -110,125 +176,36 @@
       );
     }
 
-    function isAllClassesMode() {
-      return activeClassName === ALL_CLASSES_MODE;
+    function isMarginClassPill(pill) {
+      if (!pill || !pill.classList || !pill.classList.contains('userclass')) return false;
+      return isMarginPositionClassCss(getUserClassFullCss(pill));
     }
 
-    function isSpreadClassMode() {
-      return activeClassName === SPREAD_CLASS_MODE;
+    function getMarginClassPills() {
+      return getUserClassElements().filter(isMarginClassPill);
     }
 
-    function isNewClassMode() {
-      return activeClassName === NEW_CLASS_MODE;
+    function isThresholdClassPill(pill) {
+      if (!pill || !pill.classList || !pill.classList.contains('userclass')) return false;
+      return isThresholdCss(getUserClassFullCss(pill));
     }
 
-    function isClassMode() {
-      return (
-        activeClassName === ALL_CLASSES_MODE ||
-        activeClassName === SPREAD_CLASS_MODE ||
-        activeClassName === NEW_CLASS_MODE ||
-        Boolean(activeClassName && getClassPillByName(activeClassName))
-      );
+    function getThresholdClassPills() {
+      return getUserClassElements().filter(isThresholdClassPill);
     }
 
-    function getActiveClassName() {
-      return isClassMode() ? activeClassName : null;
+    function isShowAllClasses() {
+      return showAllClasses;
     }
 
-    function getActiveClassEl() {
-      if (activeClassName === ALL_CLASSES_MODE) return classesBtn || null;
-      if (activeClassName === SPREAD_CLASS_MODE) return spreadBtn || null;
-      if (activeClassName === NEW_CLASS_MODE) return getNewClassElement();
-      return activeClassName ? getClassPillByName(activeClassName) : null;
-    }
-
-    function setActiveClassMode(classNameOrEl) {
-      let nextCls = null;
-      if (classNameOrEl === ALL_CLASSES_MODE || (classesBtn && classNameOrEl === classesBtn)) {
-        nextCls = ALL_CLASSES_MODE;
-      } else if (
-        classNameOrEl === SPREAD_CLASS_MODE ||
-        (spreadBtn && classNameOrEl === spreadBtn)
-      ) {
-        nextCls = SPREAD_CLASS_MODE;
-      } else if (
-        classNameOrEl === NEW_CLASS_MODE ||
-        (classNameOrEl &&
-          classNameOrEl.classList &&
-          classNameOrEl.classList.contains('newclass'))
-      ) {
-        nextCls = NEW_CLASS_MODE;
-      } else if (typeof classNameOrEl === 'string') {
-        nextCls = classNameOrEl;
-      } else if (classNameOrEl && classNameOrEl.dataset) {
-        nextCls = classNameOrEl.dataset.className || null;
-      }
-      const resolved =
-        nextCls === ALL_CLASSES_MODE ||
-        nextCls === SPREAD_CLASS_MODE ||
-        nextCls === NEW_CLASS_MODE
-          ? nextCls
-          : nextCls && getClassPillByName(nextCls)
-            ? nextCls
-            : null;
-      const changed = activeClassName !== resolved;
-      activeClassName = resolved;
-      document.body.classList.toggle('class-mode', Boolean(activeClassName));
+    function setShowAllClasses(next) {
+      showAllClasses = Boolean(next);
       syncClassSelectionUI();
-      if (changed && typeof onClassModeChange === 'function') {
-        onClassModeChange(activeClassName);
-      }
-      return activeClassName;
+      return showAllClasses;
     }
 
-    function exitClassMode() {
-      return setActiveClassMode(null);
-    }
-
-    function getCycleableClasses() {
-      if (isOverlayOpen()) return [];
-      const list = [];
-      if (classesBtn) {
-        list.push(ALL_CLASSES_MODE);
-      }
-      if (spreadBtn) {
-        list.push(SPREAD_CLASS_MODE);
-      }
-      for (const el of getUserClassElements()) {
-        if (el.dataset && el.dataset.className) {
-          list.push(el.dataset.className);
-        }
-      }
-      ensureNewClass();
-      if (getNewClassElement()) {
-        list.push(NEW_CLASS_MODE);
-      }
-      return list;
-    }
-
-    function cycleClassMode(delta = 1) {
-      const list = getCycleableClasses();
-      if (list.length === 0) return null;
-      const cur = getActiveClassName();
-      let nextCls = null;
-      if (!cur) {
-        nextCls = delta < 0 ? list[list.length - 1] : list[0];
-      } else {
-        const idx = list.indexOf(cur);
-        if (idx === -1) {
-          nextCls = list[0];
-        } else {
-          nextCls = list[(idx + delta + list.length) % list.length];
-        }
-      }
-      const resolved = setActiveClassMode(nextCls);
-      const activeEl = getActiveClassEl();
-      if (activeEl && typeof activeEl.scrollIntoView === 'function') {
-        try {
-          activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        } catch (_) {}
-      }
-      return resolved;
+    function toggleShowAllClasses() {
+      return setShowAllClasses(!showAllClasses);
     }
 
     function generateUserClassName() {
@@ -253,35 +230,248 @@
       }
     }
 
-    function sizeKvInput(inp) {
+    function sizeKvInput(inp, minCh = 4, maxCh = 24) {
       if (!inp) return;
       const len = (inp.value || inp.placeholder || '').length;
-      inp.style.width = `${Math.max(4, Math.min(24, len + 1))}ch`;
+      inp.style.width = `${Math.max(minCh, Math.min(maxCh, len + 1))}ch`;
+    }
+
+    function isPageNumberClassEl(el, cssOverride = null) {
+      if (!el) return false;
+      if (el.dataset && el.dataset.editMode === 'page-number') return true;
+      if (el.dataset && el.dataset.className === PAGE_NUMBER_CLASS) return true;
+      const css =
+        cssOverride !== null
+          ? cssOverride
+          : typeof el.dataset.cssText === 'string'
+            ? el.dataset.cssText
+            : readEditableCssText(el);
+      return isPageNumberCss(css);
+    }
+
+    function isThresholdClassEl(el, cssOverride = null) {
+      if (!el) return false;
+      if (el.dataset && el.dataset.editMode === 'threshold') return true;
+      if (el.dataset && el.dataset.className === THRESHOLD_CLASS) return true;
+      const css =
+        cssOverride !== null
+          ? cssOverride
+          : typeof el.dataset.cssText === 'string'
+            ? el.dataset.cssText
+            : readEditableCssText(el);
+      return isThresholdCss(css);
+    }
+
+    function getUserClassDisplayName(el, cssOverride = null) {
+      const custom =
+        el && el.dataset && typeof el.dataset.displayName === 'string'
+          ? el.dataset.displayName.trim()
+          : '';
+      if (custom) return custom;
+      const css = cssOverride !== null ? cssOverride : getUserClassFullCss(el);
+      if (el && el.dataset && el.dataset.className === PAGE_NUMBER_CLASS) {
+        return shortenClassCss(css) || 'numbers';
+      }
+      if (el && el.dataset && el.dataset.className === THRESHOLD_CLASS) {
+        return shortenClassCss(css) || 'threshold';
+      }
+      return shortenClassCss(css) || css;
+    }
+
+    function readUserClassEditorName(el) {
+      if (!el) return '';
+      const nameInput = el.querySelector('.class-name-input');
+      if (!nameInput) {
+        return typeof el.dataset.displayName === 'string' ? el.dataset.displayName.trim() : '';
+      }
+      if (nameInput.dataset.touched === '0' && !el.classList.contains('newclass')) {
+        return '';
+      }
+      return nameInput.value.trim();
+    }
+
+    function parseCssFilterFunctions(rawVal) {
+      let clean = String(rawVal || '').trim();
+      if (!clean) return null;
+      let important = false;
+      const impMatch = clean.match(/\s*!important\s*$/i);
+      if (impMatch) {
+        important = true;
+        clean = clean.slice(0, impMatch.index).trim();
+      }
+      if (!clean || /^none$/i.test(clean)) return null;
+      const fns = [];
+      let i = 0;
+      const len = clean.length;
+      while (i < len) {
+        while (i < len && /\s/.test(clean[i])) i++;
+        if (i >= len) break;
+        const nameStart = i;
+        while (i < len && /[A-Za-z0-9_-]/.test(clean[i])) i++;
+        const fn = clean.slice(nameStart, i).trim();
+        if (!fn || i >= len || clean[i] !== '(') return null;
+        if (fn.toLowerCase() === 'url') return null;
+        i++; // skip '('
+        const argStart = i;
+        let depth = 1;
+        let quote = '';
+        while (i < len && depth > 0) {
+          const ch = clean[i];
+          if (quote) {
+            if (ch === '\\') {
+              i += 2;
+              continue;
+            }
+            if (ch === quote) quote = '';
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === '(') {
+            depth++;
+          } else if (ch === ')') {
+            depth--;
+            if (depth === 0) break;
+          }
+          i++;
+        }
+        if (depth !== 0 || i >= len || clean[i] !== ')') return null;
+        const arg = clean.slice(argStart, i).trim();
+        i++; // skip ')'
+        fns.push({ fn, arg });
+      }
+      return fns.length > 0 ? { important, fns } : null;
+    }
+
+    function readFilterGroupValue(groupEl) {
+      const subRows = Array.from(groupEl.querySelectorAll('.class-filter-subrow'));
+      const parts = [];
+      for (const sr of subRows) {
+        const fnEl = sr.querySelector('.class-filter-fn');
+        const argEl = sr.querySelector('.class-filter-arg');
+        const fn = fnEl ? fnEl.value.trim() : '';
+        const arg = argEl ? argEl.value.trim() : '';
+        if (!fn && !arg) continue;
+        parts.push(`${fn}(${arg})`);
+      }
+      if (parts.length === 0) return '';
+      const imp = groupEl.dataset && groupEl.dataset.important === '1' ? ' !important' : '';
+      return `${parts.join(' ')}${imp}`;
     }
 
     function readUserClassEditorPairs(el) {
       if (!el) return null;
-      const rows = el.querySelectorAll('.class-kv-row');
-      if (rows.length === 0) return null;
+      const list = el.querySelector('.class-kv-list');
+      if (!list) return null;
+      const items = Array.from(list.children).filter(
+        (child) =>
+          child.classList &&
+          (child.classList.contains('class-kv-row') || child.classList.contains('class-filter-group'))
+      );
+      if (items.length === 0) return null;
       const pairs = [];
-      for (const row of rows) {
-        const keyEl = row.querySelector('.class-kv-key');
-        const valEl = row.querySelector('.class-kv-val');
-        pairs.push({
-          key: keyEl ? keyEl.value.trim() : '',
-          value: valEl ? valEl.value.trim() : '',
-        });
+      for (const item of items) {
+        if (item.classList.contains('class-filter-group')) {
+          const propName = (item.dataset && item.dataset.filterProp) || 'filter';
+          const value = readFilterGroupValue(item);
+          pairs.push({ key: propName, value });
+        } else {
+          const keyEl = item.querySelector('.class-kv-key');
+          const fixedKey = item.dataset ? item.dataset.pnProp : '';
+          const valEl = item.querySelector('.class-kv-val');
+          pairs.push({
+            key: keyEl ? keyEl.value.trim() : String(fixedKey || '').trim(),
+            value: valEl ? valEl.value.trim() : '',
+          });
+        }
       }
       return pairs;
     }
 
+    function readPageNumberEditorValues(el) {
+      if (!el) return null;
+      const startEl = el.querySelector('.class-pn-start');
+      const stopEl = el.querySelector('.class-pn-stop');
+      const fontSizeEl = el.querySelector('.class-kv-row[data-pn-prop="font-size"] .class-kv-val');
+      const bottomEl = el.querySelector('.class-kv-row[data-pn-prop="bottom"] .class-kv-val');
+      const leftEl = el.querySelector('.class-kv-row[data-pn-prop="left"] .class-kv-val');
+      if (!startEl || !stopEl || !fontSizeEl || !bottomEl || !leftEl) return null;
+      const extraRows = Array.from(el.querySelectorAll('.class-kv-row:not([data-pn-prop])')).map(
+        (row) => {
+          const keyEl = row.querySelector('.class-kv-key');
+          const valEl = row.querySelector('.class-kv-val');
+          return {
+            row,
+            key: keyEl ? keyEl.value.trim() : '',
+            value: valEl ? valEl.value.trim() : '',
+          };
+        }
+      );
+      return {
+        startRaw: startEl.value.trim(),
+        stopRaw: stopEl.value.trim(),
+        fontSize: fontSizeEl.value.trim(),
+        bottom: bottomEl.value.trim(),
+        left: leftEl.value.trim(),
+        startEl,
+        stopEl,
+        fontSizeRow: fontSizeEl.closest('.class-kv-row'),
+        bottomRow: bottomEl.closest('.class-kv-row'),
+        leftRow: leftEl.closest('.class-kv-row'),
+        extraRows,
+      };
+    }
+
+    function isValidThresholdInputString(raw) {
+      const trimmed = String(raw ?? '').trim();
+      if (!/^\d+$/.test(trimmed)) return false;
+      const n = parseInt(trimmed, 10);
+      return Number.isFinite(n) && n >= THRESHOLD_MIN && n <= THRESHOLD_MAX;
+    }
+
     function readUserClassEditorCss(el) {
       if (!el) return '';
+      if (el.dataset && el.dataset.editMode === 'page-number') {
+        const vals = readPageNumberEditorValues(el);
+        if (!vals) return typeof el.dataset.cssText === 'string' ? el.dataset.cssText.trim() : '';
+        const extraPairs = vals.extraRows
+          .filter((r) => r.key && r.value)
+          .map((r) => ({ key: r.key, value: r.value }));
+        return buildPageNumberCss({
+          start: vals.startRaw === '' ? 0 : vals.startRaw,
+          stop: vals.stopRaw === '' ? 0 : vals.stopRaw,
+          fontSize: vals.fontSize,
+          bottom: vals.bottom,
+          left: vals.left,
+          extraPairs,
+        });
+      }
+      if (el.dataset && el.dataset.editMode === 'threshold') {
+        const inp = el.querySelector('.class-threshold-input');
+        if (!inp) {
+          return typeof el.dataset.cssText === 'string' && el.dataset.cssText.trim()
+            ? el.dataset.cssText.trim()
+            : THRESHOLD_DEFAULT_CSS;
+        }
+        const raw = inp.value.trim();
+        if (isValidThresholdInputString(raw)) {
+          return buildThresholdCss(parseInt(raw, 10));
+        }
+        return typeof el.dataset.cssText === 'string' && el.dataset.cssText.trim()
+          ? el.dataset.cssText.trim()
+          : THRESHOLD_DEFAULT_CSS;
+      }
       const pairs = readUserClassEditorPairs(el);
       if (!pairs) return readEditableCssText(el);
       const sel = (el.dataset.editSelector || '').trim();
       const nonEmptyValPairs = pairs.filter((p) => p.value);
       if (nonEmptyValPairs.length === 0) return '';
+      if (
+        !sel &&
+        nonEmptyValPairs.length === 1 &&
+        nonEmptyValPairs[0].key.toLowerCase() === 'threshold' &&
+        isValidThresholdInputString(nonEmptyValPairs[0].value)
+      ) {
+        return buildThresholdCss(parseInt(nonEmptyValPairs[0].value, 10));
+      }
       const built = buildClassCssFromEditableParts(sel, nonEmptyValPairs);
       if (built) return built;
       // Preserve legacy value-only declaration if user didn't clear the value
@@ -302,6 +492,704 @@
         return el.dataset.cssText.trim();
       }
       return readEditableCssText(el);
+    }
+
+    function hasBalancedCssSyntax(val) {
+      let paren = 0;
+      let quote = '';
+      for (let i = 0; i < val.length; i++) {
+        const ch = val[i];
+        if (quote) {
+          if (ch === '\\') {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(') {
+          paren++;
+        } else if (ch === ')') {
+          paren--;
+          if (paren < 0) return false;
+        } else if (ch === '{' || ch === '}' || ch === ';') {
+          return false;
+        }
+      }
+      return paren === 0 && !quote;
+    }
+
+    function testCssPropertyValue(prop, val) {
+      if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function') {
+        try {
+          return CSS.supports(prop, val);
+        } catch (_) {
+          return false;
+        }
+      }
+      if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        try {
+          const probe = document.createElement('div');
+          probe.style.setProperty(prop, val);
+          return probe.style.getPropertyValue(prop) !== '';
+        } catch (_) {
+          return false;
+        }
+      }
+      return false;
+    }
+
+    function isValidCssDeclarationPair(rawKey, rawVal) {
+      const key = String(rawKey || '').trim();
+      const val = String(rawVal || '').trim();
+      if (!key || !val) return false;
+      if (/[{};]/.test(key) || /<\/style/i.test(key) || /<\/style/i.test(val)) return false;
+      if (!hasBalancedCssSyntax(val)) return false;
+
+      if (key.startsWith('--')) {
+        return /^--[A-Za-z0-9_-]+$/.test(key);
+      }
+      if (!/^-?[A-Za-z][A-Za-z0-9-]*$/.test(key)) {
+        return false;
+      }
+
+      let cleanVal = val;
+      const impMatch = cleanVal.match(/\s*!important\s*$/i);
+      if (impMatch) {
+        cleanVal = cleanVal.slice(0, impMatch.index).trim();
+      }
+      if (!cleanVal) return false;
+
+      if (key.toLowerCase() === 'm') {
+        return testCssPropertyValue('margin', cleanVal);
+      }
+
+      if (key.toLowerCase() === 'threshold') {
+        return isValidThresholdInputString(cleanVal);
+      }
+
+      return testCssPropertyValue(key, cleanVal);
+    }
+
+    function validateClassEditor(el) {
+      if (!el) {
+        return { isEmpty: true, isValid: false, invalidRows: [], fullCss: '', rawSignature: '' };
+      }
+      if (el.dataset && el.dataset.editMode === 'threshold') {
+        const inp = el.querySelector('.class-threshold-input');
+        if (!inp) {
+          const raw = typeof el.dataset.cssText === 'string' ? el.dataset.cssText.trim() : '';
+          return {
+            isEmpty: !raw,
+            isValid: Boolean(raw),
+            invalidRows: [],
+            fullCss: raw,
+            rawSignature: raw,
+          };
+        }
+        const rawVal = inp.value.trim();
+        const isValid = isValidThresholdInputString(rawVal);
+        const row = inp.closest('.class-kv-row') || inp;
+        return {
+          isEmpty: false,
+          isValid,
+          invalidRows: isValid ? [] : [row],
+          fullCss: isValid ? buildThresholdCss(parseInt(rawVal, 10)) : '',
+          rawSignature: `threshold:${rawVal}`,
+        };
+      }
+      if (el.dataset && el.dataset.editMode === 'page-number') {
+        const vals = readPageNumberEditorValues(el);
+        if (!vals) {
+          const raw = typeof el.dataset.cssText === 'string' ? el.dataset.cssText.trim() : '';
+          return {
+            isEmpty: !raw,
+            isValid: Boolean(raw),
+            invalidRows: [],
+            fullCss: raw,
+            rawSignature: raw,
+          };
+        }
+        const invalidRows = [];
+        const startValid = vals.startRaw === '' || /^\d+$/.test(vals.startRaw);
+        const stopValid = vals.stopRaw === '' || /^\d+$/.test(vals.stopRaw);
+        if (!startValid && vals.startEl) {
+          invalidRows.push(vals.startEl.closest('.class-pn-field') || vals.startEl);
+        }
+        if (!stopValid && vals.stopEl) {
+          invalidRows.push(vals.stopEl.closest('.class-pn-field') || vals.stopEl);
+        }
+        if (!isValidCssDeclarationPair('font-size', vals.fontSize) && vals.fontSizeRow) {
+          invalidRows.push(vals.fontSizeRow);
+        }
+        if (!isValidCssDeclarationPair('bottom', vals.bottom) && vals.bottomRow) {
+          invalidRows.push(vals.bottomRow);
+        }
+        if (!isValidCssDeclarationPair('left', vals.left) && vals.leftRow) {
+          invalidRows.push(vals.leftRow);
+        }
+        const extraSigParts = [];
+        for (const extra of vals.extraRows) {
+          if (!extra.key && !extra.value) continue;
+          extraSigParts.push(`${extra.key}:${extra.value}`);
+          if (!isValidCssDeclarationPair(extra.key, extra.value)) {
+            invalidRows.push(extra.row);
+          }
+        }
+        const isValid = invalidRows.length === 0;
+        const fullCss = isValid ? readUserClassEditorCss(el) : '';
+        return {
+          isEmpty: false,
+          isValid,
+          invalidRows,
+          fullCss,
+          rawSignature: `pn:${vals.startRaw}|${vals.stopRaw}|${vals.fontSize}|${vals.bottom}|${vals.left}|${extraSigParts.join(';')}`,
+        };
+      }
+      const list = el.querySelector('.class-kv-list');
+      const items = list
+        ? Array.from(list.children).filter(
+            (child) =>
+              child.classList &&
+              (child.classList.contains('class-kv-row') ||
+                child.classList.contains('class-filter-group'))
+          )
+        : [];
+      if (items.length === 0) {
+        const raw = readEditableCssText(el);
+        return {
+          isEmpty: !raw,
+          isValid: Boolean(raw),
+          invalidRows: [],
+          fullCss: raw,
+          rawSignature: raw,
+        };
+      }
+      const invalidRows = [];
+      const sigParts = [];
+      let nonEmptyCount = 0;
+      for (const item of items) {
+        if (item.classList.contains('class-filter-group')) {
+          const propName = (item.dataset && item.dataset.filterProp) || 'filter';
+          const subRows = Array.from(item.querySelectorAll('.class-filter-subrow'));
+          const fnParts = [];
+          for (const sr of subRows) {
+            const fnEl = sr.querySelector('.class-filter-fn');
+            const argEl = sr.querySelector('.class-filter-arg');
+            const fn = fnEl ? fnEl.value.trim() : '';
+            const arg = argEl ? argEl.value.trim() : '';
+            if (!fn && !arg) continue;
+            nonEmptyCount++;
+            const callExpr = `${fn}(${arg})`;
+            fnParts.push(callExpr);
+            if (!fn || !arg || !isValidCssDeclarationPair(propName, callExpr)) {
+              invalidRows.push(sr);
+            }
+          }
+          if (fnParts.length > 0) {
+            sigParts.push(`${propName}:${fnParts.join(' ')}`);
+          }
+          continue;
+        }
+        const keyEl = item.querySelector('.class-kv-key');
+        const valEl = item.querySelector('.class-kv-val');
+        const key = keyEl ? keyEl.value.trim() : '';
+        const value = valEl ? valEl.value.trim() : '';
+        if (!key && !value) continue;
+        nonEmptyCount++;
+        sigParts.push(`${key}:${value}`);
+        if (!isValidCssDeclarationPair(key, value)) {
+          invalidRows.push(item);
+        }
+      }
+      if (nonEmptyCount === 0) {
+        return { isEmpty: true, isValid: false, invalidRows: [], fullCss: '', rawSignature: '' };
+      }
+      const fullCss = readUserClassEditorCss(el);
+      const isValid = invalidRows.length === 0 && Boolean(fullCss);
+      return {
+        isEmpty: false,
+        isValid,
+        invalidRows,
+        fullCss,
+        rawSignature: sigParts.join(';'),
+      };
+    }
+
+    function syncClassEditorValidation(el) {
+      const validation = validateClassEditor(el);
+      if (!el) return validation;
+      const invalidSet = new Set(validation.invalidRows);
+      el.querySelectorAll('.class-kv-row, .class-pn-field').forEach((row) => {
+        row.classList.toggle('css-invalid', invalidSet.has(row));
+      });
+      el.classList.toggle('css-invalid', !validation.isEmpty && !validation.isValid);
+      return validation;
+    }
+
+    function focusFirstInvalidKvInput(el, validation) {
+      if (!el || !validation || validation.invalidRows.length === 0) return;
+      const row = validation.invalidRows[0];
+      const threshInput = row.querySelector ? row.querySelector('.class-threshold-input') : null;
+      if (threshInput) {
+        threshInput.focus();
+        const len = threshInput.value.length;
+        try {
+          threshInput.setSelectionRange(len, len);
+        } catch (_) {}
+        return;
+      }
+      const pnInput = row.querySelector ? row.querySelector('.class-pn-input') : null;
+      if (pnInput) {
+        pnInput.focus();
+        const len = pnInput.value.length;
+        try {
+          pnInput.setSelectionRange(len, len);
+        } catch (_) {}
+        return;
+      }
+      const keyEl = row.querySelector ? row.querySelector('.class-kv-key') : null;
+      const valEl = row.querySelector ? row.querySelector('.class-kv-val') : null;
+      const key = keyEl ? keyEl.value.trim() : '';
+      const val = valEl ? valEl.value.trim() : '';
+      const target = !key && keyEl ? keyEl : !val && valEl ? valEl : valEl || keyEl;
+      if (target) {
+        target.focus();
+        const len = target.value.length;
+        try {
+          target.setSelectionRange(len, len);
+        } catch (_) {}
+      }
+    }
+
+    function validateMarginEditor(marginEl) {
+      const inputs = Array.from(marginEl.querySelectorAll('.margin-val-input'));
+      const invalidCols = [];
+      const sigParts = [];
+      for (const inp of inputs) {
+        const val = inp.value.trim();
+        sigParts.push(val);
+        const valid = !val || isValidCssDeclarationPair('margin-top', val);
+        const col = inp.closest('.margin-val-col');
+        if (col) col.classList.toggle('css-invalid', !valid);
+        if (!valid) invalidCols.push(col || inp);
+      }
+      const isValid = invalidCols.length === 0;
+      marginEl.classList.toggle('css-invalid', !isValid);
+      return { isValid, invalidCols, rawSignature: `m:${sigParts.join('|')}` };
+    }
+
+    function validateThresholdEditor(thresholdEl) {
+      const inp = thresholdEl ? thresholdEl.querySelector('.threshold-val-input') : null;
+      const val = inp ? inp.value.trim() : '';
+      const valid = !val || isValidThresholdInputString(val);
+      const col = inp ? inp.closest('.threshold-val-col') : null;
+      if (col) col.classList.toggle('css-invalid', !valid);
+      if (thresholdEl) thresholdEl.classList.toggle('css-invalid', !valid);
+      return { isValid: valid, input: inp, rawSignature: `t:${val}` };
+    }
+
+    function handleClassEditorEscape(el) {
+      if (!el) return false;
+      if (el.classList.contains('marginclass')) {
+        const validation = validateMarginEditor(el);
+        if (validation.isValid) {
+          return finishEditingMarginClass(el, { cancel: false });
+        }
+        if (el.dataset.invalidEscapeKey === validation.rawSignature) {
+          return finishEditingMarginClass(el, { cancel: true });
+        }
+        el.dataset.invalidEscapeKey = validation.rawSignature;
+        const firstInvalid = validation.invalidCols[0];
+        const targetInput =
+          firstInvalid && firstInvalid.classList && firstInvalid.classList.contains('margin-val-input')
+            ? firstInvalid
+            : firstInvalid && firstInvalid.querySelector
+              ? firstInvalid.querySelector('.margin-val-input')
+              : null;
+        if (targetInput) {
+          targetInput.focus();
+          const len = targetInput.value.length;
+          try {
+            targetInput.setSelectionRange(len, len);
+          } catch (_) {}
+        }
+        return false;
+      }
+      if (el.classList.contains('thresholdclass')) {
+        const validation = validateThresholdEditor(el);
+        if (validation.isValid) {
+          return finishEditingThresholdClass(el, { cancel: false });
+        }
+        if (el.dataset.invalidEscapeKey === validation.rawSignature) {
+          return finishEditingThresholdClass(el, { cancel: true });
+        }
+        el.dataset.invalidEscapeKey = validation.rawSignature;
+        if (validation.input) {
+          validation.input.focus();
+          const len = validation.input.value.length;
+          try {
+            validation.input.setSelectionRange(len, len);
+          } catch (_) {}
+        }
+        return false;
+      }
+      const validation = syncClassEditorValidation(el);
+      if (validation.isEmpty) {
+        return finishEditingClass(el, { cancel: true });
+      }
+      if (validation.isValid) {
+        return finishEditingClass(el, { applyToCurrentIfNoSelection: true, cancel: false });
+      }
+      if (el.dataset.invalidEscapeKey === validation.rawSignature) {
+        return finishEditingClass(el, { cancel: true });
+      }
+      el.dataset.invalidEscapeKey = validation.rawSignature;
+      focusFirstInvalidKvInput(el, validation);
+      return false;
+    }
+
+    function ensureUserClassPreviewStyle() {
+      if (!userClassPreviewStyle || !document.head.contains(userClassPreviewStyle)) {
+        userClassPreviewStyle = document.getElementById('userclass-preview-style');
+        if (!userClassPreviewStyle) {
+          userClassPreviewStyle = document.createElement('style');
+          userClassPreviewStyle.id = 'userclass-preview-style';
+          document.head.appendChild(userClassPreviewStyle);
+        }
+      }
+      if (userClassesStyle && userClassesStyle.parentNode === document.head) {
+        if (
+          userClassPreviewStyle.compareDocumentPosition(userClassesStyle) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        ) {
+          userClassesStyle.after(userClassPreviewStyle);
+        }
+      }
+      return userClassPreviewStyle;
+    }
+
+    function clearUserClassOverridePreview() {
+      booksContainer.querySelectorAll('.userclass-edit-preview').forEach((node) => {
+        node.classList.remove('userclass-edit-preview');
+      });
+      if (userClassPreviewStyle) {
+        userClassPreviewStyle.textContent = '';
+      }
+      userClassOverrideState = null;
+      syncThresholdSvgFilters(userClassesStyle.textContent || '');
+    }
+
+    function isUserClassOverrideEditing(el = null) {
+      if (!userClassOverrideState) return false;
+      return el ? userClassOverrideState.pill === el : true;
+    }
+
+    function buildOverridePreviewCss(origCss, nextCss, isEmpty) {
+      const origParts = parseClassEditableParts(origCss || '');
+      const nextParts = isEmpty ? { selectorPrefix: origParts.selectorPrefix, pairs: [] } : parseClassEditableParts(nextCss || '');
+      const nextKeySet = new Set();
+      const decls = [];
+      for (const p of nextParts.pairs || []) {
+        const k = String((p && p.key) || '').trim();
+        const v = String((p && p.value) || '').trim();
+        if (!k || !v) continue;
+        nextKeySet.add(k.toLowerCase());
+        if (k.startsWith('--')) {
+          decls.push(`${k}: ${v};`);
+        } else if (/\s*!important\s*$/i.test(v)) {
+          decls.push(`${k}: ${v};`);
+        } else {
+          decls.push(`${k}: ${v} !important;`);
+        }
+      }
+      for (const p of origParts.pairs || []) {
+        const k = String((p && p.key) || '').trim();
+        if (!k || k.startsWith('--') || nextKeySet.has(k.toLowerCase())) continue;
+        const resetVal = k.toLowerCase() === 'filter' || k.toLowerCase() === 'backdrop-filter' ? 'none' : 'unset';
+        decls.push(`${k}: ${resetVal} !important;`);
+      }
+      if (decls.length === 0) return '';
+      const sel = String(nextParts.selectorPrefix || origParts.selectorPrefix || '').trim();
+      return sel ? `${sel} {\n${decls.join('\n')}\n}` : decls.join('\n');
+    }
+
+    function applyUserClassOverridePreview(el, validation) {
+      if (!userClassOverrideState || userClassOverrideState.pill !== el) return;
+      if (!validation || (!validation.isValid && !validation.isEmpty)) return;
+      const styleEl = ensureUserClassPreviewStyle();
+      booksContainer.querySelectorAll('.userclass-edit-preview').forEach((node) => {
+        node.classList.remove('userclass-edit-preview');
+      });
+      const previewCss = buildOverridePreviewCss(
+        userClassOverrideState.origCss,
+        validation.fullCss,
+        validation.isEmpty
+      );
+      const compiled = previewCss
+        ? compileUserClassCss('userclass-edit-preview', previewCss) || ''
+        : '';
+      syncThresholdSvgFilters(`${userClassesStyle.textContent || ''}\n${compiled}`);
+      styleEl.textContent = compiled;
+      for (const target of userClassOverrideState.targets) {
+        if (target && booksContainer.contains(target)) {
+          target.classList.add('userclass-edit-preview');
+        }
+      }
+    }
+
+    function syncLiveClassEditorCss(el) {
+      delete el.dataset.invalidEscapeKey;
+      const validation = syncClassEditorValidation(el);
+      const nameInput = el.querySelector('.class-name-input');
+      if (nameInput) {
+        const defaultLabel = shortenClassCss(validation.fullCss) || '';
+        nameInput.placeholder = defaultLabel || 'name';
+        if (nameInput.dataset.touched !== '1' && !el.classList.contains('newclass')) {
+          nameInput.value = defaultLabel;
+          sizeKvInput(nameInput, 4, 24);
+        }
+      }
+      if (userClassOverrideState && userClassOverrideState.pill === el) {
+        if (validation.isValid || validation.isEmpty) {
+          applyUserClassOverridePreview(el, validation);
+        }
+        return;
+      }
+      if (el.classList.contains('userclass')) {
+        if (validation.isValid || validation.isEmpty) {
+          el.dataset.cssText = validation.fullCss;
+          syncUserClassStyles();
+        }
+      } else {
+        el.dataset.cssText = validation.isValid ? validation.fullCss : '';
+      }
+    }
+
+    function stepFilterArgValue(rawVal, delta, fnName) {
+      const m = String(rawVal || '').trim().match(/^(-?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/i);
+      if (!m) return null;
+      const numStr = m[1];
+      const unit = m[2] || '';
+      const num = parseFloat(numStr);
+      if (!Number.isFinite(num)) return null;
+      const isDecimal = numStr.includes('.');
+      const step = isDecimal ? (Math.abs(delta) > 1 ? Math.sign(delta) : Math.sign(delta) * 0.1) : delta;
+      let next = num + step;
+      if (String(fnName || '').toLowerCase() !== 'hue-rotate') {
+        next = Math.max(0, next);
+      }
+      const formatted = isDecimal
+        ? String(Math.round(next * 100) / 100)
+        : String(Math.round(next));
+      return `${formatted}${unit}`;
+    }
+
+    function createFilterSubRow(el, groupEl, fnText = '', argText = '') {
+      const row = document.createElement('div');
+      row.className = 'class-kv-row class-filter-subrow';
+
+      const fnInput = document.createElement('input');
+      fnInput.type = 'text';
+      fnInput.className = 'class-kv-key class-filter-fn';
+      fnInput.value = fnText;
+      fnInput.placeholder = 'filter';
+      fnInput.spellcheck = false;
+      fnInput.autocomplete = 'off';
+      fnInput.setAttribute('aria-label', 'Filter function');
+
+      const openParen = document.createElement('span');
+      openParen.className = 'class-kv-sep';
+      openParen.textContent = '(';
+
+      const argInput = document.createElement('input');
+      argInput.type = 'text';
+      argInput.className = 'class-kv-val class-filter-arg';
+      argInput.value = argText;
+      argInput.placeholder = '100%';
+      argInput.spellcheck = false;
+      argInput.autocomplete = 'off';
+      argInput.setAttribute('aria-label', `${fnText || 'filter'} value`);
+
+      const closeParen = document.createElement('span');
+      closeParen.className = 'class-kv-sep';
+      closeParen.textContent = ')';
+
+      sizeKvInput(fnInput, 3, 18);
+      sizeKvInput(argInput, 3, 20);
+
+      fnInput.addEventListener('input', () => {
+        const raw = fnInput.value;
+        if (raw.includes('(') || raw.includes(':')) {
+          const sepIdx = raw.includes('(') ? raw.indexOf('(') : raw.indexOf(':');
+          const before = raw.slice(0, sepIdx).trim();
+          let after = raw.slice(sepIdx + 1).trim();
+          if (after.endsWith(')')) after = after.slice(0, -1).trim();
+          fnInput.value = before;
+          if (after) {
+            argInput.value = argInput.value ? `${after}${argInput.value}` : after;
+          }
+          sizeKvInput(fnInput, 3, 18);
+          sizeKvInput(argInput, 3, 20);
+          syncLiveClassEditorCss(el);
+          argInput.focus();
+          try {
+            argInput.setSelectionRange(argInput.value.length, argInput.value.length);
+          } catch (_) {}
+          return;
+        }
+        argInput.setAttribute('aria-label', `${fnInput.value.trim() || 'filter'} value`);
+        sizeKvInput(fnInput, 3, 18);
+        syncLiveClassEditorCss(el);
+      });
+
+      argInput.addEventListener('input', () => {
+        if (argInput.value.includes(';')) {
+          const parts = argInput.value.split(';');
+          argInput.value = parts[0];
+          sizeKvInput(argInput, 3, 20);
+          const nextRow = createClassKvRow(el, '', '');
+          groupEl.after(nextRow);
+          syncLiveClassEditorCss(el);
+          const keyFocus = nextRow.querySelector('.class-kv-key');
+          if (keyFocus) keyFocus.focus();
+          return;
+        }
+        sizeKvInput(argInput, 3, 20);
+        syncLiveClassEditorCss(el);
+      });
+
+      const handleKeyDown = (e) => {
+        const mod = e.ctrlKey || e.metaKey || e.altKey;
+        if (e.target === argInput && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          const stepDelta = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1);
+          const stepped = stepFilterArgValue(argInput.value, stepDelta, fnInput.value);
+          if (stepped !== null) {
+            e.preventDefault();
+            e.stopPropagation();
+            argInput.value = stepped;
+            sizeKvInput(argInput, 3, 20);
+            syncLiveClassEditorCss(el);
+            return;
+          }
+        }
+        if ((e.key === '(' || e.key === ':') && e.target === fnInput && !mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          argInput.focus();
+          try {
+            argInput.setSelectionRange(0, argInput.value.length);
+          } catch (_) {}
+          return;
+        }
+        if (e.key === ';' && !mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const nextRow = createClassKvRow(el, '', '');
+          groupEl.after(nextRow);
+          syncLiveClassEditorCss(el);
+          const keyFocus = nextRow.querySelector('.class-kv-key');
+          if (keyFocus) keyFocus.focus();
+          return;
+        }
+        if (e.key === 'Enter' && e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          const nextSub = createFilterSubRow(el, groupEl, '', '');
+          row.after(nextSub);
+          const nextFn = nextSub.querySelector('.class-filter-fn');
+          if (nextFn) nextFn.focus();
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          finishEditingClass(el, { applyToCurrentIfNoSelection: true, cancel: false });
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleClassEditorEscape(el);
+          return;
+        }
+        if (e.key === 'Backspace' && e.target === argInput && !argInput.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          fnInput.focus();
+          const len = fnInput.value.length;
+          try {
+            fnInput.setSelectionRange(len, len);
+          } catch (_) {}
+          return;
+        }
+        if (e.key === 'Backspace' && e.target === fnInput && !fnInput.value && !argInput.value) {
+          const sublist = groupEl.querySelector('.class-filter-sublist');
+          const list = el.querySelector('.class-kv-list');
+          if (!sublist || !list) return;
+          const prevSub = row.previousElementSibling;
+          if (sublist.children.length > 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            row.remove();
+            const focusEl = prevSub && prevSub.querySelector('.class-filter-arg');
+            if (focusEl) focusEl.focus();
+            syncLiveClassEditorCss(el);
+          } else if (list.children.length > 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            const prevTop = groupEl.previousElementSibling;
+            groupEl.remove();
+            const focusEl =
+              prevTop &&
+              (prevTop.querySelector('.class-filter-arg:last-of-type') ||
+                prevTop.querySelector('.class-kv-val'));
+            if (focusEl) focusEl.focus();
+            syncLiveClassEditorCss(el);
+          } else {
+            e.preventDefault();
+            e.stopPropagation();
+            const emptyRow = createClassKvRow(el, '', '');
+            groupEl.replaceWith(emptyRow);
+            const focusEl = emptyRow.querySelector('.class-kv-key');
+            if (focusEl) focusEl.focus();
+            syncLiveClassEditorCss(el);
+          }
+        }
+      };
+
+      fnInput.addEventListener('keydown', handleKeyDown);
+      argInput.addEventListener('keydown', handleKeyDown);
+
+      row.append(fnInput, openParen, argInput, closeParen);
+      return row;
+    }
+
+    function createFilterGroupEl(el, propName, parsedFilter) {
+      const groupEl = document.createElement('div');
+      groupEl.className = 'class-filter-group';
+      groupEl.dataset.filterProp = propName || 'filter';
+      groupEl.dataset.important = parsedFilter && parsedFilter.important ? '1' : '0';
+
+      const header = document.createElement('div');
+      header.className = 'class-filter-header';
+      const propLabel = document.createElement('span');
+      propLabel.className = 'class-kv-key-fixed';
+      propLabel.textContent = propName || 'filter';
+      const sep = document.createElement('span');
+      sep.className = 'class-kv-sep';
+      sep.textContent = ':';
+      header.append(propLabel, sep);
+
+      const sublist = document.createElement('div');
+      sublist.className = 'class-filter-sublist';
+      const fns = (parsedFilter && parsedFilter.fns) || [];
+      for (const item of fns) {
+        sublist.appendChild(createFilterSubRow(el, groupEl, item.fn, item.arg));
+      }
+
+      groupEl.append(header, sublist);
+      return groupEl;
     }
 
     function createClassKvRow(el, keyText = '', valText = '') {
@@ -333,13 +1221,7 @@
       sizeKvInput(keyInput);
       sizeKvInput(valInput);
 
-      const syncLiveEditorCss = () => {
-        const liveCss = readUserClassEditorCss(el);
-        el.dataset.cssText = liveCss;
-        if (el.classList.contains('userclass')) {
-          syncUserClassStyles();
-        }
-      };
+      const syncLiveEditorCss = () => syncLiveClassEditorCss(el);
 
       const splitPairChunk = (chunk) => {
         const trimmed = String(chunk || '').trim();
@@ -370,6 +1252,26 @@
         return nextRow;
       };
 
+      const maybeUpgradeRowToFilterGroup = (targetRow, propStr, valStr, focusFirstArg = true) => {
+        const propLower = String(propStr || '').trim().toLowerCase();
+        if (propLower !== 'filter' && propLower !== 'backdrop-filter') return false;
+        const parsedFilter = parseCssFilterFunctions(valStr);
+        if (!parsedFilter || parsedFilter.fns.length === 0) return false;
+        const groupEl = createFilterGroupEl(el, String(propStr || '').trim(), parsedFilter);
+        targetRow.replaceWith(groupEl);
+        syncLiveEditorCss();
+        if (focusFirstArg) {
+          const firstArg = groupEl.querySelector('.class-filter-arg');
+          if (firstArg) {
+            firstArg.focus();
+            try {
+              firstArg.select();
+            } catch (_) {}
+          }
+        }
+        return true;
+      };
+
       const handleInput = (e) => {
         const target = e.target;
         const raw = target.value;
@@ -396,13 +1298,25 @@
           for (let i = 1; i < parts.length; i++) {
             const parsed = splitPairChunk(parts[i]);
             if (i < parts.length - 1 && !parsed.key && !parsed.val) continue;
-            anchorRow = createClassKvRow(el, parsed.key, parsed.val);
-            if (lastTargetRow) lastTargetRow.after(anchorRow);
-            else row.after(anchorRow);
-            lastTargetRow = anchorRow;
+            const newRow = createClassKvRow(el, parsed.key, parsed.val);
+            if (lastTargetRow) lastTargetRow.after(newRow);
+            else row.after(newRow);
+            if (parsed.key && parsed.val) {
+              maybeUpgradeRowToFilterGroup(newRow, parsed.key, parsed.val, false);
+            }
+            anchorRow = newRow;
+            lastTargetRow = newRow.isConnected ? newRow : lastTargetRow;
             lastHadColon = parsed.hadColon;
           }
-          syncLiveEditorCss();
+          const upgradedFirst = maybeUpgradeRowToFilterGroup(
+            row,
+            keyInput.value,
+            valInput.value,
+            !lastTargetRow
+          );
+          if (!upgradedFirst) {
+            syncLiveEditorCss();
+          }
           if (lastTargetRow) {
             const focusEl = lastHadColon
               ? lastTargetRow.querySelector('.class-kv-val')
@@ -429,12 +1343,22 @@
           }
           sizeKvInput(keyInput);
           sizeKvInput(valInput);
+          if (maybeUpgradeRowToFilterGroup(row, keyInput.value, valInput.value, true)) {
+            return;
+          }
           syncLiveEditorCss();
           valInput.focus();
           const len = after.length;
           try {
             valInput.setSelectionRange(len, len);
           } catch (_) {}
+          return;
+        }
+
+        if (
+          e.inputType === 'insertFromPaste' &&
+          maybeUpgradeRowToFilterGroup(row, keyInput.value, valInput.value, true)
+        ) {
           return;
         }
 
@@ -502,7 +1426,7 @@
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
-          finishEditingClass(el, { cancel: true });
+          handleClassEditorEscape(el);
           return;
         }
         if (e.key === 'Backspace' && e.target === valInput && !valInput.value) {
@@ -517,14 +1441,25 @@
         }
         if (e.key === 'Backspace' && e.target === keyInput && !keyInput.value && !valInput.value) {
           const list = el.querySelector('.class-kv-list');
-          if (list && list.children.length > 1) {
-            e.preventDefault();
-            e.stopPropagation();
+          if (list) {
+            const isPnMode = el.dataset && el.dataset.editMode === 'page-number';
+            const removableCount = isPnMode
+              ? list.querySelectorAll('.class-kv-row:not([data-pn-prop])').length
+              : list.children.length;
             const prevRow = row.previousElementSibling;
-            row.remove();
-            const focusEl = prevRow && prevRow.querySelector('.class-kv-val');
-            if (focusEl) focusEl.focus();
-            syncLiveEditorCss();
+            if (removableCount > 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              row.remove();
+              const focusEl = prevRow && prevRow.querySelector('.class-kv-val');
+              if (focusEl) focusEl.focus();
+              syncLiveEditorCss();
+            } else if (isPnMode && prevRow) {
+              e.preventDefault();
+              e.stopPropagation();
+              const focusEl = prevRow.querySelector('.class-kv-val');
+              if (focusEl) focusEl.focus();
+            }
           }
         }
       };
@@ -535,8 +1470,345 @@
       return row;
     }
 
+    function createClassNameRow(el, { isNew, defaultName, customName }) {
+      const nameRow = document.createElement('div');
+      nameRow.className = 'class-name-row';
+
+      const label = document.createElement('span');
+      label.className = 'class-field-label';
+      label.textContent = 'name';
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.className = 'class-name-input';
+      nameInput.spellcheck = false;
+      nameInput.autocomplete = 'off';
+      nameInput.setAttribute('aria-label', 'Class name');
+
+      if (isNew) {
+        nameInput.value = '';
+        nameInput.placeholder = defaultName || 'name';
+        nameInput.dataset.touched = '0';
+      } else if (customName) {
+        nameInput.value = customName;
+        nameInput.placeholder = defaultName || 'name';
+        nameInput.dataset.touched = '1';
+      } else {
+        nameInput.value = defaultName || '';
+        nameInput.placeholder = defaultName || 'name';
+        nameInput.dataset.touched = '0';
+      }
+
+      sizeKvInput(nameInput, 4, 24);
+
+      nameInput.addEventListener('input', () => {
+        nameInput.dataset.touched = nameInput.value.trim() ? '1' : '0';
+        sizeKvInput(nameInput, 4, 24);
+      });
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          finishEditingClass(el, { applyToCurrentIfNoSelection: true, cancel: false });
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleClassEditorEscape(el);
+        }
+      });
+
+      nameRow.append(label, nameInput);
+      return nameRow;
+    }
+
+    function createPageNumberEditorContents(el, fullCss) {
+      const cfg = parsePageNumberConfig(fullCss);
+
+      const syncLivePageNumber = () => {
+        delete el.dataset.invalidEscapeKey;
+        const validation = syncClassEditorValidation(el);
+        if (validation.isValid && validation.fullCss) {
+          el.dataset.cssText = validation.fullCss;
+          syncUserClassStyles();
+        }
+      };
+
+      const bindPnKeyDown = (inp) => {
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            finishEditingClass(el, { applyToCurrentIfNoSelection: true, cancel: false });
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleClassEditorEscape(el);
+          }
+        });
+      };
+
+      const rangeRow = document.createElement('div');
+      rangeRow.className = 'class-pn-range-row';
+
+      const makeRangeField = (labelText, clsName, val, aria) => {
+        const field = document.createElement('span');
+        field.className = 'class-pn-field';
+        const lbl = document.createElement('span');
+        lbl.className = 'class-field-label';
+        lbl.textContent = labelText;
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.inputMode = 'numeric';
+        inp.className = `class-pn-input ${clsName}`;
+        inp.value = String(val);
+        inp.placeholder = '0';
+        inp.spellcheck = false;
+        inp.autocomplete = 'off';
+        inp.setAttribute('aria-label', aria);
+        sizeKvInput(inp, 2, 6);
+        inp.addEventListener('input', () => {
+          sizeKvInput(inp, 2, 6);
+          syncLivePageNumber();
+        });
+        bindPnKeyDown(inp);
+        field.append(lbl, inp);
+        return field;
+      };
+
+      rangeRow.append(
+        makeRangeField('start', 'class-pn-start', cfg.start, 'Start page offset'),
+        makeRangeField('stop', 'class-pn-stop', cfg.stop, 'Stop pages from last page')
+      );
+
+      const list = document.createElement('div');
+      list.className = 'class-kv-list class-pn-kv-list';
+
+      const propSpecs = [
+        { prop: 'font-size', val: cfg.fontSize, placeholder: '12px' },
+        { prop: 'bottom', val: cfg.bottom, placeholder: '2.5%' },
+        { prop: 'left', val: cfg.left, placeholder: '50%' },
+      ];
+
+      const focusOrAddExtraRow = (initialKey = '', initialVal = '') => {
+        const extraRows = Array.from(list.querySelectorAll('.class-kv-row:not([data-pn-prop])'));
+        let targetRow = null;
+        if (!initialKey && !initialVal) {
+          targetRow = extraRows.find((r) => {
+            const k = r.querySelector('.class-kv-key');
+            const v = r.querySelector('.class-kv-val');
+            return k && v && !k.value.trim() && !v.value.trim();
+          });
+        }
+        if (!targetRow) {
+          targetRow = createClassKvRow(el, initialKey, initialVal);
+          list.appendChild(targetRow);
+        }
+        const focusTarget = initialVal
+          ? targetRow.querySelector('.class-kv-val')
+          : targetRow.querySelector('.class-kv-key');
+        if (focusTarget) {
+          focusTarget.focus();
+          const len = focusTarget.value.length;
+          try {
+            focusTarget.setSelectionRange(len, len);
+          } catch (_) {}
+        }
+        return targetRow;
+      };
+
+      for (const spec of propSpecs) {
+        const row = document.createElement('div');
+        row.className = 'class-kv-row';
+        row.dataset.pnProp = spec.prop;
+
+        const keyLbl = document.createElement('span');
+        keyLbl.className = 'class-kv-key-fixed';
+        keyLbl.textContent = spec.prop;
+
+        const sep = document.createElement('span');
+        sep.className = 'class-kv-sep';
+        sep.textContent = ':';
+
+        const valInput = document.createElement('input');
+        valInput.type = 'text';
+        valInput.className = 'class-kv-val';
+        valInput.value = spec.val;
+        valInput.placeholder = spec.placeholder;
+        valInput.spellcheck = false;
+        valInput.autocomplete = 'off';
+        valInput.setAttribute('aria-label', spec.prop);
+        sizeKvInput(valInput, 4, 24);
+        valInput.addEventListener('input', () => {
+          if (valInput.value.includes(';')) {
+            const parts = valInput.value.split(';');
+            valInput.value = parts[0];
+            sizeKvInput(valInput, 4, 24);
+            const rest = parts.slice(1).join(';').trim();
+            const colonIdx = rest.indexOf(':');
+            if (colonIdx !== -1) {
+              focusOrAddExtraRow(rest.slice(0, colonIdx).trim(), rest.slice(colonIdx + 1).trim());
+            } else {
+              focusOrAddExtraRow(rest, '');
+            }
+            syncLivePageNumber();
+            return;
+          }
+          sizeKvInput(valInput, 4, 24);
+          syncLivePageNumber();
+        });
+        valInput.addEventListener('keydown', (e) => {
+          const mod = e.ctrlKey || e.metaKey || e.altKey;
+          if ((e.key === ';' && !mod) || (e.key === 'Enter' && e.shiftKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            focusOrAddExtraRow('', '');
+            return;
+          }
+        });
+        bindPnKeyDown(valInput);
+
+        row.append(keyLbl, sep, valInput);
+        list.appendChild(row);
+      }
+
+      for (const pair of cfg.extraPairs || []) {
+        list.appendChild(createClassKvRow(el, pair.key, pair.value));
+      }
+      list.appendChild(createClassKvRow(el, '', ''));
+
+      return [rangeRow, list];
+    }
+
+    function createThresholdEditorContents(el, fullCss) {
+      const cfg = parseThresholdConfig(fullCss);
+
+      const list = document.createElement('div');
+      list.className = 'class-kv-list class-threshold-kv-list';
+
+      const row = document.createElement('div');
+      row.className = 'class-kv-row';
+
+      const keyLbl = document.createElement('span');
+      keyLbl.className = 'class-kv-key-fixed';
+      keyLbl.textContent = 'threshold';
+
+      const sep = document.createElement('span');
+      sep.className = 'class-kv-sep';
+      sep.textContent = ':';
+
+      const valInput = document.createElement('input');
+      valInput.type = 'text';
+      valInput.inputMode = 'numeric';
+      valInput.className = 'class-threshold-input';
+      valInput.value = String(cfg.value);
+      valInput.placeholder = String(THRESHOLD_DEFAULT_VALUE);
+      valInput.spellcheck = false;
+      valInput.autocomplete = 'off';
+      valInput.setAttribute('aria-label', 'Threshold value (0 to 256)');
+      sizeKvInput(valInput, 3, 6);
+
+      const syncLiveThreshold = () => syncLiveClassEditorCss(el);
+
+      valInput.addEventListener('input', () => {
+        sizeKvInput(valInput, 3, 6);
+        syncLiveThreshold();
+      });
+
+      valInput.addEventListener('keydown', (e) => {
+        const mod = e.ctrlKey || e.metaKey || e.altKey;
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const step = e.shiftKey ? 10 : 1;
+          const delta = e.key === 'ArrowUp' ? step : -step;
+          const trimmed = valInput.value.trim();
+          const baseVal = /^-?\d+$/.test(trimmed)
+            ? parseInt(trimmed, 10)
+            : parseThresholdConfig(el.dataset.cssText).value;
+          const nextVal = clampThresholdValue(baseVal + delta, THRESHOLD_DEFAULT_VALUE);
+          valInput.value = String(nextVal);
+          sizeKvInput(valInput, 3, 6);
+          syncLiveThreshold();
+          valInput.dispatchEvent(new Event('input', { bubbles: true }));
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          finishEditingClass(el, { applyToCurrentIfNoSelection: true, cancel: false });
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleClassEditorEscape(el);
+        }
+      });
+
+      row.append(keyLbl, sep, valInput);
+      list.appendChild(row);
+      return [list];
+    }
+
+    function resolveChildOverrideTargets(el, cls, fullCss) {
+      if (!el || !cls || el.classList.contains('newclass') || isPageNumberClassEl(el, fullCss)) {
+        return null;
+      }
+      const targetInfo = getClassTargetInfo(fullCss);
+      const rawTargets =
+        typeof getEffectiveToggleTargets === 'function' ? getEffectiveToggleTargets() : [];
+      const targets = expandClassTargets(rawTargets, targetInfo);
+      if (targets.length === 0) return null;
+
+      const appliedTargets = [];
+      const seenTargets = new Set();
+      for (const t of targets) {
+        if (!t) continue;
+        const effective = getEffectiveClassState(t, cls);
+        const hasMarks = hasDescendantClassMarks(t, cls, targetInfo);
+        if (effective && !hasMarks) {
+          if (!seenTargets.has(t)) {
+            seenTargets.add(t);
+            appliedTargets.push(t);
+          }
+        } else if (hasMarks) {
+          const innerLeaves = [];
+          collectEffectiveLeaves(t, cls, targetInfo, innerLeaves);
+          for (const leaf of innerLeaves) {
+            if (leaf.cur && leaf.el && !seenTargets.has(leaf.el)) {
+              seenTargets.add(leaf.el);
+              appliedTargets.push(leaf.el);
+            }
+          }
+        }
+      }
+      if (appliedTargets.length === 0) return null;
+
+      const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      let hasNeighborOutsideTargets = false;
+      for (const b of allBooks) {
+        const leaves = [];
+        collectEffectiveLeaves(b, cls, targetInfo, leaves);
+        for (const leaf of leaves) {
+          if (!leaf.cur) continue;
+          const covered = appliedTargets.some((t) => t === leaf.el || t.contains(leaf.el));
+          if (!covered) {
+            hasNeighborOutsideTargets = true;
+            break;
+          }
+        }
+        if (hasNeighborOutsideTargets) break;
+      }
+      return hasNeighborOutsideTargets ? appliedTargets : null;
+    }
+
     function expandUserClassEl(el) {
       if (!el || (!el.classList.contains('userclass') && !el.classList.contains('newclass'))) return;
+      clearUserClassOverridePreview();
       const isNew = el.classList.contains('newclass');
       const full = isNew
         ? ''
@@ -545,26 +1817,96 @@
           : readEditableCssText(el);
       el.dataset.cssText = full;
       el.dataset.editOriginalCss = full;
+      el.dataset.editOriginalDisplayName =
+        typeof el.dataset.displayName === 'string' ? el.dataset.displayName : '';
+      el.contentEditable = 'false';
+      el.classList.remove('css-invalid');
+      delete el.dataset.invalidEscapeKey;
+
+      const customName =
+        !isNew && typeof el.dataset.displayName === 'string' ? el.dataset.displayName.trim() : '';
+
+      if (!isNew && isPageNumberClassEl(el, full)) {
+        el.dataset.editMode = 'page-number';
+        el.dataset.editSelector = 'page::after';
+        const nameRow = createClassNameRow(el, {
+          isNew: false,
+          defaultName: 'numbers',
+          customName,
+        });
+        const pnNodes = createPageNumberEditorContents(el, full);
+        el.replaceChildren(nameRow, ...pnNodes);
+        return;
+      }
+
+      const cls = !isNew ? el.dataset.className : '';
+      const overrideTargets = !isNew ? resolveChildOverrideTargets(el, cls, full) : null;
+      if (overrideTargets && overrideTargets.length > 0) {
+        userClassOverrideState = {
+          pill: el,
+          origCls: cls,
+          origCss: full,
+          targets: overrideTargets,
+        };
+      }
+
+      if (!isNew && isThresholdClassEl(el, full)) {
+        el.dataset.editMode = 'threshold';
+        el.dataset.editSelector = '';
+        const nameRow = createClassNameRow(el, {
+          isNew: false,
+          defaultName: 'threshold',
+          customName,
+        });
+        const threshNodes = createThresholdEditorContents(el, full);
+        el.replaceChildren(nameRow, ...threshNodes);
+        return;
+      }
+
+      delete el.dataset.editMode;
       const { selectorPrefix, pairs } = parseClassEditableParts(full);
       el.dataset.editSelector = selectorPrefix;
-      el.contentEditable = 'false';
+
+      const defaultName = isNew ? '' : shortenClassCss(full);
+      const nameRow = createClassNameRow(el, {
+        isNew,
+        defaultName,
+        customName,
+      });
 
       const list = document.createElement('div');
       list.className = 'class-kv-list';
       for (const pair of pairs) {
-        list.appendChild(createClassKvRow(el, pair.key, pair.value));
+        const propLower = String((pair && pair.key) || '').trim().toLowerCase();
+        const parsedFilter =
+          (propLower === 'filter' || propLower === 'backdrop-filter')
+            ? parseCssFilterFunctions(pair.value)
+            : null;
+        if (parsedFilter && parsedFilter.fns.length > 0) {
+          list.appendChild(createFilterGroupEl(el, pair.key.trim(), parsedFilter));
+        } else {
+          list.appendChild(createClassKvRow(el, pair.key, pair.value));
+        }
       }
-      el.replaceChildren(list);
+      el.replaceChildren(nameRow, list);
     }
 
     function collapseUserClassEl(el) {
       if (!el) return;
       const writableEl = getWritableEl();
       if (el === writableEl || el.classList.contains('writeable')) return;
+      if (userClassOverrideState && userClassOverrideState.pill === el) {
+        clearUserClassOverridePreview();
+      }
+      el.classList.remove('css-invalid');
+      delete el.dataset.invalidEscapeKey;
+      delete el.dataset.editMode;
+      delete el.dataset.editOriginalDisplayName;
       if (el.classList.contains('newclass')) {
         delete el.dataset.cssText;
         delete el.dataset.editSelector;
         delete el.dataset.editOriginalCss;
+        delete el.dataset.displayName;
         el.replaceChildren();
         return;
       }
@@ -575,7 +1917,458 @@
           : (el.textContent || '').trim();
       el.dataset.cssText = full;
       delete el.dataset.editSelector;
-      el.textContent = shortenClassCss(full);
+      el.textContent = getUserClassDisplayName(el, full);
+    }
+
+    function ensureMarginPreviewStyle() {
+      if (!marginPreviewStyle || !document.head.contains(marginPreviewStyle)) {
+        marginPreviewStyle = document.getElementById('margin-preview-style');
+        if (!marginPreviewStyle) {
+          marginPreviewStyle = document.createElement('style');
+          marginPreviewStyle.id = 'margin-preview-style';
+          document.head.appendChild(marginPreviewStyle);
+        }
+      }
+      return marginPreviewStyle;
+    }
+
+    function clearMarginEditPreview() {
+      booksContainer.querySelectorAll('.margin-edit-preview').forEach((el) => {
+        el.classList.remove('margin-edit-preview');
+      });
+      if (marginPreviewStyle) {
+        marginPreviewStyle.textContent = '';
+      }
+    }
+
+    function sizeMarginInput(inp) {
+      if (!inp) return;
+      const len = (inp.value || inp.placeholder || '').length;
+      inp.style.width = `${Math.max(3, Math.min(14, len + 1))}ch`;
+    }
+
+    function readMarginEditorValues(marginEl) {
+      if (!marginEl) return null;
+      const inputs = Array.from(marginEl.querySelectorAll('.margin-val-input'));
+      if (inputs.length === 0) return null;
+      return [0, 1, 2, 3].map((i) => (inputs[i] ? inputs[i].value.trim() : ''));
+    }
+
+    function applyMarginEditPreview(marginEl) {
+      if (!marginEditState || !marginEl) return;
+      const vals = readMarginEditorValues(marginEl);
+      if (!vals) return;
+      const css = buildMarginClassCss(vals, { mirrored: true });
+      const styleEl = ensureMarginPreviewStyle();
+      clearMarginEditPreview();
+      if (!css || !marginEditState.targets || marginEditState.targets.length === 0) {
+        return;
+      }
+      const importantCss = css.replace(/;(\s*)$/, ' !important;$1');
+      const compiled = compileUserClassCss('margin-edit-preview', importantCss);
+      styleEl.textContent = compiled || '';
+      for (const target of marginEditState.targets) {
+        if (target && booksContainer.contains(target)) {
+          target.classList.add('margin-edit-preview');
+        }
+      }
+    }
+
+    function getScopeMarginSummary(scopeEls) {
+      const marginPills = getMarginClassPills();
+      const appliedPills = [];
+      for (const pill of marginPills) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        const targetInfo = getClassTargetInfo(getUserClassFullCss(pill));
+        if (isClassAppliedToScope(cls, targetInfo, scopeEls)) {
+          appliedPills.push(pill);
+        }
+      }
+      if (appliedPills.length === 0) {
+        return {
+          active: false,
+          appliedPills: [],
+          values: ['0', '0', '0', '0'],
+          mirrored: true,
+        };
+      }
+      const parsed = appliedPills.map((p) => extractMarginBoxValues(getUserClassFullCss(p)));
+      const values = [0, 1, 2, 3].map((idx) => {
+        const first = parsed[0].values[idx];
+        return parsed.every((item) => item.values[idx] === first) ? first : '–';
+      });
+      return {
+        active: true,
+        appliedPills,
+        values,
+        mirrored: true,
+      };
+    }
+
+    function renderMarginClassDisplay(marginEl, summary) {
+      if (!marginEl) return;
+      const writableEl = getWritableEl();
+      if (marginEl === writableEl || marginEl.classList.contains('writeable')) return;
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'margin-class-name';
+      nameEl.textContent = 'margin';
+
+      const valsEl = document.createElement('div');
+      valsEl.className = 'margin-class-values';
+      const vals = (summary && summary.values) || ['0', '0', '0', '0'];
+      for (let i = 0; i < 4; i++) {
+        const chip = document.createElement('span');
+        chip.className = 'margin-val-chip';
+        chip.textContent = vals[i];
+        valsEl.appendChild(chip);
+      }
+
+      marginEl.dataset.marginValues = vals.join('\t');
+      marginEl.dataset.marginActive = summary && summary.active ? '1' : '0';
+      marginEl.replaceChildren(nameEl, valsEl);
+    }
+
+    function expandMarginClassEl(marginEl) {
+      if (!marginEl || !marginEl.classList.contains('marginclass')) return;
+      const scopeEls = getClassScopeElements();
+      const summary = getScopeMarginSummary(scopeEls);
+      const rawTargets =
+        typeof getEffectiveToggleTargets === 'function' ? getEffectiveToggleTargets() : [];
+      const targets = expandClassTargets(rawTargets, getClassTargetInfo('margin: 0;'));
+
+      marginEditState = {
+        targets,
+        originalValues: summary.values.slice(),
+        mirrored: true,
+        wasActive: summary.active,
+      };
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'margin-class-name';
+      nameEl.textContent = 'margin';
+
+      const fieldsEl = document.createElement('div');
+      fieldsEl.className = 'margin-edit-fields';
+
+      const initialVals = summary.active
+        ? summary.values.map((v) => (v === '–' ? '' : v))
+        : ['0', '0', '0', '0'];
+
+      const inputs = [];
+      for (let i = 0; i < 4; i++) {
+        const col = document.createElement('div');
+        col.className = 'margin-val-col';
+
+        const lbl = document.createElement('span');
+        lbl.className = 'margin-val-label';
+        lbl.textContent = MARGIN_FIELD_LABELS[i];
+
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'margin-val-input';
+        inp.value = initialVals[i];
+        inp.placeholder = '0';
+        inp.spellcheck = false;
+        inp.autocomplete = 'off';
+        inp.setAttribute('aria-label', MARGIN_FIELD_ARIA[i]);
+        sizeMarginInput(inp);
+
+        inp.addEventListener('focus', () => {
+          try {
+            inp.select();
+          } catch (_) {}
+        });
+
+        inp.addEventListener('paste', (e) => {
+          const text = e.clipboardData && e.clipboardData.getData('text/plain');
+          if (!text) return;
+          const parts = text.includes('\t')
+            ? text.split('\t').map((s) => s.trim())
+            : !text.includes('(') && /\s/.test(text.trim())
+              ? text.trim().split(/\s+/)
+              : null;
+          if (parts && parts.length > 1) {
+            e.preventDefault();
+            for (let offset = 0; offset < parts.length && i + offset < 4; offset++) {
+              inputs[i + offset].value = parts[offset];
+              sizeMarginInput(inputs[i + offset]);
+            }
+            const focusIdx = Math.min(3, i + parts.length - 1);
+            inputs[focusIdx].focus();
+            applyMarginEditPreview(marginEl);
+          }
+        });
+
+        inp.addEventListener('input', () => {
+          delete marginEl.dataset.invalidEscapeKey;
+          sizeMarginInput(inp);
+          validateMarginEditor(marginEl);
+          applyMarginEditPreview(marginEl);
+        });
+
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            const validation = validateMarginEditor(marginEl);
+            if (validation.isValid) {
+              finishEditingMarginClass(marginEl, { cancel: false });
+            }
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleClassEditorEscape(marginEl);
+            return;
+          }
+        });
+
+        inputs.push(inp);
+        col.append(lbl, inp);
+        fieldsEl.appendChild(col);
+      }
+
+      marginEl.classList.remove('css-invalid');
+      delete marginEl.dataset.invalidEscapeKey;
+      marginEl.contentEditable = 'false';
+      marginEl.replaceChildren(nameEl, fieldsEl);
+    }
+
+    function collapseMarginClassEl(marginEl) {
+      if (!marginEl || !marginEl.classList.contains('marginclass')) return;
+      const writableEl = getWritableEl();
+      if (marginEl === writableEl || marginEl.classList.contains('writeable')) return;
+      marginEl.classList.remove('css-invalid');
+      delete marginEl.dataset.invalidEscapeKey;
+      clearMarginEditPreview();
+      marginEditState = null;
+      renderMarginClassDisplay(marginEl, getScopeMarginSummary(getClassScopeElements()));
+    }
+
+    function ensureThresholdPreviewStyle() {
+      if (!thresholdPreviewStyle || !document.head.contains(thresholdPreviewStyle)) {
+        thresholdPreviewStyle = document.getElementById('threshold-preview-style');
+        if (!thresholdPreviewStyle) {
+          thresholdPreviewStyle = document.createElement('style');
+          thresholdPreviewStyle.id = 'threshold-preview-style';
+          document.head.appendChild(thresholdPreviewStyle);
+        }
+      }
+      return thresholdPreviewStyle;
+    }
+
+    function clearThresholdEditPreview() {
+      booksContainer.querySelectorAll('.threshold-edit-preview').forEach((el) => {
+        el.classList.remove('threshold-edit-preview');
+      });
+      if (thresholdPreviewStyle) {
+        thresholdPreviewStyle.textContent = '';
+      }
+      syncThresholdSvgFilters(userClassesStyle.textContent || '');
+    }
+
+    function readThresholdEditorValue(thresholdEl) {
+      if (!thresholdEl) return null;
+      const inp = thresholdEl.querySelector('.threshold-val-input');
+      if (!inp) return null;
+      return inp.value.trim();
+    }
+
+    function applyThresholdEditPreview(thresholdEl) {
+      if (!thresholdEditState || !thresholdEl) return;
+      const rawVal = readThresholdEditorValue(thresholdEl);
+      if (rawVal === null) return;
+      if (rawVal !== '' && !isValidThresholdInputString(rawVal)) return;
+      const styleEl = ensureThresholdPreviewStyle();
+      booksContainer.querySelectorAll('.threshold-edit-preview').forEach((el) => {
+        el.classList.remove('threshold-edit-preview');
+      });
+      if (!thresholdEditState.targets || thresholdEditState.targets.length === 0) {
+        styleEl.textContent = '';
+        return;
+      }
+      let importantCss = 'filter: none !important;';
+      if (rawVal !== '') {
+        const v = parseInt(rawVal, 10);
+        const id = `svg-threshold-${v}`;
+        importantCss = `--threshold: ${v};\nfilter: url(#${id}) !important;`;
+      }
+      const compiled = compileUserClassCss('threshold-edit-preview', importantCss) || '';
+      syncThresholdSvgFilters(`${userClassesStyle.textContent || ''}\n${compiled}`);
+      styleEl.textContent = compiled;
+      for (const target of thresholdEditState.targets) {
+        if (target && booksContainer.contains(target)) {
+          target.classList.add('threshold-edit-preview');
+        }
+      }
+    }
+
+    function getScopeThresholdSummary(scopeEls) {
+      const thresholdPills = getThresholdClassPills();
+      const appliedPills = [];
+      for (const pill of thresholdPills) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        const targetInfo = getClassTargetInfo(getUserClassFullCss(pill));
+        if (isClassAppliedToScope(cls, targetInfo, scopeEls)) {
+          appliedPills.push(pill);
+        }
+      }
+      if (appliedPills.length === 0) {
+        return {
+          active: false,
+          appliedPills: [],
+          value: String(THRESHOLD_DEFAULT_VALUE),
+        };
+      }
+      const parsed = appliedPills.map((p) => parseThresholdConfig(getUserClassFullCss(p)).value);
+      const first = parsed[0];
+      const allSame = parsed.every((v) => v === first);
+      return {
+        active: true,
+        appliedPills,
+        value: allSame ? String(first) : '–',
+      };
+    }
+
+    function renderThresholdClassDisplay(thresholdEl, summary) {
+      if (!thresholdEl) return;
+      const writableEl = getWritableEl();
+      if (thresholdEl === writableEl || thresholdEl.classList.contains('writeable')) return;
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'threshold-class-name';
+      nameEl.textContent = 'threshold';
+
+      const valsEl = document.createElement('div');
+      valsEl.className = 'threshold-class-values';
+      const val = (summary && summary.value) || String(THRESHOLD_DEFAULT_VALUE);
+      const chip = document.createElement('span');
+      chip.className = 'threshold-val-chip';
+      chip.textContent = val;
+      valsEl.appendChild(chip);
+
+      thresholdEl.dataset.thresholdValue = val;
+      thresholdEl.dataset.thresholdActive = summary && summary.active ? '1' : '0';
+      thresholdEl.replaceChildren(nameEl, valsEl);
+    }
+
+    function expandThresholdClassEl(thresholdEl) {
+      if (!thresholdEl || !thresholdEl.classList.contains('thresholdclass')) return;
+      const scopeEls = getClassScopeElements();
+      const summary = getScopeThresholdSummary(scopeEls);
+      const rawTargets =
+        typeof getEffectiveToggleTargets === 'function' ? getEffectiveToggleTargets() : [];
+      const targets = expandClassTargets(rawTargets, getClassTargetInfo(THRESHOLD_DEFAULT_CSS));
+
+      thresholdEditState = {
+        targets,
+        originalValue: summary.value,
+        wasActive: summary.active,
+        dirty: false,
+      };
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'threshold-class-name';
+      nameEl.textContent = 'threshold';
+
+      const fieldsEl = document.createElement('div');
+      fieldsEl.className = 'threshold-edit-fields';
+
+      const col = document.createElement('div');
+      col.className = 'threshold-val-col';
+
+      const initialVal = summary.active
+        ? summary.value === '–'
+          ? ''
+          : summary.value
+        : String(THRESHOLD_DEFAULT_VALUE);
+
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.inputMode = 'numeric';
+      inp.className = 'threshold-val-input';
+      inp.value = initialVal;
+      inp.placeholder = String(THRESHOLD_DEFAULT_VALUE);
+      inp.spellcheck = false;
+      inp.autocomplete = 'off';
+      inp.setAttribute('aria-label', 'Threshold value (0 to 256)');
+      sizeKvInput(inp, 3, 6);
+
+      inp.addEventListener('focus', () => {
+        try {
+          inp.select();
+        } catch (_) {}
+      });
+
+      inp.addEventListener('input', () => {
+        if (thresholdEditState) thresholdEditState.dirty = true;
+        delete thresholdEl.dataset.invalidEscapeKey;
+        sizeKvInput(inp, 3, 6);
+        validateThresholdEditor(thresholdEl);
+        applyThresholdEditPreview(thresholdEl);
+      });
+
+      inp.addEventListener('keydown', (e) => {
+        const mod = e.ctrlKey || e.metaKey || e.altKey;
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !mod) {
+          e.preventDefault();
+          e.stopPropagation();
+          const step = e.shiftKey ? 10 : 1;
+          const delta = e.key === 'ArrowUp' ? step : -step;
+          const trimmed = inp.value.trim();
+          const baseVal = /^-?\d+$/.test(trimmed)
+            ? parseInt(trimmed, 10)
+            : THRESHOLD_DEFAULT_VALUE;
+          const nextVal = clampThresholdValue(baseVal + delta, THRESHOLD_DEFAULT_VALUE);
+          inp.value = String(nextVal);
+          if (thresholdEditState) thresholdEditState.dirty = true;
+          delete thresholdEl.dataset.invalidEscapeKey;
+          sizeKvInput(inp, 3, 6);
+          validateThresholdEditor(thresholdEl);
+          applyThresholdEditPreview(thresholdEl);
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          const validation = validateThresholdEditor(thresholdEl);
+          if (validation.isValid) {
+            finishEditingThresholdClass(thresholdEl, { cancel: false });
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleClassEditorEscape(thresholdEl);
+        }
+      });
+
+      col.appendChild(inp);
+      fieldsEl.appendChild(col);
+
+      thresholdEl.classList.remove('css-invalid');
+      delete thresholdEl.dataset.invalidEscapeKey;
+      thresholdEl.contentEditable = 'false';
+      thresholdEl.replaceChildren(nameEl, fieldsEl);
+      if (initialVal !== '') {
+        applyThresholdEditPreview(thresholdEl);
+      }
+    }
+
+    function collapseThresholdClassEl(thresholdEl) {
+      if (!thresholdEl || !thresholdEl.classList.contains('thresholdclass')) return;
+      const writableEl = getWritableEl();
+      if (thresholdEl === writableEl || thresholdEl.classList.contains('writeable')) return;
+      thresholdEl.classList.remove('css-invalid');
+      delete thresholdEl.dataset.invalidEscapeKey;
+      clearThresholdEditPreview();
+      thresholdEditState = null;
+      renderThresholdClassDisplay(thresholdEl, getScopeThresholdSummary(getClassScopeElements()));
     }
 
     function getClassTargetInfoForName(cls) {
@@ -760,14 +2553,6 @@
       }
     }
 
-    function getCurrentViewLevel() {
-      if (isBookMode()) return 0;
-      if (isGroupMode()) return 1;
-      if (typeof isSpreadMode === 'function' && isSpreadMode()) return 2;
-      if (typeof isPageMode === 'function' && isPageMode()) return 2;
-      return 2;
-    }
-
     function getClassScopeElements() {
       if (isOverlayOpen()) return [];
       if (typeof getCurrentScopeElements === 'function') {
@@ -799,7 +2584,16 @@
     }
 
     function getVisibleUserClassElements() {
-      return getUserClassElements().filter((el) => !el.classList.contains('class-out-of-scope'));
+      return getUserClassElements().filter(
+        (el) =>
+          !el.classList.contains('class-out-of-scope') &&
+          !el.classList.contains('margin-backed-hidden') &&
+          !el.classList.contains('threshold-backed-hidden')
+      );
+    }
+
+    function isPageSpreadApplied(page) {
+      return Boolean(page && page.querySelector(':scope > img.spread-left, :scope > img.spread-right'));
     }
 
     function isSpreadAppliedToElement(el) {
@@ -841,73 +2635,21 @@
       return count;
     }
 
+    function countSpreadPopularity(allBooks) {
+      if (!allBooks || allBooks.length === 0) return 0;
+      let count = 0;
+      for (const bookEl of allBooks) {
+        for (const page of getBookPages(bookEl)) {
+          if (isPageSpreadApplied(page)) count++;
+        }
+      }
+      return count;
+    }
+
     function syncClassGroupsUI() {
-      const writableEl = getWritableEl();
-      const isEditingInDrawer = Boolean(writableEl && classesContainer.contains(writableEl));
-
       classesContainer.querySelectorAll(':scope > .class-group-header').forEach((h) => h.remove());
-      if (spreadBtn) {
-        const spreadColor = getSpreadClassColor();
-        spreadBtn.dataset.classColor = spreadColor;
-        if (spreadBtn.style && typeof spreadBtn.style.setProperty === 'function') {
-          spreadBtn.style.setProperty('--class-color', spreadColor);
-        }
-      }
-
-      const pills = getUserClassElements();
-      if (pills.length === 0) {
-        ensureNewClass();
-        return;
-      }
-
-      const allBooks =
-        typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
-
-      if (!isEditingInDrawer) {
-        const pillMeta = pills.map((pill, idx) => {
-          const cls = pill.dataset.className;
-          const fullCss = getUserClassFullCss(pill);
-          const targetInfo = getClassTargetInfo(fullCss);
-          const displayLabel = shortenClassCss(fullCss) || fullCss;
-          const popularity = countClassPopularity(cls, targetInfo, allBooks);
-          return {
-            pill,
-            idx,
-            popularity,
-            displayLabel: String(displayLabel || '').trim(),
-            fullCss: String(fullCss || '').trim(),
-          };
-        });
-        pillMeta.sort((a, b) => {
-          if (b.popularity !== a.popularity) return b.popularity - a.popularity;
-          const cmp = a.displayLabel.localeCompare(b.displayLabel, undefined, {
-            sensitivity: 'base',
-            numeric: true,
-          });
-          if (cmp !== 0) return cmp;
-          const fullCmp = a.fullCss.localeCompare(b.fullCss, undefined, {
-            sensitivity: 'base',
-            numeric: true,
-          });
-          if (fullCmp !== 0) return fullCmp;
-          return a.idx - b.idx;
-        });
-        const newCls = getNewClassElement();
-        for (const item of pillMeta) {
-          if (newCls) newCls.before(item.pill);
-          else classesContainer.appendChild(item.pill);
-        }
-      }
-
-      const orderedPills = getUserClassElements();
-      orderedPills.forEach((pill, i) => {
-        const color = getClassColorForIndex(i + 1);
-        pill.dataset.classColor = color;
-        if (pill.style && typeof pill.style.setProperty === 'function') {
-          pill.style.setProperty('--class-color', color);
-        }
-      });
-
+      ensureMarginClass();
+      ensureThresholdClass();
       ensureNewClass();
     }
 
@@ -937,24 +2679,342 @@
       return result;
     }
 
+    function clearClassMatchHighlights() {
+      booksContainer.querySelectorAll('.class-match-highlight').forEach((el) => {
+        el.classList.remove('class-match-highlight');
+        el.style.removeProperty('--class-ring-shadow');
+      });
+      classesContainer
+        .querySelectorAll('.class-color-active, [style*="--class-color"]')
+        .forEach((el) => {
+          el.classList.remove('class-color-active');
+          el.style.removeProperty('--class-color');
+        });
+    }
+
+    function syncClassMatchHighlights(popularityByKey = null) {
+      clearClassMatchHighlights();
+      const showOutlines = Boolean(showAllClasses && !isOverlayOpen());
+      document.body.classList.toggle('view-classes-open', showOutlines);
+      if (!showOutlines) return;
+
+      const elementKeys = new Map();
+      const matchedKeys = new Set();
+      const keyViewCount = new Map();
+      const addKey = (el, key) => {
+        if (!el || !key) return;
+        matchedKeys.add(key);
+        let list = elementKeys.get(el);
+        if (!list) {
+          list = [];
+          elementKeys.set(el, list);
+        }
+        if (!list.includes(key)) {
+          list.push(key);
+          keyViewCount.set(key, (keyViewCount.get(key) || 0) + 1);
+        }
+      };
+
+      const classEntries = [];
+      for (const pill of getUserClassElements()) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        const css = getUserClassFullCss(pill);
+        const key = isMarginPositionClassCss(css)
+          ? '__margin__'
+          : isThresholdCss(css)
+            ? '__threshold__'
+            : cls;
+        classEntries.push({
+          cls,
+          key,
+          targetInfo: getClassTargetInfo(css),
+        });
+      }
+
+      const inBookMode = document.body.classList.contains('mode-book');
+
+      const highlightBookHierarchy = (bookEl, cls, targetInfo, key) => {
+        if (!bookEl || !cls) return;
+        if (getEffectiveClassState(bookEl, cls) && !hasDescendantClassMarks(bookEl, cls, targetInfo)) {
+          addKey(bookEl, key);
+          return;
+        }
+        for (const sig of getRealSignatures(bookEl)) {
+          if (sig.classList.contains('pending-new-sig')) continue;
+          if (
+            isGroupedSignature(sig) &&
+            getEffectiveClassState(sig, cls) &&
+            !hasDescendantClassMarks(sig, cls, targetInfo)
+          ) {
+            addKey(sig, key);
+            continue;
+          }
+          for (const page of getRealPages(sig)) {
+            if (doesClassApplyToElement(page, cls, targetInfo)) {
+              addKey(page, key);
+            }
+          }
+        }
+      };
+
+      if (inBookMode) {
+        const visibleBooks = getVisibleBooks();
+        for (const bookEl of visibleBooks) {
+          if (bookEl.classList.contains('pending-new-book')) continue;
+          const pages = getBookPages(bookEl);
+          if (pages.length > 0) {
+            const spreadPages = pages.filter(isPageSpreadApplied);
+            if (spreadPages.length === pages.length) {
+              addKey(bookEl, '__spread__');
+            } else {
+              for (const p of spreadPages) addKey(p, '__spread__');
+            }
+          }
+          for (const entry of classEntries) {
+            highlightBookHierarchy(bookEl, entry.cls, entry.targetInfo, entry.key);
+          }
+        }
+      } else {
+        const curBook = getCurrentBook();
+        if (curBook) {
+          const pages = getBookPages(curBook);
+          for (const page of pages) {
+            if (isPageSpreadApplied(page)) {
+              addKey(page, '__spread__');
+            }
+            const children = getPageEditableChildren(page);
+            for (const entry of classEntries) {
+              const maxLvl = entry.targetInfo ? entry.targetInfo.maxLevel : 3;
+              if (maxLvl <= 2) {
+                if (doesClassApplyToElement(page, entry.cls, entry.targetInfo)) {
+                  addKey(page, entry.key);
+                }
+              } else if (children.length > 0) {
+                for (const child of children) {
+                  if (doesClassApplyToElement(child, entry.cls, entry.targetInfo)) {
+                    addKey(child, entry.key);
+                  }
+                }
+              } else if (getEffectiveClassState(page, entry.cls)) {
+                addKey(page, entry.key);
+              }
+            }
+          }
+        }
+      }
+
+      const keyToColor = new Map();
+      const orderedButtons = Array.from(
+        classesContainer.querySelectorAll(
+          ':scope > .spreadtoggle, :scope > .marginclass, :scope > .thresholdclass, :scope > .userclass'
+        )
+      );
+      const matchedCandidates = [];
+      const seenCandidateKeys = new Set();
+      orderedButtons.forEach((btn, orderIdx) => {
+        let key = '';
+        if (btn === spreadBtn || btn.classList.contains('spreadtoggle')) {
+          key = '__spread__';
+        } else if (btn.classList.contains('marginclass')) {
+          key = '__margin__';
+        } else if (btn.classList.contains('thresholdclass')) {
+          key = '__threshold__';
+        } else if (
+          btn.classList.contains('userclass') &&
+          !btn.classList.contains('margin-backed-hidden') &&
+          !btn.classList.contains('threshold-backed-hidden')
+        ) {
+          key = btn.dataset.className || '';
+        }
+        if (!key || !matchedKeys.has(key) || seenCandidateKeys.has(key)) return;
+        seenCandidateKeys.add(key);
+        const pop =
+          popularityByKey && popularityByKey.has(key)
+            ? popularityByKey.get(key)
+            : keyViewCount.get(key) || 0;
+        matchedCandidates.push({
+          btn,
+          key,
+          popularity: pop,
+          viewCount: keyViewCount.get(key) || 0,
+          orderIdx,
+        });
+      });
+
+      matchedCandidates.sort((a, b) => {
+        if (b.popularity !== a.popularity) return b.popularity - a.popularity;
+        if (b.viewCount !== a.viewCount) return b.viewCount - a.viewCount;
+        return a.orderIdx - b.orderIdx;
+      });
+
+      matchedCandidates.forEach(({ btn, key }, paletteIdx) => {
+        const color = CLASS_COLOR_PALETTE[paletteIdx % CLASS_COLOR_PALETTE.length];
+        keyToColor.set(key, color);
+        btn.classList.add('class-color-active');
+        btn.style.setProperty('--class-color', color);
+      });
+
+      const minOffset = 2;
+      const ringWidth = 2;
+      const ringGap = inBookMode ? 1.5 : 2;
+      const getDepth = (el) => {
+        let d = 0;
+        let cur = el;
+        while (cur && cur !== booksContainer) {
+          d++;
+          cur = cur.parentElement;
+        }
+        return d;
+      };
+
+      const entries = Array.from(elementKeys.entries())
+        .map(([el, keys]) => ({
+          el,
+          colors: keys.map((k) => keyToColor.get(k)).filter(Boolean),
+          depth: getDepth(el),
+        }))
+        .filter((item) => item.colors.length > 0)
+        .sort((a, b) => b.depth - a.depth);
+
+      const extentByEl = new Map();
+      for (const { el, colors } of entries) {
+        let maxDescExtent = 0;
+        for (const [otherEl, otherExtent] of extentByEl.entries()) {
+          if (otherEl !== el && el.contains(otherEl) && otherExtent > maxDescExtent) {
+            maxDescExtent = otherExtent;
+          }
+        }
+        const baseOffset = maxDescExtent > 0 ? maxDescExtent + ringGap : minOffset;
+        const shadows = [];
+        let cursor = baseOffset;
+        for (let idx = 0; idx < colors.length; idx++) {
+          shadows.push(`0 0 0 ${cursor}px Canvas`);
+          cursor += ringWidth;
+          shadows.push(`0 0 0 ${cursor}px ${colors[idx]}`);
+          if (idx < colors.length - 1) {
+            cursor += ringGap;
+          }
+        }
+        extentByEl.set(el, cursor);
+        el.classList.add('class-match-highlight');
+        el.style.setProperty('--class-ring-shadow', shadows.join(', '));
+      }
+    }
+
+    function getCurrentViewScopeInfo() {
+      const clsList = document.body.classList;
+      if (clsList.contains('mode-book')) {
+        return {
+          viewKey: 'book',
+          viewScopeEls: getVisibleBooks(),
+        };
+      }
+      const mode = clsList.contains('mode-page') ? 'page' : 'spread';
+      const curBook = getCurrentBook();
+      const bookKey = curBook
+        ? curBook.dataset.bookId ||
+          curBook.dataset.bookTitle ||
+          String(getVisibleBooks().indexOf(curBook))
+        : '';
+      return {
+        viewKey: `${mode}:${bookKey}`,
+        viewScopeEls: curBook ? [curBook] : [],
+      };
+    }
+
     function syncUserClassUnusedState() {
       syncClassGroupsUI();
 
       const scopeEls = getClassScopeElements();
-      const siblingScopeEls = getClassScopeWithSiblings(scopeEls);
+      const { viewKey, viewScopeEls } = getCurrentViewScopeInfo();
       const selectedSet = new Set(getSelectedEls());
       const writableEl = getWritableEl();
-      const inClassMode = isClassMode();
+      const isEditingInDrawer = Boolean(writableEl && classesContainer.contains(writableEl));
+      const allBooks =
+        typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+
+      const sortableItems = [];
 
       if (spreadBtn) {
         const spreadApplies = isSpreadAppliedToScope(scopeEls);
-        const spreadAppliesToSiblings = spreadApplies || isSpreadAppliedToScope(siblingScopeEls);
+        const spreadAppliesInView = spreadApplies || isSpreadAppliedToScope(viewScopeEls);
         spreadBtn.classList.toggle('class-unapplied', !spreadApplies);
-        const showSpread = inClassMode || spreadAppliesToSiblings;
+        const showSpread = showAllClasses || spreadAppliesInView;
         spreadBtn.classList.toggle('class-out-of-scope', !showSpread);
+        sortableItems.push({
+          el: spreadBtn,
+          inView: spreadAppliesInView,
+          hidden: false,
+          popularity: countSpreadPopularity(allBooks),
+          displayLabel: 'spread',
+          fullCss: 'spread',
+          idx: -2,
+        });
       }
 
-      for (const el of getUserClassElements()) {
+      const marginEl = ensureMarginClass();
+      if (marginEl) {
+        const marginSummary = getScopeMarginSummary(scopeEls);
+        const viewMarginActive =
+          marginSummary.active || getScopeMarginSummary(viewScopeEls).active;
+        const isEditingMargin = marginEl === writableEl || marginEl.classList.contains('writeable');
+        marginEl.classList.toggle('class-unapplied', !marginSummary.active);
+        const showMargin = showAllClasses || isEditingMargin || viewMarginActive;
+        marginEl.classList.toggle('class-out-of-scope', !showMargin);
+        renderMarginClassDisplay(marginEl, marginSummary);
+        let marginPop = 0;
+        for (const mp of getMarginClassPills()) {
+          const mCls = mp.dataset.className;
+          if (!mCls) continue;
+          marginPop += countClassPopularity(mCls, getClassTargetInfo(getUserClassFullCss(mp)), allBooks);
+        }
+        sortableItems.push({
+          el: marginEl,
+          inView: viewMarginActive,
+          hidden: false,
+          popularity: marginPop,
+          displayLabel: 'margin',
+          fullCss: 'margin',
+          idx: -1,
+        });
+      }
+
+      const thresholdEl = ensureThresholdClass();
+      if (thresholdEl) {
+        const thresholdSummary = getScopeThresholdSummary(scopeEls);
+        const viewThresholdActive =
+          thresholdSummary.active || getScopeThresholdSummary(viewScopeEls).active;
+        const isEditingThreshold =
+          thresholdEl === writableEl || thresholdEl.classList.contains('writeable');
+        thresholdEl.classList.toggle('class-unapplied', !thresholdSummary.active);
+        const showThreshold = showAllClasses || isEditingThreshold || viewThresholdActive;
+        thresholdEl.classList.toggle('class-out-of-scope', !showThreshold);
+        renderThresholdClassDisplay(thresholdEl, thresholdSummary);
+        let thresholdPop = 0;
+        for (const tp of getThresholdClassPills()) {
+          const tCls = tp.dataset.className;
+          if (!tCls) continue;
+          thresholdPop += countClassPopularity(
+            tCls,
+            getClassTargetInfo(getUserClassFullCss(tp)),
+            allBooks
+          );
+        }
+        sortableItems.push({
+          el: thresholdEl,
+          inView: viewThresholdActive,
+          hidden: false,
+          popularity: thresholdPop,
+          displayLabel: 'threshold',
+          fullCss: 'threshold',
+          idx: -0.5,
+        });
+      }
+
+      const pills = getUserClassElements();
+      const sigParts = ['__spread__', '__margin__', '__threshold__'];
+      pills.forEach((el, idx) => {
         const cls = el.dataset.className;
         const css = getUserClassFullCss(el);
         const targetInfo = getClassTargetInfo(css);
@@ -965,236 +3025,93 @@
         );
         el.classList.toggle('unused', !isUsedAnywhere);
         const isEditing = el === writableEl || el.classList.contains('writeable');
+        const isMarginBacked = !isEditing && isMarginPositionClassCss(css);
+        const isThresholdBacked = !isEditing && !isMarginBacked && isThresholdCss(css);
+        el.classList.toggle('margin-backed-hidden', isMarginBacked);
+        el.classList.toggle('threshold-backed-hidden', isThresholdBacked);
+        if (isMarginBacked || isThresholdBacked) {
+          el.classList.add('class-out-of-scope');
+          sortableItems.push({
+            el,
+            inView: false,
+            hidden: true,
+            popularity: -1,
+            displayLabel: '',
+            fullCss: css,
+            idx,
+          });
+          return;
+        }
+        if (cls) sigParts.push(cls);
         const isSelected = selectedSet.has(el);
-        const isActive = Boolean(activeClassName && cls === activeClassName);
         const appliesToCurrent = isClassAppliedToScope(cls, targetInfo, scopeEls);
-        const appliesToSiblings =
-          appliesToCurrent || isClassAppliedToScope(cls, targetInfo, siblingScopeEls);
+        const appliesInView =
+          appliesToCurrent || isClassAppliedToScope(cls, targetInfo, viewScopeEls);
         el.classList.toggle('class-unapplied', !appliesToCurrent);
-        const inScope = inClassMode || isEditing || isSelected || isActive || appliesToSiblings;
+        const inScope = showAllClasses || isEditing || isSelected || appliesInView;
         el.classList.toggle('class-out-of-scope', !inScope);
-      }
-    }
-
-    function addRingColor(colorMap, el, color) {
-      if (!el || !color) return;
-      let list = colorMap.get(el);
-      if (!list) {
-        list = [];
-        colorMap.set(el, list);
-      }
-      if (!list.includes(color)) {
-        list.push(color);
-      }
-    }
-
-    function markAppliedCascadeInBook(bookEl, cls, targetInfo, color, colorMap) {
-      if (!bookEl || !cls) return;
-      const notCls = getNotClassName(cls);
-      const maxLevel = targetInfo ? targetInfo.maxLevel : 3;
-      const viewLevel = getCurrentViewLevel();
-
-      const bookOn = bookEl.classList.contains(cls);
-      if (bookOn && viewLevel <= 0) {
-        addRingColor(colorMap, bookEl, color);
-        return;
-      }
-      if (maxLevel < 1) return;
-
-      const sigs = getRealSignatures(bookEl).filter((s) => !s.classList.contains('pending-new-sig'));
-      for (const sig of sigs) {
-        const isGrouped = isGroupedSignature(sig);
-        let sigOn = bookOn;
-        if (sig.classList.contains(cls)) sigOn = true;
-        else if (sig.classList.contains(notCls)) sigOn = false;
-
-        if (isGrouped && sigOn && viewLevel <= 1) {
-          addRingColor(colorMap, sig, color);
-          continue;
-        }
-        if (maxLevel < 2) continue;
-
-        const pages = getRealPages(sig);
-        for (const page of pages) {
-          let pageOn = sigOn;
-          if (page.classList.contains(cls)) pageOn = true;
-          else if (page.classList.contains(notCls)) pageOn = false;
-
-          if (pageOn && viewLevel <= 2) {
-            addRingColor(colorMap, page, color);
-            continue;
-          }
-          if (maxLevel < 3) continue;
-
-          for (const child of Array.from(page.children)) {
-            const isSub = child.tagName === 'IMG' || (child.matches && child.matches(INPUT_SELECTOR));
-            if (!isSub) continue;
-            if (!nodeMatchesClassTarget(child, targetInfo)) continue;
-            let childOn = pageOn;
-            if (child.classList.contains(cls)) childOn = true;
-            else if (child.classList.contains(notCls)) childOn = false;
-            if (childOn) {
-              addRingColor(colorMap, child, color);
-            }
-          }
-        }
-      }
-    }
-
-    function isPageSpreadApplied(page) {
-      return Boolean(page && page.querySelector(':scope > img.spread-left, :scope > img.spread-right'));
-    }
-
-    function markAppliedSpreadInBook(bookEl, color, colorMap) {
-      if (!bookEl) return;
-      const viewLevel = getCurrentViewLevel();
-      const allPages = getBookPages(bookEl);
-      if (allPages.length > 0 && allPages.every(isPageSpreadApplied) && viewLevel <= 0) {
-        addRingColor(colorMap, bookEl, color);
-        return;
-      }
-
-      const sigs = getRealSignatures(bookEl).filter((s) => !s.classList.contains('pending-new-sig'));
-      for (const sig of sigs) {
-        const pages = getRealPages(sig);
-        if (
-          isGroupedSignature(sig) &&
-          viewLevel <= 1 &&
-          pages.length > 0 &&
-          pages.every(isPageSpreadApplied)
-        ) {
-          addRingColor(colorMap, sig, color);
-          continue;
-        }
-        for (const page of pages) {
-          if (isPageSpreadApplied(page)) {
-            addRingColor(colorMap, page, color);
-          }
-        }
-      }
-    }
-
-    function buildRingShadow(colors, stepPx) {
-      if (!colors || colors.length === 0) return 'none';
-      return colors
-        .map((c, idx) => `0 0 0 ${(idx + 1) * stepPx}px ${c}`)
-        .join(', ');
-    }
-
-    function clearAppliedClassHighlights() {
-      booksContainer
-        .querySelectorAll('.class-match-highlight, .class-mode-applied, [data-class-spread-join]')
-        .forEach((el) => {
-          el.classList.remove('class-match-highlight', 'class-mode-applied');
-          if (el.dataset && el.dataset.classSpreadJoin) {
-            delete el.dataset.classSpreadJoin;
-          }
-          if (el.style && typeof el.style.removeProperty === 'function') {
-            el.style.removeProperty('--class-ring-outer');
-            el.style.removeProperty('--class-ring-inner');
-            el.style.removeProperty('--class-ring-compact');
-          }
+        const displayLabel = getUserClassDisplayName(el, css);
+        sortableItems.push({
+          el,
+          inView: appliesInView,
+          hidden: false,
+          popularity: countClassPopularity(cls, targetInfo, allBooks),
+          displayLabel: String(displayLabel || '').trim(),
+          fullCss: String(css || '').trim(),
+          idx,
         });
-    }
+      });
 
-    function applyColorMapHighlights(colorMap, roots) {
-      for (const [el, colors] of colorMap.entries()) {
-        if (!el || !colors || colors.length === 0) continue;
-        el.classList.add('class-mode-applied');
-        if (el.style && typeof el.style.setProperty === 'function') {
-          el.style.setProperty('--class-ring-outer', buildRingShadow(colors, 2));
-          el.style.setProperty('--class-ring-inner', buildRingShadow(colors, 1.5));
-          el.style.setProperty('--class-ring-compact', buildRingShadow(colors, 1));
+      const classSignature = sigParts.sort().join('|');
+      const needsArrange =
+        !isEditingInDrawer &&
+        sortableItems.length > 0 &&
+        (viewKey !== lockedViewOrderKey || classSignature !== lockedClassSignature);
+
+      if (needsArrange) {
+        sortableItems.sort((a, b) => {
+          if (a.hidden !== b.hidden) return a.hidden ? 1 : -1;
+          if (a.inView !== b.inView) return a.inView ? -1 : 1;
+          if (b.popularity !== a.popularity) return b.popularity - a.popularity;
+          const cmp = a.displayLabel.localeCompare(b.displayLabel, undefined, {
+            sensitivity: 'base',
+            numeric: true,
+          });
+          if (cmp !== 0) return cmp;
+          const fullCmp = a.fullCss.localeCompare(b.fullCss, undefined, {
+            sensitivity: 'base',
+            numeric: true,
+          });
+          if (fullCmp !== 0) return fullCmp;
+          return a.idx - b.idx;
+        });
+        const newCls = getNewClassElement();
+        for (const item of sortableItems) {
+          if (newCls) newCls.before(item.el);
+          else classesContainer.appendChild(item.el);
         }
+        ensureNewClass();
+        lockedViewOrderKey = viewKey;
+        lockedClassSignature = classSignature;
       }
 
-      if (typeof isSpreadMode === 'function' && isSpreadMode()) {
-        for (const bookEl of roots) {
-          const spreads = getVisualSpreads(bookEl);
-          for (const pair of spreads) {
-            if (pair.length < 2) continue;
-            const [left, right] = pair;
-            const leftColors = colorMap.get(left);
-            const rightColors = colorMap.get(right);
-            if (
-              leftColors &&
-              rightColors &&
-              leftColors.length === rightColors.length &&
-              leftColors.every((c, idx) => c === rightColors[idx])
-            ) {
-              if (left.dataset) left.dataset.classSpreadJoin = 'left';
-              if (right.dataset) right.dataset.classSpreadJoin = 'right';
-            }
-          }
+      const popularityByKey = new Map();
+      for (const item of sortableItems) {
+        if (item.hidden) continue;
+        let key = '';
+        if (item.el === spreadBtn || item.el.classList.contains('spreadtoggle')) {
+          key = '__spread__';
+        } else if (item.el.classList.contains('marginclass')) {
+          key = '__margin__';
+        } else if (item.el.classList.contains('thresholdclass')) {
+          key = '__threshold__';
+        } else if (item.el.classList.contains('userclass')) {
+          key = item.el.dataset.className || '';
         }
-      }
-    }
-
-    function syncClassMatchHighlights() {
-      clearAppliedClassHighlights();
-      if (isOverlayOpen()) return;
-
-      const roots = isBookMode() ? getVisibleBooks() : [getCurrentBook()].filter(Boolean);
-      const colorMap = new Map();
-      const activeCls = getActiveClassName();
-
-      if (activeCls === ALL_CLASSES_MODE) {
-        const spreadColor = getSpreadClassColor();
-        for (const bookEl of roots) {
-          markAppliedSpreadInBook(bookEl, spreadColor, colorMap);
-        }
-        for (const pill of getUserClassElements()) {
-          const cls = pill.dataset && pill.dataset.className;
-          if (!cls) continue;
-          const targetInfo = getClassTargetInfo(getUserClassFullCss(pill));
-          const color = getClassColorByName(cls);
-          for (const bookEl of roots) {
-            markAppliedCascadeInBook(bookEl, cls, targetInfo, color, colorMap);
-          }
-        }
-        applyColorMapHighlights(colorMap, roots);
-        return;
+        if (key) popularityByKey.set(key, item.popularity || 0);
       }
 
-      if (activeCls === SPREAD_CLASS_MODE) {
-        const spreadColor = getSpreadClassColor();
-        for (const bookEl of roots) {
-          markAppliedSpreadInBook(bookEl, spreadColor, colorMap);
-        }
-        applyColorMapHighlights(colorMap, roots);
-        return;
-      }
-
-      if (activeCls === NEW_CLASS_MODE) {
-        return;
-      }
-
-      if (activeCls) {
-        const targetInfo = getClassTargetInfoForName(activeCls);
-        const color = getClassColorByName(activeCls);
-        for (const bookEl of roots) {
-          markAppliedCascadeInBook(bookEl, activeCls, targetInfo, color, colorMap);
-        }
-        applyColorMapHighlights(colorMap, roots);
-        return;
-      }
-
-      // If editing a class outside explicit class mode, still preview its cascade
-      const writableEl = getWritableEl();
-      if (
-        writableEl &&
-        writableEl.classList.contains('userclass') &&
-        classesContainer.contains(writableEl) &&
-        writableEl.dataset.className
-      ) {
-        const cls = writableEl.dataset.className;
-        const targetInfo = getClassTargetInfoForName(cls);
-        const color = getClassColorByName(cls);
-        for (const bookEl of roots) {
-          markAppliedCascadeInBook(bookEl, cls, targetInfo, color, colorMap);
-        }
-        applyColorMapHighlights(colorMap, roots);
-      }
+      syncClassMatchHighlights(popularityByKey);
     }
 
     const PROTECTED_BOOK_SCOPE = ':is(.published, .private)';
@@ -1231,8 +3148,9 @@
         if (bookEl && !isClassUsedInBook(bookEl, cls)) continue;
         const isEditing = el === writableEl || el.classList.contains('writeable');
         const hasOrig = typeof el.dataset.editOriginalCss === 'string';
+        const isOverrideEditing = Boolean(userClassOverrideState && userClassOverrideState.pill === el);
         const rawCss =
-          isEditing && hasOrig && isClassUsedByProtectedBook(cls)
+          isEditing && hasOrig && (isOverrideEditing || isClassUsedByProtectedBook(cls))
             ? el.dataset.editOriginalCss.trim()
             : getUserClassFullCss(el);
         if (rawCss) {
@@ -1243,24 +3161,158 @@
       return rules.join('\n\n');
     }
 
+    function syncPageNumberBounds() {
+      const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      if (!allBooks || allBooks.length === 0) return;
+
+      const pnEntries = [];
+      for (const pill of getUserClassElements()) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        const css = getUserClassFullCss(pill);
+        if (cls === PAGE_NUMBER_CLASS || isPageNumberCss(css)) {
+          const cfg = parsePageNumberConfig(css);
+          pnEntries.push({ cls, start: cfg.start, stop: cfg.stop });
+        }
+      }
+
+      for (const bookEl of allBooks) {
+        const pages = getBookPages(bookEl);
+        const total = pages.length;
+        for (let i = 0; i < total; i++) {
+          const p = pages[i];
+          let hasAnyPn = false;
+          let hasInRangePn = false;
+          for (const entry of pnEntries) {
+            if (!getEffectiveClassState(p, entry.cls)) continue;
+            hasAnyPn = true;
+            const outOfRange =
+              (entry.start > 0 && i < entry.start) ||
+              (entry.stop > 0 && i >= total - entry.stop);
+            if (!outOfRange) {
+              hasInRangePn = true;
+              break;
+            }
+          }
+          p.classList.toggle('page-number-out-of-range', hasAnyPn && !hasInRangePn);
+        }
+      }
+    }
+
+    function syncThresholdSvgFilters(compiledCss) {
+      if (typeof document === 'undefined' || !document.body) return;
+      const raw = String(compiledCss || '');
+      const values = new Set();
+      const re = /svg-threshold-(\d+)/g;
+      let match;
+      while ((match = re.exec(raw))) {
+        const n = parseInt(match[1], 10);
+        if (Number.isFinite(n) && n >= THRESHOLD_MIN && n <= THRESHOLD_MAX) {
+          values.add(n);
+        }
+      }
+      let svg = document.getElementById('threshold-svg-filters');
+      if (values.size === 0) {
+        if (svg) svg.remove();
+        return;
+      }
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      if (!svg) {
+        svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('id', 'threshold-svg-filters');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('width', '0');
+        svg.setAttribute('height', '0');
+        document.body.appendChild(svg);
+      }
+      const wantedIds = new Set();
+      for (const v of values) {
+        const id = `svg-threshold-${v}`;
+        wantedIds.add(id);
+        if (svg.querySelector(`#${id}`)) continue;
+        const filter = document.createElementNS(SVG_NS, 'filter');
+        filter.setAttribute('id', id);
+        filter.setAttribute('x', '0%');
+        filter.setAttribute('y', '0%');
+        filter.setAttribute('width', '100%');
+        filter.setAttribute('height', '100%');
+        filter.setAttribute('color-interpolation-filters', 'sRGB');
+
+        const sat = document.createElementNS(SVG_NS, 'feColorMatrix');
+        sat.setAttribute('type', 'saturate');
+        sat.setAttribute('values', '0');
+
+        const transfer = document.createElementNS(SVG_NS, 'feComponentTransfer');
+        const table = buildThresholdTableValues(v);
+        for (const tag of ['feFuncR', 'feFuncG', 'feFuncB']) {
+          const fn = document.createElementNS(SVG_NS, tag);
+          fn.setAttribute('type', 'discrete');
+          fn.setAttribute('tableValues', table);
+          transfer.appendChild(fn);
+        }
+        filter.append(sat, transfer);
+        svg.appendChild(filter);
+      }
+      Array.from(svg.children).forEach((child) => {
+        if (!wantedIds.has(child.id)) child.remove();
+      });
+    }
+
+    function pruneUnusedUserClasses() {
+      const writableEl = getWritableEl();
+      const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      let removedAny = false;
+      for (const pill of getUserClassElements()) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        if (cls === PAGE_NUMBER_CLASS) continue;
+        if (pill === writableEl || pill.classList.contains('writeable')) continue;
+        const escCls = CSS.escape(cls);
+        const isAppliedAnywhere = allBooks.some(
+          (b) => b.classList.contains(cls) || Boolean(b.querySelector(`.${escCls}`))
+        );
+        if (!isAppliedAnywhere) {
+          const notCls = getNotClassName(cls);
+          if (notCls) {
+            const escNot = CSS.escape(notCls);
+            for (const b of allBooks) {
+              if (isProtectedBook(b)) continue;
+              b.classList.remove(notCls);
+              b.querySelectorAll(`.${escNot}`).forEach((node) => node.classList.remove(notCls));
+            }
+          }
+          pill.remove();
+          removedAny = true;
+        }
+      }
+      if (removedAny) {
+        lockedClassSignature = '';
+      }
+      return removedAny;
+    }
+
     function syncUserClassStyles() {
+      pruneUnusedUserClasses();
       const writableEl = getWritableEl();
       const rules = [];
       for (const el of getUserClassElements()) {
         const cls = el.dataset.className;
         const isEditing = el === writableEl || el.classList.contains('writeable');
-        if (isEditing) {
+        const isOverrideEditing = Boolean(userClassOverrideState && userClassOverrideState.pill === el);
+        if (isEditing && !isOverrideEditing) {
           el.dataset.cssText = readUserClassEditorCss(el);
         } else if (typeof el.dataset.cssText !== 'string') {
           el.dataset.cssText = readEditableCssText(el);
-          el.textContent = shortenClassCss(el.dataset.cssText);
-        } else {
-          el.textContent = shortenClassCss(el.dataset.cssText);
+          el.textContent = getUserClassDisplayName(el, el.dataset.cssText);
+        } else if (!isEditing) {
+          el.textContent = getUserClassDisplayName(el, el.dataset.cssText);
         }
-        const css = getUserClassFullCss(el);
+        const css = isOverrideEditing
+          ? userClassOverrideState.origCss
+          : getUserClassFullCss(el);
         if (cls) {
           const hasOrig = typeof el.dataset.editOriginalCss === 'string';
-          if (isEditing && hasOrig && isClassUsedByProtectedBook(cls)) {
+          if (isEditing && !isOverrideEditing && hasOrig && isClassUsedByProtectedBook(cls)) {
             const origCss = el.dataset.editOriginalCss.trim();
             if (origCss) {
               const compiledProtected = compileUserClassCss(cls, origCss, {
@@ -1280,19 +3332,21 @@
           }
         }
       }
-      userClassesStyle.textContent = rules.join('\n\n');
-      if (
-        activeClassName &&
-        activeClassName !== ALL_CLASSES_MODE &&
-        activeClassName !== SPREAD_CLASS_MODE &&
-        activeClassName !== NEW_CLASS_MODE &&
-        !getClassPillByName(activeClassName)
-      ) {
-        activeClassName = null;
-        document.body.classList.remove('class-mode');
-      }
+      const compiledAll = rules.join('\n\n');
+      const previewCss = [
+        thresholdPreviewStyle && typeof thresholdPreviewStyle.textContent === 'string'
+          ? thresholdPreviewStyle.textContent
+          : '',
+        userClassPreviewStyle && typeof userClassPreviewStyle.textContent === 'string'
+          ? userClassPreviewStyle.textContent
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      syncThresholdSvgFilters(previewCss ? `${compiledAll}\n${previewCss}` : compiledAll);
+      userClassesStyle.textContent = compiledAll;
+      syncPageNumberBounds();
       syncUserClassUnusedState();
-      syncClassMatchHighlights();
     }
 
     function resolveClassTarget(el) {
@@ -1330,7 +3384,22 @@
     function expandClassTargets(list, targetInfo = null) {
       const seen = new Set();
       const targets = [];
+      const expandedInput = [];
       for (const el of list) {
+        if (
+          el &&
+          el.classList &&
+          el.classList.contains('signature') &&
+          !el.classList.contains('newsignature') &&
+          !isGroupedSignature(el) &&
+          booksContainer.contains(el)
+        ) {
+          expandedInput.push(...getRealPages(el));
+        } else {
+          expandedInput.push(el);
+        }
+      }
+      for (const el of expandedInput) {
         const resolved = targetInfo
           ? resolveToggleTargetForClass(el, targetInfo)
           : resolveClassTarget(el);
@@ -1355,47 +3424,9 @@
       return expandClassTargets(selectedEls);
     }
 
-    function getToggleTargetsForActiveClass() {
-      const cls = getActiveClassName();
-      if (!cls || isOverlayOpen()) return [];
-      const targetInfo = getClassTargetInfoForName(cls);
-      const raw = typeof getEffectiveToggleTargets === 'function' ? getEffectiveToggleTargets() : [];
-      if (!raw || raw.length === 0) return [];
-      return expandClassTargets(raw, targetInfo);
-    }
-
-    function canToggleActiveClass() {
-      if (activeClassName === ALL_CLASSES_MODE) return false;
-      if (activeClassName === NEW_CLASS_MODE) {
-        ensureNewClass();
-        return Boolean(getNewClassElement());
-      }
-      if (activeClassName === SPREAD_CLASS_MODE) {
-        return typeof canToggleSpread === 'function' ? Boolean(canToggleSpread()) : false;
-      }
-      return getToggleTargetsForActiveClass().length > 0;
-    }
-
-    function toggleActiveClassOnElements(rawTargets = null, overrideClassName = null) {
-      const cls = overrideClassName || getActiveClassName();
+    function toggleClassOnElements(className, rawTargets = null) {
+      const cls = className;
       if (!cls || isOverlayOpen()) return false;
-      if (cls === ALL_CLASSES_MODE) return false;
-      if (cls === NEW_CLASS_MODE) {
-        ensureNewClass();
-        const newEl = getNewClassElement();
-        if (!newEl) return false;
-        setWritable(newEl, 'end');
-        return true;
-      }
-      if (cls === SPREAD_CLASS_MODE) {
-        if (typeof canToggleSpread === 'function' && !canToggleSpread()) return false;
-        if (typeof toggleSpread === 'function') {
-          toggleSpread();
-          syncClassSelectionUI();
-          return true;
-        }
-        return false;
-      }
       const targetInfo = getClassTargetInfoForName(cls);
       const source =
         Array.isArray(rawTargets) && rawTargets.length > 0
@@ -1437,41 +3468,353 @@
           hoistClassInBook(bookEl, cls, targetInfo);
         }
         syncUserClassUnusedState();
-        syncClassMatchHighlights();
       });
 
       return true;
     }
 
-    function syncClassSelectionUI() {
-      const pills = getUserClassElements();
-      const selectedEls = getSelectedEls();
-      const newClsEl = getNewClassElement();
+    function pruneUnusedMarginPills() {
+      return pruneUnusedUserClasses();
+    }
 
-      if (classesBtn) {
-        classesBtn.classList.toggle('class-mode-open', isClassMode());
-        classesBtn.classList.toggle('class-mode-active', activeClassName === ALL_CLASSES_MODE);
-        if (typeof classesBtn.setAttribute === 'function') {
-          classesBtn.setAttribute('aria-pressed', isClassMode() ? 'true' : 'false');
+    function findOrCreateClassPillForCss(fullCss) {
+      const key = getCanonicalClassCssKey(fullCss);
+      const existingMatch = key
+        ? getUserClassElements().find(
+            (p) => p.dataset.className && getCanonicalClassCssKey(getUserClassFullCss(p)) === key
+          )
+        : null;
+      if (existingMatch) {
+        return existingMatch.dataset.className;
+      }
+      const cls = generateUserClassName();
+      ensureClassPillExists(cls, fullCss);
+      return cls;
+    }
+
+    function applyMarginCssToTargets(targets, newCss) {
+      const marginPills = getMarginClassPills();
+      const affectedBooks = new Set();
+      for (const el of targets) {
+        const b = el.classList.contains('book') ? el : el.closest('.book');
+        if (b) affectedBooks.add(b);
+      }
+
+      const removedClasses = [];
+      for (const pill of marginPills) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        const tInfo = getClassTargetInfo(getUserClassFullCss(pill));
+        const matchingTargets = expandClassTargets(targets, tInfo);
+        let touched = false;
+        for (const el of matchingTargets) {
+          if (getEffectiveClassState(el, cls) || hasDescendantClassMarks(el, cls, tInfo)) {
+            clearDescendantClassMarks(el, cls);
+            setDirectClassState(el, cls, false);
+            touched = true;
+          }
+        }
+        if (touched) removedClasses.push({ cls, tInfo });
+      }
+      for (const { cls, tInfo } of removedClasses) {
+        for (const bookEl of affectedBooks) {
+          hoistClassInBook(bookEl, cls, tInfo);
         }
       }
 
-      if (spreadBtn) {
-        spreadBtn.classList.toggle('class-mode-active', activeClassName === SPREAD_CLASS_MODE);
+      if (newCss) {
+        const nextCls = findOrCreateClassPillForCss(newCss);
+        const nextInfo = getClassTargetInfo(newCss);
+        const validTargets = expandClassTargets(targets, nextInfo);
+        for (const el of validTargets) {
+          clearDescendantClassMarks(el, nextCls);
+          setDirectClassState(el, nextCls, true);
+        }
+        for (const bookEl of affectedBooks) {
+          hoistClassInBook(bookEl, nextCls, nextInfo);
+        }
       }
 
-      if (newClsEl) {
-        newClsEl.classList.toggle('class-mode-active', activeClassName === NEW_CLASS_MODE);
+      const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      pruneUnusedMarginPills();
+      collapseDuplicateClasses(allBooks);
+      syncUserClassStyles();
+    }
+
+    function toggleMarginOnElements(rawTargets = null) {
+      if (isOverlayOpen()) return false;
+      const source =
+        Array.isArray(rawTargets) && rawTargets.length > 0
+          ? rawTargets
+          : typeof getEffectiveToggleTargets === 'function'
+            ? getEffectiveToggleTargets()
+            : [];
+      const targets = expandClassTargets(source, getClassTargetInfo('margin: 0;'));
+      if (targets.length === 0) return false;
+
+      const summary = getScopeMarginSummary(targets);
+      if (summary.active) {
+        const firstCss = getUserClassFullCss(summary.appliedPills[0]);
+        if (firstCss) lastMarginCss = firstCss;
+        recordChange(() => {
+          applyMarginCssToTargets(targets, '');
+        });
+        return 'toggled';
+      }
+
+      let targetCss = lastMarginCss;
+      if (!targetCss) {
+        const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+        let bestPill = null;
+        let bestPop = -1;
+        for (const pill of getMarginClassPills()) {
+          const cls = pill.dataset.className;
+          const css = getUserClassFullCss(pill);
+          if (!cls || !css) continue;
+          const pop = countClassPopularity(cls, getClassTargetInfo(css), allBooks);
+          if (pop > bestPop) {
+            bestPop = pop;
+            bestPill = pill;
+          }
+        }
+        if (bestPill) {
+          targetCss = getUserClassFullCss(bestPill);
+        }
+      }
+
+      if (!targetCss) {
+        return 'edit';
+      }
+
+      lastMarginCss = targetCss;
+      recordChange(() => {
+        applyMarginCssToTargets(targets, targetCss);
+      });
+      return 'toggled';
+    }
+
+    function finishEditingMarginClass(marginEl, { cancel = false } = {}) {
+      if (!marginEl || finishingClassEl === marginEl) return false;
+      const isCurrentlyEditable =
+        marginEl === getWritableEl() ||
+        marginEl.classList.contains('writeable') ||
+        Boolean(marginEl.querySelector('.margin-edit-fields'));
+      if (!isCurrentlyEditable) return false;
+      finishingClassEl = marginEl;
+      try {
+        clearMarginEditPreview();
+        const state = marginEditState;
+        const editedValues = cancel ? null : readMarginEditorValues(marginEl);
+        marginEditState = null;
+        setWritable(null);
+        if (!cancel && editedValues && state && state.targets && state.targets.length > 0) {
+          const newCss = buildMarginClassCss(editedValues, { mirrored: true });
+          if (newCss) lastMarginCss = newCss;
+          recordChange(() => {
+            applyMarginCssToTargets(state.targets, newCss);
+          });
+        } else {
+          collapseMarginClassEl(marginEl);
+          syncUserClassUnusedState();
+        }
+        if (document.activeElement && marginEl.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        marginEl.blur();
+        const sel = window.getSelection();
+        if (sel) sel.removeAllRanges();
+        return !cancel;
+      } finally {
+        finishingClassEl = null;
+      }
+    }
+
+    function applyThresholdCssToTargets(targets, newCss) {
+      const thresholdPills = getThresholdClassPills();
+      const affectedBooks = new Set();
+      for (const el of targets) {
+        const b = el.classList.contains('book') ? el : el.closest('.book');
+        if (b) affectedBooks.add(b);
+      }
+
+      const removedClasses = [];
+      for (const pill of thresholdPills) {
+        const cls = pill.dataset.className;
+        if (!cls) continue;
+        const tInfo = getClassTargetInfo(getUserClassFullCss(pill));
+        const matchingTargets = expandClassTargets(targets, tInfo);
+        let touched = false;
+        for (const el of matchingTargets) {
+          if (getEffectiveClassState(el, cls) || hasDescendantClassMarks(el, cls, tInfo)) {
+            clearDescendantClassMarks(el, cls);
+            setDirectClassState(el, cls, false);
+            touched = true;
+          }
+        }
+        if (touched) removedClasses.push({ cls, tInfo });
+      }
+      for (const { cls, tInfo } of removedClasses) {
+        for (const bookEl of affectedBooks) {
+          hoistClassInBook(bookEl, cls, tInfo);
+        }
+      }
+
+      if (newCss) {
+        const nextCls = findOrCreateClassPillForCss(newCss);
+        const nextInfo = getClassTargetInfo(newCss);
+        const validTargets = expandClassTargets(targets, nextInfo);
+        for (const el of validTargets) {
+          clearDescendantClassMarks(el, nextCls);
+          setDirectClassState(el, nextCls, true);
+        }
+        for (const bookEl of affectedBooks) {
+          hoistClassInBook(bookEl, nextCls, nextInfo);
+        }
+      }
+
+      const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+      pruneUnusedUserClasses();
+      collapseDuplicateClasses(allBooks);
+      syncUserClassStyles();
+    }
+
+    function toggleThresholdOnElements(rawTargets = null) {
+      if (isOverlayOpen()) return false;
+      const source =
+        Array.isArray(rawTargets) && rawTargets.length > 0
+          ? rawTargets
+          : typeof getEffectiveToggleTargets === 'function'
+            ? getEffectiveToggleTargets()
+            : [];
+      const targets = expandClassTargets(source, getClassTargetInfo(THRESHOLD_DEFAULT_CSS));
+      if (targets.length === 0) return false;
+
+      const summary = getScopeThresholdSummary(targets);
+      if (summary.active) {
+        const firstCss = getUserClassFullCss(summary.appliedPills[0]);
+        if (firstCss) lastThresholdCss = firstCss;
+        recordChange(() => {
+          applyThresholdCssToTargets(targets, '');
+        });
+        return 'toggled';
+      }
+
+      let targetCss = lastThresholdCss;
+      if (!targetCss) {
+        const allBooks = typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+        let bestPill = null;
+        let bestPop = -1;
+        for (const pill of getThresholdClassPills()) {
+          const cls = pill.dataset.className;
+          const css = getUserClassFullCss(pill);
+          if (!cls || !css) continue;
+          const pop = countClassPopularity(cls, getClassTargetInfo(css), allBooks);
+          if (pop > bestPop) {
+            bestPop = pop;
+            bestPill = pill;
+          }
+        }
+        if (bestPill) {
+          targetCss = getUserClassFullCss(bestPill);
+        }
+      }
+
+      if (!targetCss) {
+        targetCss = THRESHOLD_DEFAULT_CSS;
+      }
+
+      lastThresholdCss = targetCss;
+      recordChange(() => {
+        applyThresholdCssToTargets(targets, targetCss);
+      });
+      return 'toggled';
+    }
+
+    function finishEditingThresholdClass(thresholdEl, { cancel = false, discardIfInvalid = false } = {}) {
+      if (!thresholdEl || finishingClassEl === thresholdEl) return false;
+      const isCurrentlyEditable =
+        thresholdEl === getWritableEl() ||
+        thresholdEl.classList.contains('writeable') ||
+        Boolean(thresholdEl.querySelector('.threshold-edit-fields'));
+      if (!isCurrentlyEditable) return false;
+      finishingClassEl = thresholdEl;
+      try {
+        let shouldCancel = cancel;
+        let rawVal = null;
+        if (!shouldCancel) {
+          const validation = validateThresholdEditor(thresholdEl);
+          if (!validation.isValid) {
+            if (discardIfInvalid) {
+              shouldCancel = true;
+            } else {
+              if (validation.input) {
+                validation.input.focus();
+                const len = validation.input.value.length;
+                try {
+                  validation.input.setSelectionRange(len, len);
+                } catch (_) {}
+              }
+              return false;
+            }
+          } else {
+            rawVal = readThresholdEditorValue(thresholdEl);
+          }
+        }
+        clearThresholdEditPreview();
+        const state = thresholdEditState;
+        thresholdEditState = null;
+        setWritable(null);
+        const keepMixedUnchanged =
+          rawVal === '' && state && state.originalValue === '–' && !state.dirty;
+        if (
+          !shouldCancel &&
+          !keepMixedUnchanged &&
+          rawVal !== null &&
+          state &&
+          state.targets &&
+          state.targets.length > 0
+        ) {
+          const newCss = rawVal === '' ? '' : buildThresholdCss(parseInt(rawVal, 10));
+          if (newCss) lastThresholdCss = newCss;
+          recordChange(() => {
+            applyThresholdCssToTargets(state.targets, newCss);
+          });
+        } else {
+          collapseThresholdClassEl(thresholdEl);
+          syncUserClassUnusedState();
+        }
+        if (document.activeElement && thresholdEl.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        thresholdEl.blur();
+        const sel = window.getSelection();
+        if (sel) sel.removeAllRanges();
+        return !shouldCancel;
+      } finally {
+        finishingClassEl = null;
+      }
+    }
+
+    function syncClassSelectionUI() {
+      const pills = getUserClassElements();
+      const selectedEls = getSelectedEls();
+
+      if (classesBtn) {
+        classesBtn.classList.toggle('classes-open', showAllClasses);
+        if (typeof classesBtn.setAttribute === 'function') {
+          classesBtn.setAttribute('aria-pressed', showAllClasses ? 'true' : 'false');
+          classesBtn.setAttribute('aria-expanded', showAllClasses ? 'true' : 'false');
+        }
+        const drawerEl = classesBtn.closest && classesBtn.closest('.classes-drawer');
+        if (drawerEl) {
+          drawerEl.classList.toggle('open', showAllClasses);
+        }
       }
 
       for (const pill of pills) {
-        const cls = pill.dataset.className;
-        const isActive = Boolean(activeClassName && cls === activeClassName);
-        pill.classList.toggle('class-mode-active', isActive);
-        pill.classList.toggle('selected', isActive || selectedEls.includes(pill));
+        pill.classList.toggle('selected', selectedEls.includes(pill));
       }
       syncUserClassUnusedState();
-      syncClassMatchHighlights();
     }
 
     function removeUserClassEverywhere(className) {
@@ -1492,9 +3835,6 @@
         });
       }
       const canRemovePill = !isClassUsedByProtectedBook(className);
-      if (activeClassName === className && canRemovePill) {
-        exitClassMode();
-      }
       return { removedFromBooks, canRemovePill };
     }
 
@@ -1506,7 +3846,7 @@
         pill.dataset.className = className;
         pill.contentEditable = 'false';
         pill.dataset.cssText = (css || '').trim();
-        pill.textContent = shortenClassCss(pill.dataset.cssText);
+        pill.textContent = getUserClassDisplayName(pill, pill.dataset.cssText);
         const newCls = classesContainer.querySelector(':scope > .newclass');
         if (newCls) newCls.before(pill);
         else classesContainer.appendChild(pill);
@@ -1518,9 +3858,15 @@
 
     function finishEditingClass(
       activeClass,
-      { applyToCurrentIfNoSelection = false, cancel = false } = {}
+      { applyToCurrentIfNoSelection = false, cancel = false, discardIfInvalid = false } = {}
     ) {
       if (!activeClass || finishingClassEl === activeClass) return false;
+      if (activeClass.classList.contains('marginclass')) {
+        return finishEditingMarginClass(activeClass, { cancel });
+      }
+      if (activeClass.classList.contains('thresholdclass')) {
+        return finishEditingThresholdClass(activeClass, { cancel, discardIfInvalid });
+      }
       const isNew = activeClass.classList.contains('newclass');
       const isCurrentlyEditable =
         activeClass === getWritableEl() ||
@@ -1530,22 +3876,49 @@
       if (!isNew && !isCurrentlyEditable) return false;
       finishingClassEl = activeClass;
       try {
-        if (cancel) {
+        let shouldCancel = cancel;
+        let validation = null;
+        if (!shouldCancel) {
+          validation = syncClassEditorValidation(activeClass);
+          if (!validation.isEmpty && !validation.isValid) {
+            if (discardIfInvalid) {
+              shouldCancel = true;
+            } else {
+              focusFirstInvalidKvInput(activeClass, validation);
+              return false;
+            }
+          }
+        }
+        if (shouldCancel) {
+          if (userClassOverrideState && userClassOverrideState.pill === activeClass) {
+            clearUserClassOverridePreview();
+          }
           const originalCss =
             typeof activeClass.dataset.editOriginalCss === 'string'
               ? activeClass.dataset.editOriginalCss
               : typeof activeClass.dataset.cssText === 'string'
                 ? activeClass.dataset.cssText.trim()
                 : '';
+          const originalDisplayName =
+            typeof activeClass.dataset.editOriginalDisplayName === 'string'
+              ? activeClass.dataset.editOriginalDisplayName
+              : '';
+          activeClass.classList.remove('css-invalid');
+          delete activeClass.dataset.invalidEscapeKey;
+          delete activeClass.dataset.editMode;
+          delete activeClass.dataset.editOriginalDisplayName;
           setWritable(null);
           if (isNew) {
             delete activeClass.dataset.cssText;
             delete activeClass.dataset.editSelector;
             delete activeClass.dataset.editOriginalCss;
+            delete activeClass.dataset.displayName;
             activeClass.replaceChildren();
             activeClass.contentEditable = 'false';
           } else {
             activeClass.dataset.cssText = originalCss;
+            if (originalDisplayName) activeClass.dataset.displayName = originalDisplayName;
+            else delete activeClass.dataset.displayName;
             delete activeClass.dataset.editOriginalCss;
             activeClass.contentEditable = 'false';
             collapseUserClassEl(activeClass);
@@ -1559,13 +3932,38 @@
           if (sel) sel.removeAllRanges();
           return false;
         }
+        const overrideState =
+          userClassOverrideState && userClassOverrideState.pill === activeClass
+            ? {
+                origCls: userClassOverrideState.origCls,
+                origCss: userClassOverrideState.origCss,
+                targets: userClassOverrideState.targets.filter(
+                  (t) => t && booksContainer.contains(t)
+                ),
+              }
+            : null;
+        if (overrideState) {
+          clearUserClassOverridePreview();
+        }
         const originalCss =
           typeof activeClass.dataset.editOriginalCss === 'string'
             ? activeClass.dataset.editOriginalCss.trim()
             : '';
-        let fullCss = readUserClassEditorCss(activeClass);
-        const empty = !fullCss;
+        const originalDisplayName =
+          typeof activeClass.dataset.editOriginalDisplayName === 'string'
+            ? activeClass.dataset.editOriginalDisplayName.trim()
+            : '';
+        const editedDisplayNameRaw = readUserClassEditorName(activeClass);
+        let fullCss = validation ? validation.fullCss : readUserClassEditorCss(activeClass);
+        const empty = validation ? validation.isEmpty || !fullCss : !fullCss;
+        const defaultLabel = shortenClassCss(fullCss) || '';
+        const nextDisplayName =
+          editedDisplayNameRaw && editedDisplayNameRaw !== defaultLabel ? editedDisplayNameRaw : '';
+        activeClass.classList.remove('css-invalid');
+        delete activeClass.dataset.invalidEscapeKey;
+        delete activeClass.dataset.editMode;
         delete activeClass.dataset.editOriginalCss;
+        delete activeClass.dataset.editOriginalDisplayName;
         setWritable(null);
         if (isNew) {
           let classTargets = getSelectedClassTargets();
@@ -1593,20 +3991,28 @@
                 : generateUserClassName();
               createdName = className;
               if (existingMatch) {
+                if (nextDisplayName) {
+                  existingMatch.dataset.displayName = nextDisplayName;
+                  existingMatch.textContent = getUserClassDisplayName(existingMatch);
+                }
                 delete activeClass.dataset.cssText;
                 delete activeClass.dataset.editSelector;
+                delete activeClass.dataset.displayName;
                 activeClass.replaceChildren();
               } else {
                 activeClass.classList.remove('newclass');
                 activeClass.classList.add('userclass');
                 activeClass.dataset.className = className;
                 activeClass.dataset.cssText = fullCss;
+                if (nextDisplayName) activeClass.dataset.displayName = nextDisplayName;
+                else delete activeClass.dataset.displayName;
                 collapseUserClassEl(activeClass);
               }
               const targetInfo = getClassTargetInfo(fullCss);
               const validTargets = expandClassTargets(classTargets, targetInfo);
               const affectedBooks = new Set();
               for (const ct of validTargets) {
+                clearDescendantClassMarks(ct, className);
                 setDirectClassState(ct, className, true);
                 const b = ct.classList.contains('book') ? ct : ct.closest('.book');
                 if (b) affectedBooks.add(b);
@@ -1618,14 +4024,106 @@
               syncUserClassStyles();
             });
             activeClass.contentEditable = 'false';
-            if (createdName) {
-              setActiveClassMode(createdName);
-            }
           } else {
             delete activeClass.dataset.cssText;
             delete activeClass.dataset.editSelector;
+            delete activeClass.dataset.displayName;
             activeClass.replaceChildren();
             activeClass.contentEditable = 'false';
+          }
+        } else if (overrideState && overrideState.targets.length > 0) {
+          const editedCls = overrideState.origCls;
+          const oldKey = getCanonicalClassCssKey(originalCss);
+          const newKey = empty ? '' : getCanonicalClassCssKey(fullCss);
+          const cssChanged = empty
+            ? true
+            : oldKey || newKey
+              ? oldKey !== newKey
+              : fullCss !== originalCss;
+
+          if (!cssChanged) {
+            activeClass.dataset.cssText = originalCss;
+            if (nextDisplayName !== originalDisplayName) {
+              recordChange(() => {
+                if (nextDisplayName) activeClass.dataset.displayName = nextDisplayName;
+                else delete activeClass.dataset.displayName;
+                activeClass.contentEditable = 'false';
+                collapseUserClassEl(activeClass);
+                syncUserClassStyles();
+              });
+            } else {
+              if (originalDisplayName) activeClass.dataset.displayName = originalDisplayName;
+              else delete activeClass.dataset.displayName;
+              activeClass.contentEditable = 'false';
+              collapseUserClassEl(activeClass);
+              syncUserClassStyles();
+            }
+          } else {
+            recordChange(() => {
+              // Keep the parent's original class pill completely intact for neighbors
+              activeClass.dataset.cssText = originalCss;
+              if (originalDisplayName) activeClass.dataset.displayName = originalDisplayName;
+              else delete activeClass.dataset.displayName;
+              activeClass.contentEditable = 'false';
+              collapseUserClassEl(activeClass);
+
+              const affectedBooks = new Set();
+              const oldTargetInfo = getClassTargetInfo(originalCss);
+              for (const t of overrideState.targets) {
+                clearDescendantClassMarks(t, editedCls);
+                setDirectClassState(t, editedCls, false);
+                const b = t.classList.contains('book') ? t : t.closest('.book');
+                if (b) affectedBooks.add(b);
+              }
+              for (const b of affectedBooks) {
+                hoistClassInBook(b, editedCls, oldTargetInfo);
+              }
+
+              if (!empty && fullCss) {
+                const existingMatch = newKey
+                  ? getUserClassElements().find(
+                      (p) =>
+                        p !== activeClass &&
+                        p.dataset.className &&
+                        getCanonicalClassCssKey(getUserClassFullCss(p)) === newKey
+                    )
+                  : null;
+                let forkedCls;
+                if (existingMatch) {
+                  forkedCls = existingMatch.dataset.className;
+                } else {
+                  forkedCls = generateUserClassName();
+                  const forkedPill = document.createElement('div');
+                  forkedPill.className = 'userclass';
+                  forkedPill.dataset.className = forkedCls;
+                  forkedPill.contentEditable = 'false';
+                  forkedPill.dataset.cssText = fullCss;
+                  if (nextDisplayName && nextDisplayName !== originalDisplayName) {
+                    forkedPill.dataset.displayName = nextDisplayName;
+                  }
+                  forkedPill.textContent = getUserClassDisplayName(forkedPill, fullCss);
+                  activeClass.after(forkedPill);
+                }
+                const newTargetInfo = getClassTargetInfo(fullCss);
+                const validTargets = expandClassTargets(overrideState.targets, newTargetInfo);
+                for (const t of validTargets) {
+                  clearDescendantClassMarks(t, forkedCls);
+                  setDirectClassState(t, forkedCls, true);
+                  const b = t.classList.contains('book') ? t : t.closest('.book');
+                  if (b) affectedBooks.add(b);
+                }
+                for (const b of affectedBooks) {
+                  hoistClassInBook(b, forkedCls, newTargetInfo);
+                }
+              }
+
+              const allBooks =
+                typeof getAllBooks === 'function' ? getAllBooks() : getVisibleBooks();
+              collapseDuplicateClasses(allBooks);
+              pruneUnusedUserClasses();
+              syncUserClassStyles();
+              syncClassSelectionUI();
+            });
           }
         } else if (!empty && fullCss) {
           const editedCls = activeClass.dataset.className;
@@ -1640,6 +4138,8 @@
             let forkedCls = null;
             recordChange(() => {
               activeClass.dataset.cssText = originalCss;
+              if (originalDisplayName) activeClass.dataset.displayName = originalDisplayName;
+              else delete activeClass.dataset.displayName;
               activeClass.contentEditable = 'false';
               collapseUserClassEl(activeClass);
 
@@ -1661,7 +4161,8 @@
                 forkedPill.dataset.className = forkedCls;
                 forkedPill.contentEditable = 'false';
                 forkedPill.dataset.cssText = fullCss;
-                forkedPill.textContent = shortenClassCss(fullCss);
+                if (nextDisplayName) forkedPill.dataset.displayName = nextDisplayName;
+                forkedPill.textContent = getUserClassDisplayName(forkedPill, fullCss);
                 activeClass.after(forkedPill);
               }
 
@@ -1697,12 +4198,11 @@
               collapseDuplicateClasses(allBooks);
               syncUserClassStyles();
             });
-            if (forkedCls && activeClassName === editedCls) {
-              setActiveClassMode(forkedCls);
-            }
           } else {
             recordChange(() => {
               activeClass.dataset.cssText = isProtectedClass ? originalCss || fullCss : fullCss;
+              if (nextDisplayName) activeClass.dataset.displayName = nextDisplayName;
+              else delete activeClass.dataset.displayName;
               activeClass.contentEditable = 'false';
               collapseUserClassEl(activeClass);
               if (editedCls) {
@@ -1765,6 +4265,22 @@
       }
       ensureClassPillExists(PAGE_NUMBER_CLASS, PAGE_NUMBER_DEFAULT_CSS);
       return PAGE_NUMBER_CLASS;
+    }
+
+    function findOrEnsureThresholdClass() {
+      for (const pill of getUserClassElements()) {
+        const cls = pill.dataset.className;
+        const css = getUserClassFullCss(pill);
+        if (cls === THRESHOLD_CLASS || isThresholdCss(css)) {
+          if (cls === THRESHOLD_CLASS && !isThresholdCss(css)) {
+            pill.dataset.cssText = THRESHOLD_DEFAULT_CSS;
+            collapseUserClassEl(pill);
+          }
+          return cls;
+        }
+      }
+      ensureClassPillExists(THRESHOLD_CLASS, THRESHOLD_DEFAULT_CSS);
+      return THRESHOLD_CLASS;
     }
 
     function getPageEditableChildren(page) {
@@ -2020,8 +4536,9 @@
           : getVisibleBooks();
       let didMigrate = false;
 
-      // 1. Ensure existing page numbering class exists and migrate published/legacy page-number books
+      // 1. Ensure existing page numbering and threshold control exist and migrate published/legacy page-number books
       const pageNumCls = findOrEnsurePageNumberClass();
+      ensureThresholdClass();
       const notPageNumCls = getNotClassName(pageNumCls);
       for (const bookEl of books) {
         const alreadyMigrated =
@@ -2129,6 +4646,10 @@
         didMigrate = true;
       }
 
+      if (pruneUnusedUserClasses()) {
+        didMigrate = true;
+      }
+
       if (didMigrate) {
         syncUserClassStyles();
       }
@@ -2186,6 +4707,7 @@
         if (group.length < 2) continue;
         const keepPill =
           group.find((p) => p.dataset.className === PAGE_NUMBER_CLASS) ||
+          group.find((p) => p.dataset.className === THRESHOLD_CLASS) ||
           group.find((p) => isClassUsedByProtectedBook(p.dataset.className)) ||
           group[0];
         const keepCls = keepPill.dataset.className;
@@ -2226,9 +4748,6 @@
             });
           }
 
-          if (activeClassName === dupCls) {
-            activeClassName = keepCls;
-          }
           dupPill.remove();
           mergedMap.set(dupCls, keepCls);
           merged = true;
@@ -2244,30 +4763,28 @@
     }
 
     return {
-      ALL_CLASSES_MODE,
-      SPREAD_CLASS_MODE,
-      NEW_CLASS_MODE,
-      getClassColorForIndex,
-      getClassColorByName,
       createNewClassDiv,
       getUserClassElements,
       getClassPillByName,
-      isAllClassesMode,
-      isSpreadClassMode,
-      isNewClassMode,
-      isClassMode,
-      getActiveClassName,
-      getActiveClassEl,
-      setActiveClassMode,
-      exitClassMode,
-      getCycleableClasses,
-      cycleClassMode,
+      getMarginClassElement,
+      ensureMarginClass,
+      getThresholdClassElement,
+      ensureThresholdClass,
+      isShowAllClasses,
+      setShowAllClasses,
+      toggleShowAllClasses,
       generateUserClassName,
       ensureNewClass,
       readUserClassEditorCss,
       getUserClassFullCss,
+      getUserClassDisplayName,
       expandUserClassEl,
       collapseUserClassEl,
+      isUserClassOverrideEditing,
+      expandMarginClassEl,
+      collapseMarginClassEl,
+      expandThresholdClassEl,
+      collapseThresholdClassEl,
       getClassTargetInfoForName,
       getNodeLevel,
       getEffectiveClassState,
@@ -2276,15 +4793,14 @@
       getVisibleUserClassElements,
       syncClassGroupsUI,
       syncUserClassUnusedState,
-      syncClassMatchHighlights,
       syncUserClassStyles,
       resolveClassTarget,
       getPairedSpreadImg,
       expandClassTargets,
       getSelectedClassTargets,
-      getToggleTargetsForActiveClass,
-      canToggleActiveClass,
-      toggleActiveClassOnElements,
+      toggleClassOnElements,
+      toggleMarginOnElements,
+      toggleThresholdOnElements,
       syncClassSelectionUI,
       isProtectedBook,
       isClassUsedByProtectedBook,
@@ -2292,6 +4808,10 @@
       removeUserClassEverywhere,
       ensureClassPillExists,
       finishEditingClass,
+      handleClassEditorEscape,
+      validateClassEditor,
+      finishEditingMarginClass,
+      finishEditingThresholdClass,
       findOrEnsurePageNumberClass,
       hoistClassInBook,
       collapseDuplicateClasses,

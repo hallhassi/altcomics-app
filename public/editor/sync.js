@@ -107,6 +107,8 @@
         const books = tmp.querySelectorAll('.book');
         if (books.length > 1) return true;
         if (books.length === 1) {
+          const rawTitle = books[0].dataset ? (books[0].dataset.bookTitle || '').trim() : '';
+          if (rawTitle.length > 0 && rawTitle.toLowerCase() !== 'untitled') return true;
           const realSigs = Array.from(books[0].querySelectorAll(':scope > .signature:not(.newsignature)'));
           if (realSigs.length > 1) return true;
           if (realSigs.length === 1 && !isPristineEmptyPagesContainer(realSigs[0])) return true;
@@ -134,6 +136,8 @@
       const books = getBooks();
       if (books.length > 1) return true;
       if (books.length === 1) {
+        const rawTitle = books[0].dataset ? (books[0].dataset.bookTitle || '').trim() : '';
+        if (rawTitle.length > 0 && rawTitle.toLowerCase() !== 'untitled') return true;
         if (books[0].querySelector('img')) return true;
         const realSigs = getSignatures(books[0]).filter((s) => !s.classList.contains('newsignature'));
         if (realSigs.length > 1) return true;

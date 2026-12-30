@@ -25,7 +25,30 @@ body {
 
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
   :root {
-    --bottom-dock-height: 168px;
+    --bottom-dock-height: 39px;
+  }
+
+  .books,
+  .books img,
+  .books .page,
+  .books .book,
+  .books .signature,
+  .storage,
+  .storage img,
+  .trash,
+  .trash img {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .books .writeable,
+  .books [contenteditable="true"],
+  .books input,
+  .books textarea {
+    -webkit-touch-callout: default;
+    -webkit-user-select: text;
+    user-select: text;
   }
 }
 
@@ -50,7 +73,7 @@ body:not(.share-preview) .toplevel {
   position: relative;
   top: auto;
   right: auto;
-  width: 100%;
+  width: auto;
   padding: 0;
   display: block;
 }
@@ -60,15 +83,16 @@ body:not(.share-preview) .toplevel {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  width: 100%;
+  width: auto;
 }
 
 .menu-toggle {
   display: inline-flex;
   align-items: center;
-  width: 100%;
-  min-width: 60px;
-  min-height: 28px;
+  justify-content: center;
+  width: auto;
+  min-width: 39px;
+  min-height: 39px;
   border: none;
   background: Canvas;
   color: inherit;
@@ -76,8 +100,8 @@ body:not(.share-preview) .toplevel {
   font-family: monospace;
   font-size: 14px;
   line-height: 1;
-  padding: 6px 10px;
-  text-align: left;
+  padding: 10px 12px;
+  text-align: center;
   box-sizing: border-box;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
@@ -93,12 +117,12 @@ body:not(.share-preview) .toplevel.menu-open .toplevelbuttons {
   align-items: stretch;
   position: absolute;
   top: 100%;
-  right: 0;
-  left: auto;
+  left: 0;
+  right: auto;
   min-width: 100%;
   width: max-content;
   max-width: calc(100vw - 8px);
-  max-height: calc(100vh - var(--bottom-dock-height, 92px) - 36px);
+  max-height: calc(100vh - var(--bottom-dock-height, 92px) - 44px);
   overflow-y: auto;
   flex-wrap: nowrap;
   background: Canvas;
@@ -160,23 +184,21 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   pointer-events: none;
 }
 
-.top-left-row > *,
-.top-left-col > .classes-drawer {
+.top-left-row > * {
   flex-shrink: 0;
   pointer-events: auto;
 }
 
 .darkmode,
-.top-left-row .darkmode,
 .toplevelbuttons .darkmode {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: auto;
-  min-width: 30px;
-  min-height: 28px;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 60px;
+  min-height: 39px;
   margin: 0;
-  padding: 6px 8px;
+  padding: 10px 12px;
   border: none;
   background: Canvas;
   color: inherit;
@@ -185,7 +207,8 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   cursor: pointer;
   font-family: monospace;
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.2;
+  text-align: left;
   box-sizing: border-box;
   white-space: nowrap;
   appearance: none;
@@ -198,7 +221,7 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   flex-direction: row;
   align-items: flex-start;
   min-width: 0;
-  min-height: 28px;
+  min-height: 39px;
   background: transparent;
   z-index: 26;
 }
@@ -207,7 +230,7 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   display: flex;
   flex-direction: row;
   align-items: stretch;
-  gap: 4px;
+  gap: 0;
   min-width: 0;
   background: transparent;
 }
@@ -216,8 +239,8 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   display: none;
   align-items: center;
   min-width: 0;
-  min-height: 28px;
-  padding: 6px 10px;
+  min-height: 39px;
+  padding: 10px 12px;
   border: none;
   background: Canvas;
   color: inherit;
@@ -233,10 +256,6 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
 }
 
 .location-option.storagebutton {
-  display: inline-flex;
-}
-
-body.storage-open:not(.storage-class-filter) .location-option.kevinbutton {
   display: inline-flex;
 }
 
@@ -264,7 +283,7 @@ body.trash-open .location-option.emptytrash {
   overflow: visible;
   padding: 0;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-end;
   pointer-events: none;
 }
 
@@ -273,16 +292,25 @@ body.trash-open .location-option.emptytrash {
   pointer-events: auto;
 }
 
+.tools > .undobtn {
+  display: none !important;
+}
+
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .tools > .undobtn {
+    display: inline-flex !important;
+  }
+}
+
 .tool-btn,
-.new-toggle,
-.new-option,
 .classestoggle,
 .spreadtoggle,
-.pagenumbers,
-.mod-btn {
+.pagenumbers {
+  display: inline-flex;
+  align-items: center;
   min-width: 60px;
-  min-height: 1.4em;
-  padding: 6px 10px;
+  min-height: 39px;
+  padding: 10px 12px;
   border: none;
   background: Canvas;
   color: inherit;
@@ -297,76 +325,123 @@ body.trash-open .location-option.emptytrash {
   box-sizing: border-box;
 }
 
-.new-toggle {
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
+.lucide-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
 .tools > .tool-btn,
 .tools .selection-actions > *,
-.new-option,
-.classes-body > .classestoggle,
+.classes > .spreadtoggle,
 .classes-body > .spreadtoggle,
 .classes-body > .pagenumbers {
   width: 100%;
 }
 
-.new-drawer,
+.icon-square-btn,
+.tools > .tool-btn.icon-square-btn,
+.tools .selection-actions > .tool-btn.icon-square-btn {
+  width: 39px;
+  min-width: 39px;
+  height: 39px;
+  min-height: 39px;
+  padding: 0;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+
+.tools > .tool-btn.icon-square-btn,
+.tools .selection-actions > .tool-btn.icon-square-btn {
+  align-self: flex-end;
+}
+
 .classes-drawer {
   position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: flex-end;
+  align-self: flex-end;
+  width: auto;
   outline: none;
+  pointer-events: none;
 }
 
-.new-body {
-  display: none;
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: auto;
-  min-width: 100%;
-  width: max-content;
-  max-width: calc(100vw - 16px);
-  max-height: calc(100vh - var(--bottom-dock-height, 0px) - 40px);
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
+.classes-drawer > * {
+  pointer-events: auto;
+}
+
+.classes-drawer > .classestoggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 39px;
+  min-width: 39px;
+  min-height: 76px;
+  padding: 12px 0;
   background: Canvas;
-  z-index: 40;
-  overflow-y: auto;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.classes-tab-label {
+  display: inline-block;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .classes-body {
-  display: flex;
+  display: none;
   position: relative;
-  min-width: 86px;
+  min-width: 112px;
   width: max-content;
-  max-width: calc(100vw - 16px);
+  max-width: calc(100vw - 47px);
   max-height: calc(100vh - var(--bottom-dock-height, 0px) - 36px);
   flex-direction: column;
   align-items: stretch;
   gap: 0;
-  background: transparent;
+  background: Canvas;
+  outline: 1px solid rgba(128, 128, 128, 0.5);
+  outline-offset: -0.5px;
   z-index: 38;
   overflow: hidden;
 }
 
-.new-drawer.open > .new-toggle {
-  text-decoration: underline;
+.classes-drawer.open {
+  flex-direction: column;
+  align-items: stretch;
 }
 
-.new-drawer.open > .new-body {
+.classes-drawer.open > .classestoggle {
+  width: 100%;
+  min-width: 112px;
+  height: 39px;
+  min-height: 39px;
+  padding: 10px 12px;
+}
+
+.classes-drawer.open .classes-tab-label {
+  writing-mode: horizontal-tb;
+  transform: none;
+}
+
+.classes-drawer.open > .classes-body {
   display: flex;
+  max-width: calc(100vw - 8px);
 }
 
-.new-option[hidden] {
-  display: none;
-}
-
-.classes-body > .classestoggle,
+.classes > .spreadtoggle,
 .classes-body > .spreadtoggle,
 .classes-body > .pagenumbers {
   flex-shrink: 0;
@@ -380,191 +455,61 @@ body.trash-open .location-option.emptytrash {
   bottom: 0;
   z-index: 24;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: flex-end;
   width: 100%;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   background: transparent;
   pointer-events: none;
 }
 
-.bottom-class-toggle-row,
 .bottom-delete-row,
-.bottom-action-row,
-.bottom-mod-row {
+.bottom-action-row {
   display: none;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  width: 100%;
+  flex-direction: row;
+  align-items: stretch;
+  width: auto;
   gap: 0;
   background: transparent;
   pointer-events: none;
 }
 
-.bottom-new-row {
-  position: relative;
-  display: flex;
+.bottom-delete-row {
+  justify-content: flex-start;
+}
+
+.bottom-action-row {
   justify-content: flex-end;
-  width: 100%;
-  pointer-events: none;
 }
 
-.bottom-new-row:has(.new-drawer.open) {
-  z-index: 60;
-}
-
-.bottom-delete-row .deletebtn {
-  grid-column: 4;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-width: 0;
-  height: 39px;
-  padding: 12px 4px;
-  text-align: center;
-  pointer-events: auto;
-}
-
-.bottom-class-toggle-row .class-toggle-btn {
-  grid-column: 4;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-width: 0;
-  height: 78px;
-  padding: 12px 4px;
-  text-align: center;
-  pointer-events: auto;
-}
-
-.bottom-new-row .new-drawer {
-  width: auto;
-  min-width: 0;
-  pointer-events: auto;
-}
-
-.bottom-new-row .new-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 60px;
-  min-height: 28px;
-  padding: 6px 10px;
-  text-align: center;
-}
-
-.bottom-new-row .new-body {
-  top: auto;
-  bottom: 100%;
-  left: auto;
-  right: 0;
-  min-width: 100%;
-  width: max-content;
-  max-width: calc(100vw - 16px);
-  z-index: 60;
-}
-
-.bottom-new-row .new-option {
-  padding: 6px 10px;
-  text-align: left;
-}
-
-.bottom-new-row .mobile-upload-btn {
-  display: none;
-}
-
-@media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  body.editing-class:not(.class-mode) .bottom-class-toggle-row {
-    display: grid;
-  }
-
-  .bottom-class-toggle-row .class-toggle-btn.disabled {
-    display: inline-flex !important;
-    visibility: visible !important;
-    opacity: 0.35;
-    pointer-events: none !important;
-  }
-
-  .bottom-delete-row,
-  .bottom-action-row,
-  .bottom-mod-row {
-    display: grid;
-  }
-
-  .bottom-new-row {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0;
-  }
-
-  .bottom-new-row .new-drawer {
-    display: none !important;
-  }
-
-  .bottom-new-row .mobile-upload-btn {
-    grid-column: 4;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    min-width: 0;
-    height: 39px;
-    padding: 12px 4px;
-    text-align: center;
-    background: Canvas;
-    pointer-events: auto;
-  }
-
-  body.class-mode .bottom-delete-row,
-  body.class-mode .bottom-new-row,
-  body.class-mode .bottom-action-row,
-  body.class-mode .bottom-class-toggle-row {
-    display: none;
-  }
-}
-
+.bottom-delete-row .deletebtn,
 .bottom-action-row .tool-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
-  min-width: 0;
+  width: 39px;
+  min-width: 39px;
   height: 39px;
-  padding: 12px 4px;
+  min-height: 39px;
+  padding: 0;
   text-align: center;
   background: Canvas;
   pointer-events: auto;
 }
 
-.bottom-mod-row .mod-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-width: 0;
-  padding: 18px 4px calc(18px + env(safe-area-inset-bottom, 0px)) 4px;
-  text-align: center;
-  background: Canvas;
-  pointer-events: auto;
-  touch-action: none;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.bottom-mod-row {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.bottom-mod-row .ctrl-btn,
-.bottom-mod-row .shift-btn,
-.bottom-mod-row .select-all-btn {
-  grid-column: auto;
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .bottom-delete-row,
+  .bottom-action-row {
+    display: flex;
+  }
 }
 
 .selection-actions {
   display: none;
   flex-direction: column;
-  align-items: stretch;
-  width: 100%;
+  align-items: flex-end;
+  width: max-content;
   gap: 0;
 }
 
@@ -572,27 +517,15 @@ body.has-selection .selection-actions {
   display: flex;
 }
 
-.seeallbtn,
-.groupbtn,
-.ungroupbtn {
+.seeallbtn {
   display: none;
 }
 
 body.has-class-selection .seeallbtn {
-  display: block;
-}
-
-body.has-groupable-selection .groupbtn {
-  display: block;
-}
-
-body.has-ungroupable-selection .ungroupbtn {
-  display: block;
+  display: inline-flex;
 }
 
 .tool-btn.disabled,
-.mod-btn.disabled,
-.new-option.disabled,
 .pagenumbers.disabled,
 .toplevelbuttons [role="button"].disabled,
 .emptytrash.disabled,
@@ -605,17 +538,22 @@ body.has-ungroupable-selection .ungroupbtn {
   pointer-events: none !important;
 }
 
+.tools > .redobtn.disabled,
 .bottom-delete-row > .disabled,
-.bottom-new-row > .disabled,
-.bottom-action-row > .disabled,
-.bottom-mod-row > .disabled {
+.bottom-action-row > .disabled {
   display: inline-flex !important;
   visibility: hidden !important;
   pointer-events: none !important;
 }
 
-.mod-btn[aria-pressed="true"],
-.mod-btn.combo-flash,
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .tools > .undobtn.disabled {
+    display: inline-flex !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+}
+
 .bottom-action-row .tool-btn.combo-flash {
   background: CanvasText;
   color: Canvas;
@@ -627,7 +565,7 @@ body.has-ungroupable-selection .ungroupbtn {
   max-width: none;
   flex-shrink: 0;
   box-sizing: border-box;
-  counter-reset: book-page -2;
+  counter-reset: book-page 0;
 }
 
 .signature {
@@ -657,6 +595,7 @@ body.has-ungroupable-selection .ungroupbtn {
 .toplevelbuttons a {
   display: inline-flex;
   align-items: center;
+  min-height: 39px;
   border: none;
   background: Canvas;
   color: inherit;
@@ -664,7 +603,7 @@ body.has-ungroupable-selection .ungroupbtn {
   font-family: monospace;
   font-size: 12px;
   line-height: 1.2;
-  padding: 6px 10px;
+  padding: 10px 12px;
   text-decoration: none;
   box-sizing: border-box;
   white-space: nowrap;
@@ -680,12 +619,12 @@ body.has-ungroupable-selection .ungroupbtn {
 .toplevelbuttons .darkmode {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: auto;
-  min-width: 30px;
-  min-height: 28px;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 60px;
+  min-height: 39px;
   margin: 0;
-  padding: 6px 8px;
+  padding: 10px 12px;
   border: none;
   background: Canvas;
   color: inherit;
@@ -693,7 +632,7 @@ body.has-ungroupable-selection .ungroupbtn {
   outline-offset: -0.5px;
   font-family: monospace;
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.2;
   box-sizing: border-box;
   appearance: none;
   -webkit-appearance: none;
@@ -708,7 +647,7 @@ body.has-ungroupable-selection .ungroupbtn {
   align-items: stretch;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(100vh - var(--bottom-dock-height, 92px) - 220px);
+  max-height: calc(100vh - var(--bottom-dock-height, 78px) - 88px);
   overflow-y: auto;
 }
 
@@ -732,7 +671,7 @@ body.has-ungroupable-selection .ungroupbtn {
 
 body:not(.mode-book) .books {
   overflow-x: visible;
-  padding: 0 8px;
+  padding: 0;
 }
 
 .books.zooming {
@@ -777,8 +716,20 @@ body:not(.native-zoomed):not(.mode-page):not(.share-preview) .page {
   z-index: 4;
 }
 
-.book .page {
+.book .signature:not(.newsignature):not(.pending-new-sig) > .page:not(.ghost),
+.book > .page:not(.ghost) {
   counter-increment: book-page;
+}
+
+.page::after {
+  color: var(--page-text-color, inherit);
+  color-scheme: var(--page-color-scheme, inherit);
+  forced-color-adjust: var(--page-forced-color-adjust, auto);
+}
+
+.page.page-number-out-of-range::after {
+  content: none !important;
+  display: none !important;
 }
 
 :where(.page > p) {
@@ -840,12 +791,11 @@ body .page > img.spread-right.spread-right.spread-right,
 
 /* Pure CSS Grid 2-column layout: every group/block starts its 1st page on the right unless leading spread */
 body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread) > .page:first-child,
-body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread) > .page:first-child,
 body.mode-spread .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.start-spread) > .page:first-child {
   grid-column: 2;
 }
 
-/* Spread view: 2-up spreads capped at 800px (excluding outer negative space) with locked viewport height */
+/* Spread view: 2-up spreads kept permanently at zoomed-out scale with locked viewport height */
 body.mode-spread .books,
 body.mode-spread .page {
   touch-action: pan-y;
@@ -857,9 +807,9 @@ body.mode-spread .book.currentbook {
   align-items: center;
   width: 100%;
   margin-inline: auto;
-  gap: calc(40px * var(--spread-zoom, 1));
-  padding: 50vh calc(var(--outer-pad-x, 24px) + 12px);
-  padding: calc(var(--stable-vh, 100svh) * 0.5) calc(var(--outer-pad-x, 24px) + 12px);
+  gap: calc(40px * 0.35);
+  padding: 50vh 26px;
+  padding: calc(var(--stable-vh, 100svh) * 0.5) 26px;
   box-sizing: border-box;
   pointer-events: none;
 }
@@ -868,10 +818,10 @@ body.mode-spread .book.currentbook > .signature:not(.newsignature):not(.pending-
 body.mode-spread .book.currentbook > .signature.ungrouped:not(.newsignature):not(.pending-new-sig) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  row-gap: calc(40px * var(--spread-zoom, 1));
+  row-gap: calc(40px * 0.35);
   width: 100%;
-  max-width: calc(min(100%, 800px, calc(84vh * 17 / 11)) * var(--spread-zoom, 1));
-  max-width: calc(min(100%, 800px, calc(var(--stable-vh, 100svh) * 0.84 * 17 / 11)) * var(--spread-zoom, 1));
+  max-width: calc(min(100%, 800px, calc(84vh * 17 / 11)) * 0.35);
+  max-width: calc(min(100%, 800px, calc(var(--stable-vh, 100svh) * 0.84 * 17 / 11)) * 0.35);
   margin-inline: auto;
   padding: 0;
   box-sizing: border-box;
@@ -887,7 +837,7 @@ body.mode-spread .book.currentbook .page {
 }
 
 body.mode-spread .book.currentbook .page > p {
-  font-size: calc(1em * var(--spread-zoom, 1));
+  font-size: calc(1em * 0.35);
 }
 
 /* Page view: single-column pages limited to the same height as books in book mode (excluding outer negative space) */
@@ -899,8 +849,8 @@ body.mode-page .book.currentbook {
   width: 100%;
   max-width: 100%;
   margin-inline: auto;
-  padding: 50vh calc(var(--outer-pad-x, 28px) + 12px);
-  padding: calc(var(--stable-vh, 100svh) * 0.5) calc(var(--outer-pad-x, 28px) + 12px);
+  padding: 50vh 26px;
+  padding: calc(var(--stable-vh, 100svh) * 0.5) 26px;
   box-sizing: border-box;
   pointer-events: none;
 }
@@ -922,6 +872,85 @@ body.mode-page .book.currentbook .page {
   border: 0.5px solid rgba(128, 128, 128, 0.5);
 }
 
+/* Blank pages in spread/page edit views show a centered upload icon + text/image-URL field */
+.blank-page-ui {
+  display: none;
+}
+
+body:not(.share-preview):is(.mode-spread, .mode-page) .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig) > .page:not(.ghost) > .blank-page-ui {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px;
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.blank-page-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: rgba(128, 128, 128, 0.72);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.blank-page-upload-btn:hover,
+.blank-page-upload-btn:focus-visible {
+  color: CanvasText;
+  outline: none;
+}
+
+.blank-page-text-input {
+  width: min(82%, 220px);
+  min-height: 24px;
+  max-height: 140px;
+  padding: 4px 7px;
+  box-sizing: border-box;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 0;
+  background: transparent;
+  color: CanvasText;
+  font: inherit;
+  font-size: clamp(11px, 1.8vw, 13px);
+  line-height: 1.35;
+  text-align: center;
+  resize: none;
+  overflow-y: auto;
+  pointer-events: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+body.mode-page .blank-page-text-input {
+  width: min(80%, 280px);
+}
+
+.blank-page-text-input::placeholder {
+  color: rgba(128, 128, 128, 0.65);
+}
+
+.blank-page-text-input:focus {
+  border-color: CanvasText;
+  outline: none;
+  text-align: left;
+}
+
+.blank-page-text-input.loading {
+  opacity: 0.55;
+}
+
 /* Unified subpage cursor and selection outline across spread and page views */
 body.mode-spread .book.currentbook .page > .currentsubpage:not(.selected):not(.droppable):not(.writeable),
 body.mode-page .book.currentbook .page > .currentsubpage:not(.selected):not(.droppable):not(.writeable),
@@ -932,141 +961,32 @@ body.mode-page .book.currentbook .page > .selected {
   z-index: 5;
 }
 
-/* Layout view: fixed 80px-wide groups (excluding outer padding ring), uniform page size sized to tallest group */
-body.mode-layout .books,
-body.mode-layout .page {
-  touch-action: pan-y;
-}
-
-body.mode-layout .book.currentbook {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 80px;
-  min-width: 80px;
-  max-width: 80px;
-  margin-inline: auto;
-  gap: 36px;
-  padding: 50vh 0;
-  padding: calc(var(--stable-vh, 100svh) * 0.5) 0;
-  pointer-events: none;
-}
-
-body.mode-layout .book.currentbook > .signature {
-  pointer-events: auto;
-}
-
-body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped) {
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(2, var(--layout-page-width, 40px));
-  justify-content: center;
-  row-gap: var(--layout-row-gap, 2px);
-  width: 80px;
-  min-width: 80px;
-  max-width: 80px;
-  padding: 0;
-  box-sizing: border-box;
-  border: none;
-  outline: none;
-  overflow: visible;
-  cursor: pointer;
-}
-
-body.mode-layout .book.currentbook > .signature.ungrouped:not(.newsignature):not(.pending-new-sig) {
-  display: grid;
-  grid-template-columns: repeat(2, var(--layout-page-width, 40px));
-  justify-content: center;
-  row-gap: var(--layout-row-gap, 2px);
-  width: 80px;
-  min-width: 80px;
-  max-width: 80px;
-  padding: 0;
-  box-sizing: border-box;
-  border: none;
-  outline: none;
-}
-
-body.mode-layout .book.currentbook > .signature.pending-new-sig {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 80px;
-  min-height: 60px;
-  padding: 6px;
-  box-sizing: border-box;
-  border: 2px dotted rgba(128, 128, 128, 0.75);
-  outline: none;
-  cursor: pointer;
-}
-
-body.mode-layout .book.currentbook > .signature.pending-new-sig.currentsignature,
-body.mode-layout .book.currentbook > .signature.pending-new-sig.selected {
-  border-color: CanvasText;
-  outline: none;
-}
-
-body.mode-layout .book.currentbook > .signature.pending-new-sig::before {
-  content: "+";
-  font-family: monospace;
-  font-size: 16px;
-}
-
-body.mode-layout .book.currentbook > .signature.pending-new-sig > * {
-  display: none;
-}
-
-body.mode-layout .book.currentbook > .signature > .page {
-  width: 100%;
-  border: 0.5px solid rgba(128, 128, 128, 0.45);
-  overflow: visible;
-  isolation: auto;
-  outline: none;
-  cursor: pointer;
-}
-
-body.mode-layout .book.currentbook > .signature > .page > * {
-  pointer-events: none;
-}
-
-body.mode-layout .book.currentbook > .signature > .page > p {
-  flex: 0 1 auto;
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-
-body.mode-layout .book .page::after {
-  display: none !important;
-}
-
-/* Book view: fixed 80px-wide, fixed-height (< locked viewport height) containers (excluding outer padding ring); horizontal center = current book */
-body.mode-book:not(.storage-open):not(.trash-open):not(.backups-open):not(.shares-open) {
-  height: 100vh;
-  height: var(--stable-vh, 100svh);
-  overflow: hidden;
-}
-
+/* Unified Book/Layout view: layout-style vertical groups laid out horizontally across books.
+   Gap between adjacent books' outer outlines = 0.5 * (book width + 2 * outer-pad-x).
+   Since each book's ::before overhangs by outer-pad-x on each side, grid column-gap = 0.5 * colWidth + 3 * outer-pad-x. */
 body.mode-book .books {
-  --book-sig-width: var(--book-sig-width-draft, 80px);
-  --book-meta-reserve: clamp(184px, 30vh, 224px);
+  --book-col-width: calc(var(--layout-page-width, 40px) * 2);
+  --book-meta-reserve: clamp(168px, 24vh, 210px);
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: 80px;
+  grid-auto-columns: var(--book-col-width, 80px);
   justify-content: flex-start;
   align-content: start;
   align-items: start;
-  height: 100vh;
-  height: var(--stable-vh, 100svh);
-  max-height: var(--stable-vh, 100svh);
+  height: auto;
+  min-height: 100vh;
+  min-height: var(--stable-vh, 100svh);
+  max-height: none;
   overflow-x: auto;
   overflow-y: hidden;
-  overscroll-behavior-y: none;
-  scroll-snap-type: x mandatory;
-  touch-action: pan-x;
+  scroll-snap-type: x proximity;
+  touch-action: pan-x pan-y;
   -webkit-overflow-scrolling: touch;
-  gap: max(112px, calc(var(--outer-pad-x, 40px) * 2 + 24px));
-  padding: 36px calc(50vw - 40px) calc(var(--bottom-dock-height, 0px) + var(--book-meta-reserve)) calc(50vw - 40px);
+  column-gap: calc(var(--book-col-width, 80px) * 0.5 + var(--outer-pad-x, 40px) * 3);
+  padding-top: calc(48px + var(--book-meta-reserve));
+  padding-right: calc(50vw - var(--book-col-width, 80px) / 2);
+  padding-bottom: calc(var(--stable-vh, 100svh) * 0.5 + var(--bottom-dock-height, 0px));
+  padding-left: calc(50vw - var(--book-col-width, 80px) / 2);
 }
 
 body.mode-book .books.wheel-scrolling {
@@ -1075,7 +995,7 @@ body.mode-book .books.wheel-scrolling {
 
 body.mode-book .book,
 body.mode-book .page {
-  touch-action: pan-x;
+  touch-action: pan-x pan-y;
 }
 
 body.mode-book .book {
@@ -1084,12 +1004,11 @@ body.mode-book .book {
   flex-direction: column;
   justify-content: flex-start;
   align-items: center;
-  gap: 3px;
-  width: 80px;
-  min-width: 80px;
-  max-width: 80px;
-  height: calc(100vh - var(--bottom-dock-height, 0px) - 36px - var(--book-meta-reserve));
-  height: calc(var(--stable-vh, 100svh) - var(--bottom-dock-height, 0px) - 36px - var(--book-meta-reserve));
+  gap: 36px;
+  width: var(--book-col-width, 80px);
+  min-width: var(--book-col-width, 80px);
+  max-width: var(--book-col-width, 80px);
+  height: auto;
   overflow: visible;
   padding: 0;
   box-sizing: border-box;
@@ -1102,9 +1021,13 @@ body.mode-book .book {
 
 body.mode-book .book.pending-new-book {
   justify-content: center;
+  justify-self: center;
+  width: max(48px, var(--book-col-width, 80px));
+  min-width: max(48px, var(--book-col-width, 80px));
+  max-width: max(48px, var(--book-col-width, 80px));
   border: 2px dotted rgba(128, 128, 128, 0.75);
   height: 112px;
-  align-self: center;
+  align-self: start;
 }
 
 body.mode-book .book.pending-new-book.currentbook,
@@ -1162,19 +1085,24 @@ body.mode-book .book.pending-new-book > * {
 body.mode-book:not(.share-preview) .book > .book-meta {
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   align-items: center;
   gap: 3px;
   position: absolute;
-  top: calc(100% + var(--outer-pad-y, 12px) + 4px);
+  bottom: calc(100% + var(--outer-pad-y, 12px) + 8px);
+  top: auto;
   left: 50%;
   transform: translateX(-50%);
-  width: 176px;
-  max-height: calc(var(--book-meta-reserve, 224px) - var(--outer-pad-y, 12px) - 10px);
+  width: min(
+    220px,
+    calc(var(--book-col-width, 80px) + var(--outer-pad-x, 40px) * 2)
+  );
+  max-height: calc(var(--book-meta-reserve, 184px) - var(--outer-pad-y, 12px) - 8px);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
-  padding-bottom: 4px;
+  padding-bottom: 2px;
   box-sizing: border-box;
   font-family: monospace;
   font-size: 11px;
@@ -1186,7 +1114,7 @@ body.mode-book:not(.share-preview) .book > .book-meta {
 
 .book-meta-title {
   width: 100%;
-  max-width: 140px;
+  max-width: 168px;
   padding: 1px 4px;
   border: none;
   border-bottom: 1px solid transparent;
@@ -1205,9 +1133,14 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   border-bottom-color: rgba(128, 128, 128, 0.6);
 }
 
+.book-meta-title.book-meta-title-conflict {
+  border-bottom-color: #dc2626;
+  color: #dc2626;
+}
+
 .book-meta-description {
   width: 100%;
-  max-width: 168px;
+  max-width: 188px;
   min-height: 18px;
   max-height: 48px;
   flex: 0 0 auto;
@@ -1255,7 +1188,8 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px 6px;
+  min-height: 39px;
+  padding: 8px 10px;
   background: Canvas;
   color: inherit;
   outline: 1px solid rgba(128, 128, 128, 0.5);
@@ -1263,9 +1197,10 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   cursor: pointer;
   white-space: nowrap;
   font-family: monospace;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.25;
   user-select: none;
+  box-sizing: border-box;
 }
 
 .book-meta-btn[aria-pressed="true"] {
@@ -1277,29 +1212,131 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   pointer-events: none;
 }
 
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  body.mode-book:not(.share-preview) .book > .book-meta {
+    width: min(
+      176px,
+      max(
+        calc(var(--book-col-width, 80px) + var(--outer-pad-x, 40px) * 2),
+        min(96px, calc(var(--book-col-width, 80px) * 1.5 + var(--outer-pad-x, 40px) * 3 - 10px))
+      )
+    );
+  }
+
+  body.mode-book:not(.share-preview) .book-meta-title {
+    max-width: 100%;
+  }
+
+  body.mode-book:not(.share-preview) .book-meta-description {
+    max-width: 100%;
+    min-height: 14px;
+    max-height: 26px;
+    padding: 1px 2px;
+    font-size: 8.5px;
+    line-height: 1.25;
+    overflow-y: hidden;
+  }
+
+  body.mode-book:not(.share-preview) .book-meta-btn {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+    min-height: 32px;
+    padding: 6px 6px;
+    font-size: 10px;
+  }
+
+  body.mode-book .book.editing-description,
+  body.mode-book .book:has(.book-meta-description:focus) {
+    z-index: 60;
+  }
+
+  body.mode-book:not(.share-preview) .book > .book-meta.editing-description,
+  body.mode-book:not(.share-preview) .book > .book-meta:has(.book-meta-description:focus) {
+    overflow: visible;
+    max-height: none;
+    z-index: 60;
+  }
+
+  body.mode-book:not(.share-preview) .book-meta-description.editing-description,
+  body.mode-book:not(.share-preview) .book-meta-description:focus {
+    width: min(260px, calc(100vw - 28px));
+    max-width: none;
+    min-height: 72px;
+    max-height: 132px;
+    padding: 6px 8px;
+    font-size: 16px;
+    line-height: 1.35;
+    background: Canvas;
+    border: 1px solid rgba(128, 128, 128, 0.65);
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
+    overflow-y: auto;
+    position: relative;
+    z-index: 61;
+  }
+}
+
 body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped) {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, var(--layout-page-width, 40px));
+  justify-content: center;
   flex: 0 0 auto;
-  row-gap: 1px;
-  width: var(--book-sig-width, 80px);
-  max-width: 100%;
-  padding: 2px;
+  row-gap: var(--layout-row-gap, 2px);
+  width: var(--book-col-width, 80px);
+  min-width: 0;
+  max-width: none;
+  padding: 0;
   box-sizing: border-box;
-  border: 1px solid transparent;
+  border: none;
+  outline: none;
+  overflow: visible;
   cursor: pointer;
 }
 
 body.mode-book .book > .signature.ungrouped:not(.newsignature):not(.pending-new-sig) {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, var(--layout-page-width, 40px));
+  justify-content: center;
   flex: 0 0 auto;
-  row-gap: 1px;
-  width: var(--book-sig-width, 80px);
-  max-width: 100%;
-  padding: 2px;
+  row-gap: var(--layout-row-gap, 2px);
+  width: var(--book-col-width, 80px);
+  min-width: 0;
+  max-width: none;
+  padding: 0;
   box-sizing: border-box;
-  border: 1px solid transparent;
+  border: none;
+  outline: none;
+}
+
+body.mode-book .book > .signature.pending-new-sig {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--book-col-width, 80px);
+  min-height: 60px;
+  padding: 6px;
+  box-sizing: border-box;
+  border: 2px dotted rgba(128, 128, 128, 0.75);
+  outline: none;
+  cursor: pointer;
+}
+
+body.mode-book .book > .signature.pending-new-sig.currentsignature,
+body.mode-book .book > .signature.pending-new-sig.selected {
+  border-color: CanvasText;
+  outline: none;
+}
+
+body.mode-book .book > .signature.pending-new-sig::before {
+  content: "+";
+  font-family: monospace;
+  font-size: 16px;
+}
+
+body.mode-book .book > .signature.pending-new-sig > * {
+  display: none;
 }
 
 body.mode-book .book > .signature > .page {
@@ -1330,7 +1367,7 @@ body.mode-book .book:not(:has(.signature:not(.newsignature))) > .signature.newsi
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: var(--book-sig-width, 80px);
+  width: var(--book-col-width, 80px);
   max-width: 100%;
   aspect-ratio: 8.5 / 11;
   box-sizing: border-box;
@@ -1347,39 +1384,31 @@ body.mode-book .book:not(:has(.signature:not(.newsignature))) > .signature.newsi
   display: none;
 }
 
-body.mode-book .book > .signature:not(.ungrouped).currentsignature:not(.selected):not(.droppable):not(:has(> .page.selected, > .page.currentpage)),
-body.mode-book .book > .signature:not(.ungrouped).droppable:not(.selected),
-body.mode-book .book > .signature:not(.ungrouped).selected {
-  outline: 2px dotted CanvasText;
-  outline-offset: 1px;
-  z-index: 4;
-}
-
 body.mode-book .book .page::after {
   display: none !important;
 }
 
-/* Remove center spine border in miniature 2-up modes (book/layout); keep the 1px (0.5px + 0.5px) spine in spread view */
-body:is(.mode-book, .mode-layout) .book > .signature > .page[data-spread-pos="left"] {
+/* Remove center spine border in miniature 2-up book/layout mode; keep the 1px (0.5px + 0.5px) spine in spread view */
+body.mode-book .book > .signature > .page[data-spread-pos="left"] {
   border-right: none;
 }
 
-body:is(.mode-book, .mode-layout) .book > .signature > .page[data-spread-pos="right"] {
+body.mode-book .book > .signature > .page[data-spread-pos="right"] {
   border-left: none;
 }
 
 /* Clip paired spread pages at the center spine so outward page & subelement outlines extend away from the spine without colliding */
-body:not(.share-preview):is(.mode-book, .mode-layout, .mode-spread) .book > .signature > .page[data-spread-pos="left"] {
+body:not(.share-preview):is(.mode-book, .mode-spread) .book > .signature > .page[data-spread-pos="left"] {
   clip-path: inset(-999px 0 -999px -999px);
 }
 
-body:not(.share-preview):is(.mode-book, .mode-layout, .mode-spread) .book > .signature > .page[data-spread-pos="right"] {
+body:not(.share-preview):is(.mode-book, .mode-spread) .book > .signature > .page[data-spread-pos="right"] {
   clip-path: inset(-999px -999px -999px 0);
 }
 
-/* Unified visual outer padding ring across all 4 views: 12px vertical, 10% of outer height horizontal */
+/* Unified visual outer padding ring across all views */
 body.mode-book .book::before,
-body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped)::before,
+body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped)::before,
 body.mode-spread .book.currentbook > .signature > .page::before,
 body.mode-page .book.currentbook .page::before {
   content: "";
@@ -1394,12 +1423,6 @@ body.mode-page .book.currentbook .page::before {
   z-index: -1;
 }
 
-/* Layout groups each use 10% of their own height without shadowing --outer-pad-x on descendant pages */
-body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped)::before {
-  left: calc(var(--sig-outer-pad-x, 12px) * -1);
-  right: calc(var(--sig-outer-pad-x, 12px) * -1);
-}
-
 /* Spread view split left/right outer rings so paired pages meet seamlessly at the 1px spine */
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]::before {
   right: 0;
@@ -1411,7 +1434,7 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="right"]
 
 /* Outer-level current outline drawn on the unified ::before outer padding ring */
 body.mode-book .book.currentbook:not(.selected):not(.droppable):not(:has(.signature:not(.ungrouped).currentsignature, .page.currentpage, .page.currentspread, .selected))::before,
-body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped).currentsignature:not(.selected):not(.droppable):not(:has(> .page.currentpage, > .page.currentspread, > .page.selected))::before,
+body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped).currentsignature:not(.selected):not(.droppable):not(:has(> .page.currentpage, > .page.currentspread, > .page.selected))::before,
 body.mode-page .book.currentbook:not(:has(.currentsubpage)) .page.currentpage:not(.selected):not(.droppable)::before,
 body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="solo"].currentspread:not(.selected):not(.droppable)::before,
 body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="left"].currentspread:not(.selected):not(.droppable):has(+ .page[data-spread-pos="right"].currentspread)::before,
@@ -1423,40 +1446,36 @@ body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .s
 
 /* Outer-level selection & drop borders drawn on the unified ::before outer padding ring */
 body.mode-book .book:is(.selected, .droppable)::before,
-body.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped):is(.selected, .droppable)::before,
+body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped):is(.selected, .droppable)::before,
 body.mode-page .book.currentbook .page:is(.selected, .droppable)::before,
-body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="solo"]:is(.selected, .droppable)::before,
+body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="solo"]:is(.selected, .droppable):not(.currentpage)::before,
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:is(.selected, .droppable):has(+ .page[data-spread-pos="right"]:is(.selected, .droppable))::before,
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:is(.selected, .droppable) + .page[data-spread-pos="right"]:is(.selected, .droppable)::before {
   border: 2px dotted CanvasText;
 }
 
-/* Inner-level page cursor/selection outlines in layout & book modes (offset outward away from spine via ::before) */
-body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="solo"]::before {
+/* Inner-level page cursor/selection outlines in book/layout mode (offset outward away from spine via ::before) */
+body.mode-book .book > .signature > .page[data-spread-pos="solo"]::before {
   top: -3px;
   bottom: -3px;
   left: -3px;
   right: -3px;
 }
 
-body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="left"]::before {
+body.mode-book .book > .signature > .page[data-spread-pos="left"]::before {
   top: -3px;
   bottom: -3px;
   left: -3px;
   right: 0;
 }
 
-body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="right"]::before {
+body.mode-book .book > .signature > .page[data-spread-pos="right"]::before {
   top: -3px;
   bottom: -3px;
   left: 0;
   right: -3px;
 }
 
-body.mode-layout .book.currentbook > .signature > .page.currentpage:not(.selected):not(.droppable)::before,
-body.mode-layout .book.currentbook > .signature > .page.currentspread:not(.selected):not(.droppable)::before,
-body.mode-layout .book.currentbook > .signature > .page.droppable:not(.selected)::before,
-body.mode-layout .book.currentbook > .signature > .page.selected::before,
 body.mode-book .book > .signature > .page.currentpage:not(.selected):not(.droppable)::before,
 body.mode-book .book > .signature > .page.currentspread:not(.selected):not(.droppable)::before,
 body.mode-book .book > .signature > .page.droppable:not(.selected)::before,
@@ -1465,24 +1484,24 @@ body.mode-book .book > .signature > .page.selected::before {
   z-index: 5;
 }
 
-body:is(.mode-layout, .mode-book) .book > .signature > .page:is(.currentpage, .currentspread, .selected, .droppable) {
+body.mode-book .book > .signature > .page:is(.currentpage, .currentspread, .selected, .droppable) {
   z-index: 2;
 }
 
 /* Remove dotted center divider when both pages of a 2-page spread are highlighted together */
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable):has(+ .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable))::before,
-body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable):has(+ .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable))::before {
+body.mode-book .book > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable):has(+ .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable))::before {
   border-right-width: 0 !important;
 }
 
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable) + .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable)::before,
-body:is(.mode-layout, .mode-book) .book > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable) + .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable)::before {
+body.mode-book .book > .signature > .page[data-spread-pos="left"]:is(.currentspread, .selected, .droppable) + .page[data-spread-pos="right"]:is(.currentspread, .selected, .droppable)::before {
   border-left-width: 0 !important;
 }
 
 /* Before-first insertion bar (when navigated above index 0) */
 body.before-first.mode-book .book.currentbook,
-body.before-first.mode-layout .book.currentbook > .signature:not(.ungrouped).currentsignature,
+body.before-first.mode-book .book.currentbook > .signature:not(.ungrouped).currentsignature,
 body.before-first.mode-spread .book.currentbook .currentsubpage,
 body.before-first.mode-spread .book.currentbook .page.currentpage,
 body.before-first.mode-page .book.currentbook .currentsubpage {
@@ -1490,9 +1509,9 @@ body.before-first.mode-page .book.currentbook .currentsubpage {
 }
 
 body.before-first.mode-book .book.currentbook::before,
-body.before-first.mode-layout .book.currentbook > .signature:not(.ungrouped).currentsignature::before,
-body.before-first.mode-layout .book.currentbook > .signature.ungrouped > .page.currentpage::before,
-body.before-first.mode-layout .book.currentbook > .signature.ungrouped > .page.currentspread::before,
+body.before-first.mode-book .book.currentbook > .signature:not(.ungrouped).currentsignature::before,
+body.before-first.mode-book .book.currentbook > .signature.ungrouped > .page.currentpage::before,
+body.before-first.mode-book .book.currentbook > .signature.ungrouped > .page.currentspread::before,
 body.before-first.mode-spread .book.currentbook .page.currentpage::before,
 body.before-first.mode-spread .book.currentbook .page.currentspread::before,
 body.before-first.mode-page .book.currentbook .page.currentpage::before,
@@ -1504,8 +1523,8 @@ body.before-first.mode-book .book.before-first-anchor {
   box-shadow: -3px 0 0 0 currentColor;
 }
 
-body.before-first.mode-layout .signature.before-first-anchor,
-body.before-first.mode-layout .page.before-first-anchor,
+body.before-first.mode-book .signature.before-first-anchor,
+body.before-first.mode-book .page.before-first-anchor,
 body.before-first.mode-spread .before-first-anchor,
 body.before-first.mode-page .before-first-anchor {
   box-shadow: 0 -3px 0 0 currentColor;
@@ -1516,9 +1535,7 @@ body.before-first.mode-page .before-first-anchor {
 }
 
 .class-match-highlight {
-  outline: 2px solid #f59e0b !important;
-  outline-offset: -2px;
-  box-shadow: inset 0 0 0 2px rgba(245, 158, 11, 0.35);
+  box-shadow: var(--class-ring-shadow, 0 0 0 2px #f59e0b) !important;
 }
 
 .class-group-header {
@@ -1537,12 +1554,17 @@ body.before-first.mode-page .before-first-anchor {
   pointer-events: none;
 }
 
+.classes > .spreadtoggle,
 .userclass,
+.marginclass,
+.thresholdclass,
 .newclass {
+  display: flex;
+  align-items: center;
   width: 100%;
   min-width: 60px;
-  min-height: 1.4em;
-  padding: 6px 10px;
+  min-height: 39px;
+  padding: 12px 10px;
   background: transparent;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
@@ -1550,15 +1572,183 @@ body.before-first.mode-page .before-first-anchor {
   white-space: pre-wrap;
   font-family: monospace;
   font-size: 12px;
+  font-weight: 400;
   line-height: 1.2;
   text-align: left;
   box-sizing: border-box;
 }
 
 .userclass.writeable,
+.marginclass.writeable,
+.thresholdclass.writeable,
 .newclass.writeable {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
   cursor: default;
-  padding: 4px 8px;
+  padding: 8px 10px;
+}
+
+.marginclass,
+.thresholdclass {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 10px;
+}
+
+.margin-class-name,
+.threshold-class-name {
+  line-height: 1.2;
+}
+
+.margin-class-values,
+.margin-edit-fields,
+.threshold-class-values,
+.threshold-edit-fields {
+  display: inline-flex;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 8px;
+  font-weight: 400;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.margin-val-col,
+.threshold-val-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.margin-val-label {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.65;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.margin-val-chip,
+.threshold-val-chip {
+  display: inline-block;
+  min-width: 1ch;
+  font-size: 11px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.margin-val-input,
+.threshold-val-input {
+  min-width: 3ch;
+  max-width: 14ch;
+  padding: 1px 2px;
+  margin: 0;
+  border: none;
+  border-bottom: 1px dotted rgba(128, 128, 128, 0.7);
+  background: transparent;
+  color: inherit;
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.2;
+  text-align: left;
+  outline: none;
+  box-sizing: border-box;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.threshold-val-input {
+  max-width: 6ch;
+  font-variant-numeric: tabular-nums;
+}
+
+.margin-val-input:focus,
+.threshold-val-input:focus {
+  border-bottom: 1px solid currentColor;
+}
+
+.class-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.15;
+}
+
+.class-field-label {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.65;
+  letter-spacing: 0.01em;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.class-name-input {
+  min-width: 4ch;
+  max-width: 24ch;
+  padding: 0 2px 1px;
+  margin: 0;
+  border: none;
+  border-bottom: 1px dotted rgba(128, 128, 128, 0.7);
+  background: transparent;
+  color: inherit;
+  font-family: monospace;
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1.15;
+  outline: none;
+  box-sizing: border-box;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.class-name-input:focus {
+  border-bottom: 1px solid currentColor;
+}
+
+.class-pn-range-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+
+.class-pn-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.class-pn-input {
+  min-width: 2.5ch;
+  max-width: 6ch;
+  padding: 1px 2px;
+  margin: 0;
+  border: none;
+  border-bottom: 1px dotted rgba(128, 128, 128, 0.7);
+  background: transparent;
+  color: inherit;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.2;
+  outline: none;
+  box-sizing: border-box;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.class-pn-input:focus {
+  border-bottom: 1px solid currentColor;
 }
 
 .class-kv-list {
@@ -1574,8 +1764,17 @@ body.before-first.mode-page .before-first-anchor {
   white-space: nowrap;
 }
 
+.class-kv-key-fixed {
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.2;
+  opacity: 0.85;
+  user-select: none;
+}
+
 .class-kv-key,
-.class-kv-val {
+.class-kv-val,
+.class-threshold-input {
   min-width: 3ch;
   max-width: 24ch;
   padding: 1px 2px;
@@ -1593,9 +1792,24 @@ body.before-first.mode-page .before-first-anchor {
   user-select: text;
 }
 
+.class-threshold-input {
+  min-width: 3.5ch;
+  max-width: 6ch;
+  font-variant-numeric: tabular-nums;
+}
+
 .class-kv-key:focus,
-.class-kv-val:focus {
+.class-kv-val:focus,
+.class-threshold-input:focus {
   border-bottom: 1px solid currentColor;
+}
+
+#threshold-svg-filters {
+  position: fixed;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .class-kv-sep {
@@ -1603,27 +1817,135 @@ body.before-first.mode-page .before-first-anchor {
   user-select: none;
 }
 
+.class-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.class-filter-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+}
+
+.class-filter-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(128, 128, 128, 0.45);
+}
+
+.class-filter-subrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+}
+
+.class-filter-fn {
+  opacity: 0.9;
+}
+
+.class-filter-arg {
+  font-variant-numeric: tabular-nums;
+}
+
+.userclass.margin-backed-hidden,
+.userclass.threshold-backed-hidden,
 .userclass.class-out-of-scope,
+.marginclass.class-out-of-scope,
+.thresholdclass.class-out-of-scope,
 .spreadtoggle.class-out-of-scope {
   display: none;
 }
 
-.userclass {
-  color: var(--class-color, inherit);
-}
-
-.spreadtoggle {
-  color: var(--class-color, inherit);
+.userclass:not(.class-unapplied),
+.marginclass:not(.class-unapplied),
+.thresholdclass:not(.class-unapplied),
+.spreadtoggle:not(.class-unapplied) {
+  color: CanvasText;
+  opacity: 1;
 }
 
 .userclass.class-unapplied,
+.marginclass.class-unapplied,
+.thresholdclass.class-unapplied,
 .spreadtoggle.class-unapplied {
   color: #888;
-  opacity: 0.72;
+  opacity: 0.7;
 }
 
 .userclass.unused {
   opacity: 0.55;
+}
+
+body.view-classes-open .userclass.class-color-active,
+body.view-classes-open .marginclass.class-color-active,
+body.view-classes-open .thresholdclass.class-color-active,
+body.view-classes-open .spreadtoggle.class-color-active {
+  color: var(--class-color);
+  outline: 1.5px solid var(--class-color);
+  outline-offset: -1px;
+}
+
+body.view-classes-open .userclass.class-color-active:not(.class-unapplied),
+body.view-classes-open .marginclass.class-color-active:not(.class-unapplied),
+body.view-classes-open .thresholdclass.class-color-active:not(.class-unapplied),
+body.view-classes-open .spreadtoggle.class-color-active:not(.class-unapplied) {
+  background: color-mix(in srgb, var(--class-color) 10%, transparent);
+  opacity: 1;
+}
+
+body.view-classes-open .userclass.class-color-active.class-unapplied,
+body.view-classes-open .marginclass.class-color-active.class-unapplied,
+body.view-classes-open .thresholdclass.class-color-active.class-unapplied,
+body.view-classes-open .spreadtoggle.class-color-active.class-unapplied {
+  opacity: 0.72;
+}
+
+.newclass.css-invalid,
+.userclass.css-invalid,
+.marginclass.css-invalid,
+.thresholdclass.css-invalid,
+body.view-classes-open .userclass.class-color-active.css-invalid,
+body.view-classes-open .marginclass.class-color-active.css-invalid,
+body.view-classes-open .thresholdclass.class-color-active.css-invalid {
+  color: #dc2626;
+  color: light-dark(#dc2626, #f87171);
+  outline: 1.5px solid #dc2626;
+  outline-color: light-dark(#dc2626, #f87171);
+  outline-offset: -1px;
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.class-kv-row.css-invalid,
+.class-kv-row.css-invalid .class-kv-key,
+.class-kv-row.css-invalid .class-kv-key-fixed,
+.class-kv-row.css-invalid .class-kv-val,
+.class-kv-row.css-invalid .class-threshold-input,
+.class-kv-row.css-invalid .class-kv-sep,
+.class-pn-field.css-invalid,
+.class-pn-field.css-invalid .class-pn-input,
+.margin-val-col.css-invalid,
+.margin-val-col.css-invalid .margin-val-input,
+.threshold-val-col.css-invalid,
+.threshold-val-col.css-invalid .threshold-val-input {
+  color: #dc2626;
+  color: light-dark(#dc2626, #f87171);
+}
+
+.class-kv-row.css-invalid .class-kv-key,
+.class-kv-row.css-invalid .class-kv-val,
+.class-kv-row.css-invalid .class-threshold-input,
+.class-pn-field.css-invalid .class-pn-input,
+.margin-val-col.css-invalid .margin-val-input,
+.threshold-val-col.css-invalid .threshold-val-input {
+  border-bottom-color: #dc2626;
+  border-bottom-color: light-dark(#dc2626, #f87171);
 }
 
 .newclass:empty:before {
@@ -1651,13 +1973,14 @@ body:not(.share-preview) .book .page.preselected,
 body:not(.share-preview) .book .page.droppable,
 body.mode-book .book.selected,
 body.mode-book .book.droppable,
-body.mode-layout .book.currentbook > .signature:not(.ungrouped).selected,
-body.mode-layout .book.currentbook > .signature:not(.ungrouped).droppable {
+body.mode-book .book > .signature:not(.ungrouped).selected,
+body.mode-book .book > .signature:not(.ungrouped).droppable {
   outline: none;
 }
 
 /* Spread view inner-level single-page cursor and selection outline (extends away from spine; keeps outer ::before ring untouched) */
 body.mode-spread .book.currentbook:not(:has(.currentsubpage)) .page.currentpage:not(.selected):not(.droppable),
+body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="solo"].currentpage:is(.selected, .droppable),
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:is(.selected, .droppable):not(:has(+ .page[data-spread-pos="right"]:is(.selected, .droppable))),
 body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:not(.selected):not(.droppable) + .page[data-spread-pos="right"]:is(.selected, .droppable) {
   outline: 2px dotted CanvasText;
@@ -1671,75 +1994,8 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   text-decoration: underline;
 }
 
-.classestoggle.class-mode-open {
+.classestoggle.classes-open {
   text-decoration: underline;
-}
-
-.classestoggle.class-mode-active,
-.newclass.class-mode-active {
-  color: CanvasText;
-  opacity: 1;
-  text-decoration: underline;
-  outline: 1px solid CanvasText;
-  outline-offset: -0.5px;
-  position: relative;
-  z-index: 1;
-}
-
-.userclass.class-mode-active,
-.spreadtoggle.class-mode-active {
-  opacity: 1;
-  text-decoration: underline;
-  outline: 1px solid var(--class-color, #ff0000);
-  outline-offset: -0.5px;
-  position: relative;
-  z-index: 1;
-}
-
-.userclass.class-mode-active:not(.class-unapplied),
-.spreadtoggle.class-mode-active:not(.class-unapplied) {
-  color: var(--class-color, #ff0000);
-}
-
-/* Class Mode: color-coded concentric 1px offset rings via box-shadow (preserves dotted current/selection outline) */
-body.class-mode.mode-book .book.class-mode-applied::before,
-body.class-mode.mode-layout .book.currentbook > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped).class-mode-applied::before,
-body.class-mode.mode-page .book.currentbook .page.class-mode-applied::before,
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="solo"].class-mode-applied::before,
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="left"].class-mode-applied::before,
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="right"].class-mode-applied::before {
-  box-shadow: var(--class-ring-outer, none);
-}
-
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="left"].class-mode-applied::before {
-  clip-path: inset(-32px 0 -32px -32px);
-}
-
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-class-spread-join="right"].class-mode-applied::before {
-  clip-path: inset(-32px -32px -32px 0);
-}
-
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:not([data-class-spread-join]).class-mode-applied,
-body.class-mode.mode-spread .book.currentbook > .signature > .page[data-spread-pos="right"]:not([data-class-spread-join]).class-mode-applied {
-  box-shadow: var(--class-ring-inner, none);
-  z-index: 4;
-}
-
-body.class-mode.mode-book .book > .signature:not(.ungrouped).class-mode-applied,
-body.class-mode.mode-layout .book.currentbook > .signature > .page.class-mode-applied,
-body.class-mode.mode-book .book > .signature > .page.class-mode-applied {
-  box-shadow: var(--class-ring-compact, none);
-}
-
-body.class-mode .book .page > :is(img, p).class-mode-applied,
-body.class-mode:is(.mode-spread, .mode-page) .book.currentbook .page > :is(img, p).class-mode-applied {
-  box-shadow: var(--class-ring-inner, none);
-  z-index: 5;
-}
-
-body.class-mode.mode-book .book .page > :is(img, p).class-mode-applied,
-body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
-  box-shadow: var(--class-ring-compact, none);
 }
 
 .r2 {
@@ -1776,7 +2032,7 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
   width: 100%;
   box-sizing: border-box;
   min-height: 170px;
-  padding: 40px 96px calc(var(--bottom-dock-height, 92px) + 16px) 12px;
+  padding: 48px 96px calc(var(--bottom-dock-height, 92px) + 16px) 12px;
   gap: 8px;
 }
 
@@ -1791,7 +2047,10 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
 }
 
 .storage-class-title {
-  padding: 6px 10px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 39px;
+  padding: 10px 12px;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
   background: Canvas;
@@ -1799,7 +2058,10 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
 }
 
 .storage-class-header [role="button"] {
-  padding: 6px 10px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 39px;
+  padding: 10px 12px;
   background: Canvas;
   color: inherit;
   outline: 1px solid rgba(128, 128, 128, 0.5);
@@ -1902,7 +2164,7 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
   width: 100%;
   box-sizing: border-box;
   min-height: 170px;
-  padding: 40px 96px calc(var(--bottom-dock-height, 92px) + 16px) 12px;
+  padding: 48px 96px calc(var(--bottom-dock-height, 92px) + 16px) 12px;
   gap: 8px;
 }
 
@@ -1964,7 +2226,7 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
   .storage-class-view,
   .trash {
     grid-template-columns: repeat(auto-fill, minmax(min(170px, calc((100% - 14px) / 3)), 1fr));
-    padding: 36px 86px calc(var(--bottom-dock-height, 92px) + 16px) 8px;
+    padding: 46px 86px calc(var(--bottom-dock-height, 92px) + 16px) 8px;
     gap: 6px;
   }
 }
@@ -1975,7 +2237,7 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
   width: 100%;
   max-width: 640px;
   box-sizing: border-box;
-  padding: 40px 96px 24px 12px;
+  padding: 48px 96px 24px 12px;
   gap: 10px;
   font-family: monospace;
   font-size: 13px;
@@ -1990,13 +2252,16 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
 
 .backups-header [role="button"],
 .backup-item [role="button"] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 39px;
   border: none;
   background: Canvas;
   color: inherit;
   cursor: pointer;
   font-family: monospace;
   font-size: 13px;
-  padding: 6px 10px;
+  padding: 10px 12px;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
   box-sizing: border-box;
@@ -2050,7 +2315,7 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
   width: 100%;
   max-width: 680px;
   box-sizing: border-box;
-  padding: 40px 96px 24px 12px;
+  padding: 48px 96px 24px 12px;
   gap: 10px;
   font-family: monospace;
   font-size: 13px;
@@ -2067,7 +2332,8 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
 .shares-url-input {
   flex: 1 1 220px;
   min-width: 160px;
-  padding: 6px 8px;
+  min-height: 39px;
+  padding: 10px 10px;
   border: none;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
@@ -2083,13 +2349,16 @@ body.class-mode.mode-layout .book .page > :is(img, p).class-mode-applied {
 .shares-header [role="button"],
 .shares-url-form [role="button"],
 .share-item [role="button"] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 39px;
   border: none;
   background: Canvas;
   color: inherit;
   cursor: pointer;
   font-family: monospace;
   font-size: 12px;
-  padding: 6px 10px;
+  padding: 10px 12px;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
   box-sizing: border-box;
@@ -2178,10 +2447,6 @@ body.storage-open:not(.storage-class-filter) .storage {
   display: grid;
 }
 
-.storage > .storage-shelf-hidden {
-  display: none !important;
-}
-
 body.storage-open.storage-class-filter .storage {
   display: none;
 }
@@ -2195,7 +2460,6 @@ body.backups-open .storage,
 body.backups-open .storage-class-view,
 body.backups-open .trash,
 body.backups-open .shares,
-body.backups-open .new-drawer,
 body.backups-open .classes-drawer,
 body.backups-open .selection-actions,
 body.backups-open .bottom-dock {
@@ -2211,7 +2475,6 @@ body.shares-open .storage,
 body.shares-open .storage-class-view,
 body.shares-open .trash,
 body.shares-open .backups,
-body.shares-open .new-drawer,
 body.shares-open .classes-drawer,
 body.shares-open .selection-actions,
 body.shares-open .bottom-dock {
@@ -2235,7 +2498,6 @@ body.shares-open .shares {
 .share-preview .shares,
 .share-preview .trashbutton,
 .share-preview .storagebutton,
-.share-preview .kevinbutton,
 .share-preview .backupsbutton,
 .share-preview .sharesbutton,
 .share-preview .url {

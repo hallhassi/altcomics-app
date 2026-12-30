@@ -566,9 +566,6 @@
         storage.hydrateImage(img, false);
       } else if (entry.src) {
         img.src = entry.src;
-        if (entry.mirrorToR2 && /^https?:\/\//i.test(entry.src)) {
-          mirrorExternalImgToR2(img, entry.src);
-        }
       }
       return img;
     }
