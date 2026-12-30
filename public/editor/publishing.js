@@ -23,9 +23,14 @@
       getBookStatus,
       setBookStatus,
       getBookTitle,
+      getBookName,
+      getBookAuthors,
       getBookDescription,
+      getBookOriginals,
+      normalizeBookMetaLine,
       normalizeBookDescription,
       parseYYMMDDWindow,
+      getCopiedBookHtmlFromPaste,
       getCustomClasses,
       getPublishedClassesCss,
       parseHtmlForLiveDom,
@@ -48,6 +53,7 @@
       isBookMode,
       setCurrentBook,
       scrollBookCenteredHorizontalInstant,
+      sortBooksByTitleDesc,
       recordChange,
       replaceCurrentSnapshot,
       scheduleSaveToDB,
@@ -150,6 +156,7 @@
           if (justPublished || b.dataset.bookCountdown !== '1') {
             setBookStatus(b, 'published');
             b.dataset.bookCountdown = '1';
+            b.dataset.bookEverLive = '1';
             if (justPublished && b.dataset.publishedDirty !== '1') {
               recordPublishedBookSnapshot(b);
             }
@@ -224,7 +231,7 @@
       return keys;
     }
 
-    const PUBLISHED_SNAPSHOT_SIG_VERSION = 3;
+    const PUBLISHED_SNAPSHOT_SIG_VERSION = 4;
 
     function getBookContentSignature(bookEl) {
       if (!bookEl) return '';
@@ -269,7 +276,7 @@
         delete el.dataset.filenameLabel;
       });
       const bookCustomClasses = getCustomClasses(clone, getBookSystemClasses()).sort().join(' ');
-      return `${getBookTitle(bookEl)}||${getBookDescription(bookEl)}||${bookCustomClasses}||${clone.innerHTML}||${getPublishedClassesCss(bookEl)}`;
+      return `${getBookTitle(bookEl)}||${getBookName(bookEl)}||${getBookAuthors(bookEl)}||${getBookDescription(bookEl)}||${getBookOriginals(bookEl)}||${bookCustomClasses}||${clone.innerHTML}||${getPublishedClassesCss(bookEl)}`;
     }
 
     function computeNormalizedSnapshotSignature(snap) {
@@ -280,8 +287,14 @@
         : [];
       tempBook.className = ['book', ...customClasses].join(' ');
       if (snap.title) tempBook.dataset.bookTitle = snap.title;
+      const cleanName = normalizeBookMetaLine(snap.name || '');
+      if (cleanName) tempBook.dataset.bookName = cleanName;
+      const cleanAuthors = normalizeBookMetaLine(snap.authors || '');
+      if (cleanAuthors) tempBook.dataset.bookAuthors = cleanAuthors;
       const cleanDesc = normalizeBookDescription(snap.description || '');
       if (cleanDesc) tempBook.dataset.bookDescription = cleanDesc;
+      const cleanOriginals = normalizeBookMetaLine(snap.originals || '');
+      if (cleanOriginals) tempBook.dataset.bookOriginals = cleanOriginals;
       tempBook.appendChild(parseHtmlForLiveDom(snap.innerHtml));
       return getBookContentSignature(tempBook);
     }
@@ -308,7 +321,10 @@
       return {
         slug: (bookEl.dataset.publishSlug || getBookTitle(bookEl) || '').trim(),
         title: getBookTitle(bookEl),
+        name: getBookName(bookEl),
+        authors: getBookAuthors(bookEl),
         description: getBookDescription(bookEl),
+        originals: getBookOriginals(bookEl),
         bookCustomClasses: getCustomClasses(bookEl, getBookSystemClasses()),
         innerHtml: clone.innerHTML,
         classesCss: getPublishedClassesCss(bookEl),
@@ -320,6 +336,7 @@
 
     function recordPublishedBookSnapshot(bookEl) {
       if (!bookEl || !booksContainer.contains(bookEl)) return null;
+      bookEl.dataset.bookEverLive = '1';
       const snap = capturePublishedBookSnapshot(bookEl);
       if (!snap) return null;
       const store = getPublishedSnapshotsStore();
@@ -361,9 +378,21 @@
           if (snap.title) bookEl.dataset.bookTitle = snap.title;
           else delete bookEl.dataset.bookTitle;
 
+          const cleanName = normalizeBookMetaLine(snap.name || '');
+          if (cleanName) bookEl.dataset.bookName = cleanName;
+          else delete bookEl.dataset.bookName;
+
+          const cleanAuthors = normalizeBookMetaLine(snap.authors || '');
+          if (cleanAuthors) bookEl.dataset.bookAuthors = cleanAuthors;
+          else delete bookEl.dataset.bookAuthors;
+
           const cleanDesc = normalizeBookDescription(snap.description || '');
           if (cleanDesc) bookEl.dataset.bookDescription = cleanDesc;
           else delete bookEl.dataset.bookDescription;
+
+          const cleanOriginals = normalizeBookMetaLine(snap.originals || '');
+          if (cleanOriginals) bookEl.dataset.bookOriginals = cleanOriginals;
+          else delete bookEl.dataset.bookOriginals;
 
           const bookSystemClasses = getBookSystemClasses();
           const preservedSystemClasses = Array.from(bookEl.classList).filter((c) =>
@@ -559,15 +588,123 @@
       return slugifyBookTitle(getBookTitle(bookEl) || (bookEl && bookEl.dataset && bookEl.dataset.publishSlug) || '');
     }
 
+    const MONTH_NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    const WEEKDAY_LABELS = ['s', 'm', 't', 'w', 't', 'f', 's'];
+
+    function formatYYMMDD(year, month, day) {
+      if (!Number.isInteger(year) || year < 2000 || year > 2099) return '';
+      if (!Number.isInteger(month) || month < 1 || month > 12) return '';
+      if (!Number.isInteger(day) || day < 1 || day > 31) return '';
+      const check = new Date(Date.UTC(year, month - 1, day));
+      if (
+        check.getUTCFullYear() !== year ||
+        check.getUTCMonth() !== month - 1 ||
+        check.getUTCDate() !== day
+      ) {
+        return '';
+      }
+      return (
+        String(year % 100).padStart(2, '0') +
+        String(month).padStart(2, '0') +
+        String(day).padStart(2, '0')
+      );
+    }
+
+    function formatReadableDateFromYYMMDD(yymmdd) {
+      const win = parseYYMMDDWindow(yymmdd);
+      if (!win) return '';
+      return `${win.year}-${String(win.month).padStart(2, '0')}-${String(win.day).padStart(2, '0')}`;
+    }
+
+    function getChicagoYMDFromDate(date) {
+      if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return null;
+      try {
+        const parts = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/Chicago',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).formatToParts(date);
+        const year = Number(parts.find((p) => p.type === 'year')?.value);
+        const month = Number(parts.find((p) => p.type === 'month')?.value);
+        const day = Number(parts.find((p) => p.type === 'day')?.value);
+        if (Number.isInteger(year) && Number.isInteger(month) && Number.isInteger(day)) {
+          return { year, month, day };
+        }
+      } catch {}
+      return {
+        year: date.getFullYear(),
+        month: date.getMonth() + 1,
+        day: date.getDate(),
+      };
+    }
+
+    function getChicagoTodayYMD() {
+      return (
+        getChicagoYMDFromDate(new Date()) || {
+          year: new Date().getFullYear(),
+          month: new Date().getMonth() + 1,
+          day: new Date().getDate(),
+        }
+      );
+    }
+
+    function getBookDateYYMMDD(bookEl) {
+      if (!bookEl || !bookEl.dataset) return '';
+      const fromTitle = parseYYMMDDWindow(getBookTitle(bookEl));
+      if (fromTitle) return fromTitle.slug;
+      const fromSlug = parseYYMMDDWindow(bookEl.dataset.publishSlug || '');
+      if (fromSlug) return fromSlug.slug;
+      if (bookEl.dataset.timedRelease) {
+        const ms = Date.parse(bookEl.dataset.timedRelease);
+        if (Number.isFinite(ms)) {
+          const ymd = getChicagoYMDFromDate(new Date(ms));
+          if (ymd) return formatYYMMDD(ymd.year, ymd.month, ymd.day);
+        }
+      }
+      return '';
+    }
+
+    function getTakenBookDates(excludeBookEl = null) {
+      const taken = new Set();
+      for (const other of getBooks()) {
+        if (!other || other === excludeBookEl) continue;
+        if (getBookStatus(other) === 'unpublished') continue;
+        const otherDate = getBookDateYYMMDD(other);
+        if (otherDate) taken.add(otherDate);
+        const otherSlugWin = parseYYMMDDWindow((other.dataset && other.dataset.publishSlug) || '');
+        if (otherSlugWin) taken.add(otherSlugWin.slug);
+      }
+      return taken;
+    }
+
+    function findConflictingBookForDate(bookEl, rawDate) {
+      const win = parseYYMMDDWindow(rawDate);
+      if (!win) return null;
+      const target = win.slug;
+      for (const other of getBooks()) {
+        if (!other || other === bookEl) continue;
+        if (getBookStatus(other) === 'unpublished') continue;
+        const otherDate = getBookDateYYMMDD(other);
+        if (otherDate && otherDate === target) return other;
+        const otherSlug = ((other.dataset && other.dataset.publishSlug) || '').trim();
+        if (otherSlug && otherSlug === target) return other;
+      }
+      return null;
+    }
+
     function findConflictingBookForTitle(bookEl, rawTitle) {
       const cleanTitle = String(rawTitle || '').replace(/[\r\n]+/g, '').trim();
       if (isDefaultOrEmptyBookTitle(cleanTitle)) return null;
+      const dateConflict = findConflictingBookForDate(bookEl, cleanTitle);
+      if (dateConflict) return dateConflict;
       const lowerTitle = cleanTitle.toLowerCase();
       const targetSlug = slugifyBookTitle(cleanTitle);
       const lowerSlug = targetSlug ? targetSlug.toLowerCase() : '';
 
       for (const other of getBooks()) {
         if (!other || other === bookEl) continue;
+        if (getBookStatus(other) === 'unpublished') continue;
         const otherTitle = getBookTitle(other);
         if (!isDefaultOrEmptyBookTitle(otherTitle) && otherTitle.toLowerCase() === lowerTitle) {
           return other;
@@ -602,8 +739,13 @@
       for (let i = 0; i < books.length; i++) {
         const other = books[i];
         if (!other || other === bookEl) continue;
+        if (getBookStatus(other) === 'unpublished') continue;
         const otherPublishSlug = ((other.dataset && other.dataset.publishSlug) || '').trim().toLowerCase();
         if (otherPublishSlug === lowerSlug) {
+          if (!bookAlreadyOwns || i < bookIdx) return true;
+        }
+        const otherDate = getBookDateYYMMDD(other).toLowerCase();
+        if (otherDate && otherDate === lowerSlug) {
           if (!bookAlreadyOwns || i < bookIdx) return true;
         }
         const otherSlug = getSlugForBook(other);
@@ -616,55 +758,42 @@
       return false;
     }
 
-    function showDuplicateTitleFeedback(titleInput) {
-      if (!titleInput) return;
-      titleInput.classList.add('book-meta-title-conflict');
-      titleInput.title = 'Another book already has this title';
-      if (titleInput._conflictTimer) clearTimeout(titleInput._conflictTimer);
-      titleInput._conflictTimer = setTimeout(() => {
-        titleInput._conflictTimer = null;
-        titleInput.classList.remove('book-meta-title-conflict');
-        if (titleInput.title === 'Another book already has this title') {
-          titleInput.removeAttribute('title');
+    function showDuplicateDateFeedback(targetEl) {
+      if (!targetEl) return;
+      targetEl.classList.add('book-meta-date-conflict');
+      const prevTitle = targetEl.getAttribute('title');
+      targetEl.title = 'Another book already has this date';
+      if (targetEl._conflictTimer) clearTimeout(targetEl._conflictTimer);
+      targetEl._conflictTimer = setTimeout(() => {
+        targetEl._conflictTimer = null;
+        targetEl.classList.remove('book-meta-date-conflict');
+        if (targetEl.title === 'Another book already has this date') {
+          if (prevTitle) targetEl.setAttribute('title', prevTitle);
+          else targetEl.removeAttribute('title');
         }
       }, 1800);
     }
 
+    function hasBookBeenLive(bookEl) {
+      if (!bookEl) return false;
+      const status = getBookStatus(bookEl);
+      if (status === 'published' || status === 'private') return true;
+      if (
+        bookEl.dataset &&
+        (bookEl.dataset.bookEverLive === '1' || bookEl.dataset.bookPermanent === '1')
+      ) {
+        return true;
+      }
+      if (getPublishedBookSnapshot(bookEl)) return true;
+      return false;
+    }
+
     function flushBookMetaInputs(bookEl) {
       if (!bookEl || !booksContainer.contains(bookEl)) return false;
-      const metaEl = bookEl.querySelector(':scope > .book-meta');
-      if (!metaEl) return false;
-      let changed = false;
-
-      const titleInput = metaEl.querySelector(':scope > .book-meta-title');
-      if (titleInput) {
-        const prevTitle = getBookTitle(bookEl);
-        const nextTitle = titleInput.value.replace(/[\r\n]+/g, '').trim().slice(0, 64);
-        if (nextTitle !== prevTitle) {
-          if (findConflictingBookForTitle(bookEl, nextTitle)) {
-            titleInput.value = prevTitle;
-            showDuplicateTitleFeedback(titleInput);
-          } else {
-            if (nextTitle) bookEl.dataset.bookTitle = nextTitle;
-            else delete bookEl.dataset.bookTitle;
-            changed = true;
-          }
-        }
+      if (metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl === bookEl) {
+        return flushMetaPopoverInputs({ recordUndo: false });
       }
-
-      const descInput = metaEl.querySelector(':scope > .book-meta-description');
-      if (descInput) {
-        const prevDesc = getBookDescription(bookEl);
-        const nextDesc = normalizeBookDescription(descInput.value);
-        if (nextDesc !== prevDesc) {
-          if (nextDesc) bookEl.dataset.bookDescription = nextDesc;
-          else delete bookEl.dataset.bookDescription;
-          changed = true;
-        }
-        descInput._initialDesc = nextDesc;
-      }
-
-      return changed;
+      return false;
     }
 
     async function pushBookStateToWorker(
@@ -686,10 +815,10 @@
       const slug = getSlugForBook(bookEl);
       if (!slug) return null;
       if (isSlugOwnedByAnotherBook(slug, bookEl)) {
-        console.warn(`Blocked publishing "${slug}" because another book already uses this title.`);
+        console.warn(`Blocked publishing "${slug}" because another book already uses this date.`);
         if (!silent) {
-          const titleInput = bookEl.querySelector(':scope > .book-meta > .book-meta-title');
-          showDuplicateTitleFeedback(titleInput);
+          const dateBtn = bookEl.querySelector(':scope > .book-meta > .book-meta-date');
+          showDuplicateDateFeedback(dateBtn);
           syncAllBookMetaUI();
         }
         return null;
@@ -755,6 +884,7 @@
         setBookStatus(bookEl, status);
 
         if (status === 'published') {
+          bookEl.dataset.bookEverLive = '1';
           recordPublishedBookSnapshot(bookEl);
         } else {
           bookLastSyncedSig.set(bookEl, getBookContentSignature(bookEl));
@@ -855,6 +985,851 @@
       return Number.isFinite(rel) && Number.isFinite(exp) && now >= rel && now < exp;
     }
 
+    function applyBookDateChange(bookEl, rawNextDate, triggerEl = null) {
+      if (!bookEl || !booksContainer.contains(bookEl)) return false;
+      if (hasBookBeenLive(bookEl)) return false;
+      const nextDate = String(rawNextDate || '').trim();
+      const prevDate = getBookDateYYMMDD(bookEl);
+      const prevTitle = getBookTitle(bookEl);
+      const prevStatus = getBookStatus(bookEl);
+      const prevSlug = bookEl.dataset.publishSlug || prevDate || prevTitle || null;
+
+      if (nextDate) {
+        const nextWin = parseYYMMDDWindow(nextDate);
+        if (!nextWin) return false;
+        if (findConflictingBookForDate(bookEl, nextWin.slug)) {
+          showDuplicateDateFeedback(triggerEl || bookEl.querySelector(':scope > .book-meta > .book-meta-date'));
+          return false;
+        }
+        if (nextWin.slug === prevDate && prevStatus !== 'unpublished') {
+          return true;
+        }
+
+        const nowMs = Date.now();
+        recordChange(
+          () => {
+            bookEl.dataset.bookTitle = nextWin.slug;
+            delete bookEl.dataset.explicitUnpublished;
+            if (nextWin.expiresMs > nowMs) {
+              delete bookEl.dataset.explicitPrivate;
+              bookEl.dataset.timedRelease = nextWin.releaseIso;
+              bookEl.dataset.timedExpires = nextWin.expiresIso;
+              bookEl.dataset.bookCountdown = '1';
+              delete bookEl.dataset.bookPermanent;
+              const nextSt = nowMs >= nextWin.releaseMs ? 'published' : 'staged';
+              if (nextSt === 'published') bookEl.dataset.bookEverLive = '1';
+              setBookStatus(bookEl, nextSt);
+            } else {
+              bookEl.dataset.timedRelease = nextWin.releaseIso;
+              bookEl.dataset.timedExpires = nextWin.expiresIso;
+              delete bookEl.dataset.bookCountdown;
+              bookEl.dataset.explicitPrivate = '1';
+              bookEl.dataset.bookEverLive = '1';
+              setBookStatus(bookEl, 'private');
+            }
+          },
+          () => {
+            if (!booksContainer.contains(bookEl)) return;
+            const u = cloud ? cloud.getCurrentUser() : null;
+            const canSyncWorker = Boolean(!getIsOffline() && u && u.emailVerified);
+            if (nextWin.expiresMs > Date.now()) {
+              scheduleStagedAutoSync(bookEl, prevSlug && prevSlug !== nextWin.slug ? prevSlug : null, {
+                allowLive: true,
+              });
+            } else if (canSyncWorker) {
+              void pushBookStateToWorker(bookEl, {
+                status: 'private',
+                countdown: false,
+                permanent: false,
+                releaseAt: nextWin.releaseIso,
+                expiresAt: nextWin.expiresIso,
+                previousSlug: prevSlug && prevSlug !== nextWin.slug ? prevSlug : null,
+                silent: true,
+              });
+            }
+            sortBooksByTitleDesc();
+            syncTimedBookShelves({ persist: false });
+            syncAllBookMetaUI();
+            if (isBookMode()) {
+              setCurrentBook(bookEl);
+              scrollBookCenteredHorizontalInstant(bookEl);
+            }
+            if (metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl === bookEl) {
+              metaPopoverAnchorEl = bookEl.querySelector(':scope > .book-meta > .book-meta-date') || metaPopoverAnchorEl;
+              renderBookMetaPopover();
+            }
+          }
+        );
+        return true;
+      }
+
+      // Clearing date: unpublish back to unpublished state
+      if (prevStatus === 'unpublished' && !prevDate && !prevTitle) return true;
+      recordChange(
+        () => {
+          delete bookEl.dataset.bookTitle;
+          delete bookEl.dataset.timedRelease;
+          delete bookEl.dataset.timedExpires;
+          delete bookEl.dataset.bookCountdown;
+          delete bookEl.dataset.bookPermanent;
+          delete bookEl.dataset.explicitPrivate;
+          delete bookEl.dataset.publishSlug;
+          delete bookEl.dataset.publishedDirty;
+          bookEl.dataset.explicitUnpublished = '1';
+          setBookStatus(bookEl, 'unpublished');
+        },
+        () => {
+          if (!booksContainer.contains(bookEl)) return;
+          const u = cloud ? cloud.getCurrentUser() : null;
+          const canSyncWorker = Boolean(!getIsOffline() && u && u.emailVerified);
+          if (canSyncWorker && prevSlug && !isSlugOwnedByAnotherBook(prevSlug, bookEl)) {
+            void storage.unpublishBook(prevSlug).catch(() => {});
+          }
+          sortBooksByTitleDesc();
+          syncTimedBookShelves({ persist: false });
+          syncAllBookMetaUI();
+          if (isBookMode()) {
+            setCurrentBook(bookEl);
+            scrollBookCenteredHorizontalInstant(bookEl);
+          }
+          if (metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl === bookEl) {
+            metaPopoverAnchorEl = bookEl.querySelector(':scope > .book-meta > .book-meta-date') || metaPopoverAnchorEl;
+            renderBookMetaPopover();
+          }
+        }
+      );
+      return true;
+    }
+
+    // Shared minimalist book metadata edit popover (date picker + title + authors + description)
+    let metaPopoverEl = null;
+    let metaPopoverBookEl = null;
+    let metaPopoverAnchorEl = null;
+    let metaPopoverViewYear = 2026;
+    let metaPopoverViewMonth = 1;
+    let metaPopoverListenersBound = false;
+    let metaPopoverFields = null;
+
+    function resolveOriginalsHref(rawVal) {
+      const val = normalizeBookMetaLine(rawVal);
+      if (!val) return '';
+      if (/^\?share=[a-zA-Z0-9_-]{6,64}$/.test(val)) {
+        return `${window.location.origin}${window.location.pathname}${val}`;
+      }
+      if (/^\/[a-zA-Z0-9_-]{1,64}(?:\?.*)?$/.test(val)) {
+        return `${window.location.origin}${val}`;
+      }
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.href;
+        }
+      } catch (_) {}
+      return '';
+    }
+
+    async function publishCopiedBookAsOriginalsShare(copiedHtml) {
+      if (!copiedHtml || typeof copiedHtml !== 'string') return null;
+      const u = cloud ? cloud.getCurrentUser() : null;
+      if (!u || !u.emailVerified || getIsOffline() || typeof cloud.publishShare !== 'function') {
+        throw new Error('Sign in to save a pasted book as a link');
+      }
+      const wrapper = document.createElement('div');
+      wrapper.appendChild(parseHtmlForLiveDom(copiedHtml));
+      const tempBook = wrapper.querySelector('.book');
+      if (!tempBook) return null;
+      storage.hydrateImages(tempBook);
+      await storage.uploadLocalImagesInRoot(tempBook);
+      const flatBook = buildFlattenedBookElement(tempBook, {
+        includeSignatureMarkers: true,
+        forPublish: true,
+      });
+      if (!flatBook) return null;
+      const firstInput = tempBook.querySelector(INPUT_SELECTOR);
+      const firstText = firstInput ? (firstInput.textContent || '').trim() : '';
+      const rawTitle =
+        getBookName(tempBook) || getBookTitle(tempBook) || firstText || 'Originals';
+      const shareId = await cloud.publishShare({
+        shareId: null,
+        title: rawTitle.slice(0, 120),
+        bookHtml: flatBook.outerHTML,
+        classesCss: getPublishedClassesCss(tempBook),
+        colorScheme: colorSchemeMeta.content,
+      });
+      if (!shareId) return null;
+      return `${window.location.origin}${window.location.pathname}?share=${shareId}`;
+    }
+
+    function flushMetaPopoverInputs({ recordUndo = true } = {}) {
+      const bookEl = metaPopoverBookEl;
+      if (!bookEl || !booksContainer.contains(bookEl) || !metaPopoverFields) return false;
+      const { nameInput, authorsInput, descInput, originalsInput, initial } = metaPopoverFields;
+      const nextName = nameInput ? normalizeBookMetaLine(nameInput.value) : getBookName(bookEl);
+      const nextAuthors = authorsInput ? normalizeBookMetaLine(authorsInput.value) : getBookAuthors(bookEl);
+      const nextDesc = descInput ? normalizeBookDescription(descInput.value) : getBookDescription(bookEl);
+      const nextOriginals = originalsInput && !originalsInput.disabled
+        ? normalizeBookMetaLine(originalsInput.value)
+        : getBookOriginals(bookEl);
+
+      if (nameInput) nameInput.value = nextName;
+      if (authorsInput) authorsInput.value = nextAuthors;
+      if (descInput) descInput.value = nextDesc;
+      if (originalsInput && !originalsInput.disabled) originalsInput.value = nextOriginals;
+
+      const changed =
+        nextName !== initial.name ||
+        nextAuthors !== initial.authors ||
+        nextDesc !== initial.description ||
+        nextOriginals !== initial.originals;
+
+      if (!changed) return false;
+
+      if (recordUndo) {
+        // Restore initial values before recordChange so undo cleanly reverts to them
+        if (initial.name) bookEl.dataset.bookName = initial.name;
+        else delete bookEl.dataset.bookName;
+        if (initial.authors) bookEl.dataset.bookAuthors = initial.authors;
+        else delete bookEl.dataset.bookAuthors;
+        if (initial.description) bookEl.dataset.bookDescription = initial.description;
+        else delete bookEl.dataset.bookDescription;
+        if (initial.originals) bookEl.dataset.bookOriginals = initial.originals;
+        else delete bookEl.dataset.bookOriginals;
+
+        recordChange(
+          () => {
+            if (nextName) bookEl.dataset.bookName = nextName;
+            else delete bookEl.dataset.bookName;
+            if (nextAuthors) bookEl.dataset.bookAuthors = nextAuthors;
+            else delete bookEl.dataset.bookAuthors;
+            if (nextDesc) bookEl.dataset.bookDescription = nextDesc;
+            else delete bookEl.dataset.bookDescription;
+            if (nextOriginals) bookEl.dataset.bookOriginals = nextOriginals;
+            else delete bookEl.dataset.bookOriginals;
+          },
+          () => {
+            if (booksContainer.contains(bookEl) && getBookStatus(bookEl) === 'staged') {
+              scheduleStagedAutoSync(bookEl);
+            }
+          }
+        );
+      } else {
+        if (nextName) bookEl.dataset.bookName = nextName;
+        else delete bookEl.dataset.bookName;
+        if (nextAuthors) bookEl.dataset.bookAuthors = nextAuthors;
+        else delete bookEl.dataset.bookAuthors;
+        if (nextDesc) bookEl.dataset.bookDescription = nextDesc;
+        else delete bookEl.dataset.bookDescription;
+        if (nextOriginals) bookEl.dataset.bookOriginals = nextOriginals;
+        else delete bookEl.dataset.bookOriginals;
+        trackPublishedAndStagedBookEdits();
+        scheduleSaveToDB();
+      }
+
+      initial.name = nextName;
+      initial.authors = nextAuthors;
+      initial.description = nextDesc;
+      initial.originals = nextOriginals;
+      return true;
+    }
+
+    function closeBookMetaPopover({ commit = true } = {}) {
+      if (commit && metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl) {
+        flushMetaPopoverInputs({ recordUndo: true });
+      }
+      if (metaPopoverEl && metaPopoverEl.parentElement) {
+        metaPopoverEl.remove();
+      }
+      if (metaPopoverAnchorEl) {
+        metaPopoverAnchorEl.setAttribute('aria-expanded', 'false');
+      }
+      metaPopoverBookEl = null;
+      metaPopoverAnchorEl = null;
+      metaPopoverFields = null;
+    }
+
+    function positionBookMetaPopover() {
+      if (!metaPopoverEl || !metaPopoverAnchorEl || !document.body.contains(metaPopoverAnchorEl)) {
+        closeBookMetaPopover({ commit: true });
+        return;
+      }
+      const rect = metaPopoverAnchorEl.getBoundingClientRect();
+      const vw = window.innerWidth || document.documentElement.clientWidth || 360;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 640;
+      const pad = 8;
+      const pw = metaPopoverEl.offsetWidth || 236;
+      const ph = metaPopoverEl.offsetHeight || 260;
+
+      let left = rect.left + rect.width / 2 - pw / 2;
+      left = Math.max(pad, Math.min(vw - pw - pad, left));
+
+      let top = rect.bottom + 6;
+      if (top + ph > vh - pad && rect.top - ph - 6 >= pad) {
+        top = rect.top - ph - 6;
+      } else if (top + ph > vh - pad) {
+        top = Math.max(pad, vh - ph - pad);
+      }
+
+      metaPopoverEl.style.left = `${Math.round(left)}px`;
+      metaPopoverEl.style.top = `${Math.round(top)}px`;
+    }
+
+    function ensureMetaPopoverListeners() {
+      if (metaPopoverListenersBound) return;
+      metaPopoverListenersBound = true;
+      document.addEventListener(
+        'pointerdown',
+        (e) => {
+          if (!metaPopoverEl || !metaPopoverEl.parentElement) return;
+          const target = e.target;
+          if (metaPopoverEl.contains(target)) return;
+          if (metaPopoverAnchorEl && metaPopoverAnchorEl.contains(target)) return;
+          closeBookMetaPopover({ commit: true });
+        },
+        true
+      );
+      document.addEventListener(
+        'keydown',
+        (e) => {
+          if (!metaPopoverEl || !metaPopoverEl.parentElement) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            const anchorToFocus = metaPopoverAnchorEl;
+            closeBookMetaPopover({ commit: true });
+            if (anchorToFocus && document.body.contains(anchorToFocus)) {
+              anchorToFocus.focus({ preventScroll: true });
+            }
+          }
+        },
+        true
+      );
+      window.addEventListener('resize', () => {
+        if (metaPopoverEl && metaPopoverEl.parentElement) positionBookMetaPopover();
+      });
+      if (booksContainer) {
+        booksContainer.addEventListener(
+          'scroll',
+          () => {
+            if (metaPopoverEl && metaPopoverEl.parentElement) closeBookMetaPopover({ commit: true });
+          },
+          { passive: true }
+        );
+      }
+    }
+
+    function renderBookMetaPopover() {
+      if (!metaPopoverEl || !metaPopoverBookEl) return;
+      const bookEl = metaPopoverBookEl;
+      const status = getBookStatus(bookEl);
+      const hasListedStatus = status === 'published' || status === 'private' || status === 'staged';
+      const dateYYMMDD = hasListedStatus ? getBookDateYYMMDD(bookEl) : '';
+      const dateLocked = hasBookBeenLive(bookEl);
+      const inActive24h = isBookInActiveTimedWindow(bookEl);
+      const isPermanent = bookEl.dataset.bookPermanent === '1';
+      const isDirtyLive = status === 'published' && bookEl.dataset.publishedDirty === '1';
+      const isBusy = bookBusySet.has(bookEl);
+      const user = cloud ? cloud.getCurrentUser() : null;
+      const canRemote = Boolean(!getIsOffline() && user && user.emailVerified);
+
+      const statusLabel = isBusy
+        ? '...'
+        : status === 'published' && inActive24h
+          ? 'live'
+          : status === 'staged'
+            ? 'scheduled'
+            : status === 'published'
+              ? 'public'
+              : status === 'private'
+                ? 'private'
+                : '';
+
+      metaPopoverEl.innerHTML = '';
+
+      // 1. Date section (uneditable if the book has been live; inline calendar picker otherwise)
+      const dateSection = document.createElement('div');
+      dateSection.className = 'book-meta-popover-section';
+
+      const dateHeadRow = document.createElement('div');
+      dateHeadRow.className = 'book-meta-popover-label-row';
+      const dateLabel = document.createElement('span');
+      dateLabel.className = 'book-meta-popover-label';
+      dateLabel.textContent = 'date';
+      dateHeadRow.appendChild(dateLabel);
+      if (statusLabel) {
+        const statusSpan = document.createElement('span');
+        statusSpan.className = 'book-meta-popover-status';
+        statusSpan.textContent = statusLabel;
+        dateHeadRow.appendChild(statusSpan);
+      }
+      dateSection.appendChild(dateHeadRow);
+
+      if (dateLocked) {
+        const readOnlyEl = document.createElement('div');
+        readOnlyEl.className = 'book-meta-popover-date-readonly';
+        const readable = dateYYMMDD ? formatReadableDateFromYYMMDD(dateYYMMDD) : '';
+        readOnlyEl.textContent = dateYYMMDD
+          ? readable
+            ? `${dateYYMMDD} (${readable})`
+            : dateYYMMDD
+          : getBookTitle(bookEl) || '—';
+        readOnlyEl.title = 'Date cannot be edited once a book has been live';
+        dateSection.appendChild(readOnlyEl);
+      } else {
+        const todayYMD = getChicagoTodayYMD();
+        const todayYYMMDD = formatYYMMDD(todayYMD.year, todayYMD.month, todayYMD.day);
+        const takenDates = getTakenBookDates(bookEl);
+
+        const dateValRow = document.createElement('div');
+        dateValRow.className = 'book-meta-popover-date-current';
+        const valText = document.createElement('span');
+        const readable = dateYYMMDD ? formatReadableDateFromYYMMDD(dateYYMMDD) : '';
+        valText.textContent = dateYYMMDD ? `${dateYYMMDD} (${readable})` : 'none';
+        dateValRow.appendChild(valText);
+        if (dateYYMMDD) {
+          const clearBtn = document.createElement('button');
+          clearBtn.type = 'button';
+          clearBtn.className = 'book-date-picker-action';
+          clearBtn.textContent = 'clear';
+          clearBtn.title = 'Remove date';
+          clearBtn.disabled = isBusy;
+          clearBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (bookBusySet.has(bookEl)) return;
+            flushMetaPopoverInputs({ recordUndo: false });
+            applyBookDateChange(bookEl, '', metaPopoverAnchorEl);
+          });
+          dateValRow.appendChild(clearBtn);
+        }
+        dateSection.appendChild(dateValRow);
+
+        const calWrap = document.createElement('div');
+        calWrap.className = 'book-date-picker-inline';
+
+        const header = document.createElement('div');
+        header.className = 'book-date-picker-header';
+
+        const makeNavBtn = (label, ariaLabel, deltaMonths) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'book-date-picker-nav';
+          b.textContent = label;
+          b.setAttribute('aria-label', ariaLabel);
+          b.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            flushMetaPopoverInputs({ recordUndo: false });
+            let total = metaPopoverViewYear * 12 + (metaPopoverViewMonth - 1) + deltaMonths;
+            const minTotal = 2000 * 12;
+            const maxTotal = 2099 * 12 + 11;
+            total = Math.max(minTotal, Math.min(maxTotal, total));
+            metaPopoverViewYear = Math.floor(total / 12);
+            metaPopoverViewMonth = (total % 12) + 1;
+            renderBookMetaPopover();
+          });
+          return b;
+        };
+
+        const prevYearBtn = makeNavBtn('«', 'Previous year', -12);
+        const prevMonthBtn = makeNavBtn('‹', 'Previous month', -1);
+        const labelEl = document.createElement('div');
+        labelEl.className = 'book-date-picker-month';
+        labelEl.textContent = `${MONTH_NAMES[metaPopoverViewMonth - 1]} ${metaPopoverViewYear}`;
+        const nextMonthBtn = makeNavBtn('›', 'Next month', 1);
+        const nextYearBtn = makeNavBtn('»', 'Next year', 12);
+
+        header.append(prevYearBtn, prevMonthBtn, labelEl, nextMonthBtn, nextYearBtn);
+        calWrap.appendChild(header);
+
+        const weekdays = document.createElement('div');
+        weekdays.className = 'book-date-picker-weekdays';
+        for (const wd of WEEKDAY_LABELS) {
+          const cell = document.createElement('div');
+          cell.className = 'book-date-picker-weekday';
+          cell.textContent = wd;
+          weekdays.appendChild(cell);
+        }
+        calWrap.appendChild(weekdays);
+
+        const grid = document.createElement('div');
+        grid.className = 'book-date-picker-grid';
+        const firstWeekday = new Date(Date.UTC(metaPopoverViewYear, metaPopoverViewMonth - 1, 1)).getUTCDay();
+        const daysInMonth = new Date(Date.UTC(metaPopoverViewYear, metaPopoverViewMonth, 0)).getUTCDate();
+
+        for (let i = 0; i < firstWeekday; i++) {
+          const empty = document.createElement('div');
+          empty.className = 'book-date-picker-empty';
+          grid.appendChild(empty);
+        }
+
+        for (let day = 1; day <= daysInMonth; day++) {
+          const yymmdd = formatYYMMDD(metaPopoverViewYear, metaPopoverViewMonth, day);
+          const dayBtn = document.createElement('button');
+          dayBtn.type = 'button';
+          dayBtn.className = 'book-date-picker-day';
+          dayBtn.textContent = String(day);
+          if (yymmdd === dateYYMMDD) {
+            dayBtn.classList.add('selected');
+            dayBtn.setAttribute('aria-pressed', 'true');
+          }
+          if (yymmdd === todayYYMMDD) {
+            dayBtn.classList.add('today');
+          }
+          if (takenDates.has(yymmdd)) {
+            dayBtn.classList.add('taken');
+            dayBtn.disabled = true;
+            dayBtn.title = 'Another book already has this date';
+          } else {
+            dayBtn.disabled = isBusy;
+            dayBtn.title = formatReadableDateFromYYMMDD(yymmdd);
+            dayBtn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (bookBusySet.has(bookEl)) return;
+              flushMetaPopoverInputs({ recordUndo: false });
+              applyBookDateChange(bookEl, yymmdd, metaPopoverAnchorEl);
+            });
+          }
+          grid.appendChild(dayBtn);
+        }
+        calWrap.appendChild(grid);
+
+        const calFoot = document.createElement('div');
+        calFoot.className = 'book-date-picker-footer';
+        const todayBtn = document.createElement('button');
+        todayBtn.type = 'button';
+        todayBtn.className = 'book-date-picker-action';
+        todayBtn.textContent = 'today';
+        todayBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          flushMetaPopoverInputs({ recordUndo: false });
+          metaPopoverViewYear = todayYMD.year;
+          metaPopoverViewMonth = todayYMD.month;
+          renderBookMetaPopover();
+        });
+        calFoot.appendChild(todayBtn);
+        calWrap.appendChild(calFoot);
+
+        dateSection.appendChild(calWrap);
+      }
+
+      metaPopoverEl.appendChild(dateSection);
+
+      // Helper for live + undoable text fields
+      const initial = {
+        name: getBookName(bookEl),
+        authors: getBookAuthors(bookEl),
+        description: getBookDescription(bookEl),
+        originals: getBookOriginals(bookEl),
+      };
+
+      let originalsOpenLink = null;
+      const syncOriginalsOpenLink = (rawVal) => {
+        if (!originalsOpenLink) return;
+        const href = resolveOriginalsHref(rawVal);
+        if (href) {
+          originalsOpenLink.href = href;
+          originalsOpenLink.hidden = false;
+        } else {
+          originalsOpenLink.removeAttribute('href');
+          originalsOpenLink.hidden = true;
+        }
+      };
+
+      const onLiveFieldInput = () => {
+        if (!metaPopoverFields || !booksContainer.contains(bookEl)) return;
+        const liveName = normalizeBookMetaLine(metaPopoverFields.nameInput.value);
+        if (liveName) bookEl.dataset.bookName = liveName;
+        else delete bookEl.dataset.bookName;
+
+        const liveAuthors = normalizeBookMetaLine(metaPopoverFields.authorsInput.value);
+        if (liveAuthors) bookEl.dataset.bookAuthors = liveAuthors;
+        else delete bookEl.dataset.bookAuthors;
+
+        const liveDesc = normalizeBookDescription(metaPopoverFields.descInput.value);
+        if (liveDesc) bookEl.dataset.bookDescription = liveDesc;
+        else delete bookEl.dataset.bookDescription;
+
+        if (!metaPopoverFields.originalsInput.disabled) {
+          const liveOriginals = normalizeBookMetaLine(metaPopoverFields.originalsInput.value);
+          if (liveOriginals) bookEl.dataset.bookOriginals = liveOriginals;
+          else delete bookEl.dataset.bookOriginals;
+          syncOriginalsOpenLink(liveOriginals);
+        }
+
+        trackPublishedAndStagedBookEdits();
+        scheduleSaveToDB();
+      };
+
+      const onFieldBlur = () => {
+        flushMetaPopoverInputs({ recordUndo: true });
+      };
+
+      const bindFieldKeys = (el, { isTextarea = false } = {}) => {
+        el.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') return; // handled by popover listener
+          e.stopPropagation();
+          if (!isTextarea && e.key === 'Enter') {
+            e.preventDefault();
+            el.blur();
+          } else if (isTextarea && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            el.blur();
+          }
+        });
+        el.addEventListener('keyup', (e) => e.stopPropagation());
+      };
+
+      const makeLabeledField = (labelText, inputEl, extraHeadEl = null) => {
+        const section = document.createElement('div');
+        section.className = 'book-meta-popover-section';
+        if (extraHeadEl) {
+          const headRow = document.createElement('div');
+          headRow.className = 'book-meta-popover-label-row';
+          const textSpan = document.createElement('span');
+          textSpan.className = 'book-meta-popover-label';
+          textSpan.textContent = labelText;
+          headRow.appendChild(textSpan);
+          headRow.appendChild(extraHeadEl);
+          section.appendChild(headRow);
+          section.appendChild(inputEl);
+          return section;
+        }
+        const label = document.createElement('label');
+        label.className = 'book-meta-popover-label';
+        const textSpan = document.createElement('span');
+        textSpan.className = 'book-meta-popover-label-text';
+        textSpan.textContent = labelText;
+        label.appendChild(textSpan);
+        label.appendChild(inputEl);
+        section.appendChild(label);
+        return section;
+      };
+
+      // 2. Title field
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.className = 'book-meta-field-input';
+      nameInput.placeholder = 'title';
+      nameInput.autocomplete = 'off';
+      nameInput.value = initial.name;
+      nameInput.addEventListener('input', onLiveFieldInput);
+      nameInput.addEventListener('blur', onFieldBlur);
+      bindFieldKeys(nameInput);
+      metaPopoverEl.appendChild(makeLabeledField('title', nameInput));
+
+      // 3. Authors field
+      const authorsInput = document.createElement('input');
+      authorsInput.type = 'text';
+      authorsInput.className = 'book-meta-field-input';
+      authorsInput.placeholder = 'authors';
+      authorsInput.autocomplete = 'off';
+      authorsInput.value = initial.authors;
+      authorsInput.addEventListener('input', onLiveFieldInput);
+      authorsInput.addEventListener('blur', onFieldBlur);
+      bindFieldKeys(authorsInput);
+      metaPopoverEl.appendChild(makeLabeledField('authors', authorsInput));
+
+      // 4. Description field
+      const descInput = document.createElement('textarea');
+      descInput.className = 'book-meta-field-textarea';
+      descInput.rows = 3;
+      descInput.placeholder = 'description';
+      descInput.autocomplete = 'off';
+      descInput.value = initial.description;
+      descInput.addEventListener('input', onLiveFieldInput);
+      descInput.addEventListener('blur', onFieldBlur);
+      bindFieldKeys(descInput, { isTextarea: true });
+      metaPopoverEl.appendChild(makeLabeledField('description', descInput));
+
+      // 5. Originals field (accepts share link or pasted book -> auto-saves as persistent share link)
+      originalsOpenLink = document.createElement('a');
+      originalsOpenLink.className = 'book-meta-popover-link';
+      originalsOpenLink.textContent = 'open';
+      originalsOpenLink.target = '_blank';
+      originalsOpenLink.rel = 'noopener noreferrer';
+      originalsOpenLink.hidden = true;
+      syncOriginalsOpenLink(initial.originals);
+
+      const originalsInput = document.createElement('input');
+      originalsInput.type = 'text';
+      originalsInput.className = 'book-meta-field-input';
+      originalsInput.placeholder = 'paste book or share link';
+      originalsInput.autocomplete = 'off';
+      originalsInput.setAttribute('aria-label', 'Originals link');
+      originalsInput.value = initial.originals;
+      originalsInput.addEventListener('input', onLiveFieldInput);
+      originalsInput.addEventListener('blur', onFieldBlur);
+      originalsInput.addEventListener('paste', (e) => {
+        const copiedHtml =
+          typeof getCopiedBookHtmlFromPaste === 'function'
+            ? getCopiedBookHtmlFromPaste(e.clipboardData)
+            : null;
+        if (!copiedHtml) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const prevVal = originalsInput.value;
+        originalsInput.disabled = true;
+        originalsInput.value = 'saving...';
+        void publishCopiedBookAsOriginalsShare(copiedHtml)
+          .then((shareUrl) => {
+            originalsInput.disabled = false;
+            if (!shareUrl) {
+              originalsInput.value = prevVal;
+              return;
+            }
+            originalsInput.value = shareUrl;
+            if (booksContainer.contains(bookEl)) {
+              syncOriginalsOpenLink(shareUrl);
+              if (
+                metaPopoverBookEl === bookEl &&
+                metaPopoverFields &&
+                metaPopoverFields.originalsInput === originalsInput
+              ) {
+                bookEl.dataset.bookOriginals = shareUrl;
+                flushMetaPopoverInputs({ recordUndo: true });
+              } else {
+                recordChange(
+                  () => {
+                    bookEl.dataset.bookOriginals = shareUrl;
+                  },
+                  () => {
+                    if (booksContainer.contains(bookEl) && getBookStatus(bookEl) === 'staged') {
+                      scheduleStagedAutoSync(bookEl);
+                    }
+                  }
+                );
+              }
+            }
+          })
+          .catch((err) => {
+            console.error('Failed to save pasted book for originals:', err);
+            originalsInput.disabled = false;
+            originalsInput.value = prevVal;
+            originalsInput.placeholder = 'sign in to paste book';
+            setTimeout(() => {
+              if (originalsInput.placeholder === 'sign in to paste book') {
+                originalsInput.placeholder = 'paste book or share link';
+              }
+            }, 2500);
+          });
+      });
+      bindFieldKeys(originalsInput);
+      metaPopoverEl.appendChild(makeLabeledField('originals', originalsInput, originalsOpenLink));
+
+      metaPopoverFields = { nameInput, authorsInput, descInput, originalsInput, initial };
+
+      // 5. Dirty live actions (republish / discard changes)
+      if (status === 'published' && isDirtyLive) {
+        const actionsRow = document.createElement('div');
+        actionsRow.className = 'book-meta-popover-actions';
+
+        const makeActionBtn = (label, onClick, { disabled = false, titleText = '' } = {}) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'book-meta-popover-btn';
+          btn.textContent = label;
+          if (titleText) btn.title = titleText;
+          btn.disabled = disabled || isBusy;
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (btn.disabled) return;
+            flushMetaPopoverInputs({ recordUndo: true });
+            onClick();
+          });
+          return btn;
+        };
+
+        actionsRow.appendChild(
+          makeActionBtn(
+            'republish',
+            () => {
+              const keepWindow = inActive24h;
+              void pushBookStateToWorker(bookEl, {
+                status: 'published',
+                countdown: keepWindow,
+                permanent: keepWindow ? false : isPermanent || true,
+                releaseAt: keepWindow ? bookEl.dataset.timedRelease : null,
+                expiresAt: keepWindow ? bookEl.dataset.timedExpires : null,
+              }).then(() => {
+                if (metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl === bookEl) {
+                  renderBookMetaPopover();
+                }
+              });
+            },
+            { disabled: !canRemote, titleText: 'Push edits to live published book' }
+          )
+        );
+
+        const hasLocalSnapshot = Boolean(getPublishedBookSnapshot(bookEl));
+        actionsRow.appendChild(
+          makeActionBtn(
+            'discard changes',
+            () => {
+              closeBookMetaPopover({ commit: false });
+              void discardPublishedBookChanges(bookEl);
+            },
+            { disabled: !hasLocalSnapshot && !canRemote, titleText: 'Revert to last published state' }
+          )
+        );
+        metaPopoverEl.appendChild(actionsRow);
+      }
+
+      positionBookMetaPopover();
+    }
+
+    function openBookMetaPopover(bookEl, anchorEl) {
+      if (!bookEl || !anchorEl || !booksContainer.contains(bookEl)) return;
+      if (
+        metaPopoverEl &&
+        metaPopoverEl.parentElement &&
+        metaPopoverBookEl === bookEl &&
+        metaPopoverAnchorEl === anchorEl
+      ) {
+        closeBookMetaPopover({ commit: true });
+        return;
+      }
+      closeBookMetaPopover({ commit: true });
+      ensureMetaPopoverListeners();
+
+      if (!metaPopoverEl) {
+        metaPopoverEl = document.createElement('div');
+        metaPopoverEl.className = 'book-meta-popover';
+        metaPopoverEl.setAttribute('role', 'dialog');
+        metaPopoverEl.setAttribute('aria-label', 'Edit book details');
+        const stopPopover = (e) => e.stopPropagation();
+        metaPopoverEl.addEventListener('mousedown', stopPopover);
+        metaPopoverEl.addEventListener('pointerdown', stopPopover);
+        metaPopoverEl.addEventListener('click', stopPopover);
+        metaPopoverEl.addEventListener('dblclick', stopPopover);
+        metaPopoverEl.addEventListener('wheel', stopPopover, { passive: true });
+        metaPopoverEl.addEventListener('keydown', (e) => {
+          if (e.key !== 'Escape') e.stopPropagation();
+        });
+        metaPopoverEl.addEventListener('keyup', stopPopover);
+      }
+
+      metaPopoverBookEl = bookEl;
+      metaPopoverAnchorEl = anchorEl;
+      metaPopoverAnchorEl.setAttribute('aria-expanded', 'true');
+
+      const existingDate = getBookStatus(bookEl) !== 'unpublished' ? getBookDateYYMMDD(bookEl) : '';
+      const existingWin = parseYYMMDDWindow(existingDate);
+      if (existingWin) {
+        metaPopoverViewYear = existingWin.year;
+        metaPopoverViewMonth = existingWin.month;
+      } else {
+        const todayYMD = getChicagoTodayYMD();
+        metaPopoverViewYear = todayYMD.year;
+        metaPopoverViewMonth = todayYMD.month;
+      }
+
+      document.body.appendChild(metaPopoverEl);
+      renderBookMetaPopover();
+    }
+
     function syncBookMetaUI(bookEl) {
       if (!bookEl || !booksContainer.contains(bookEl) || isSharePreview) return;
       let metaEl = bookEl.querySelector(':scope > .book-meta');
@@ -873,339 +1848,66 @@
 
       const title = getBookTitle(bookEl);
       const status = getBookStatus(bookEl);
-      const inActive24h = isBookInActiveTimedWindow(bookEl);
-      const isScheduledCountdown = status === 'staged';
-      const isLiveCountingDown = status === 'published' && inActive24h;
-      const isPermanent = bookEl.dataset.bookPermanent === '1';
-      const isDirtyLive = status === 'published' && bookEl.dataset.publishedDirty === '1';
+      const hasListedStatus = status === 'published' || status === 'private' || status === 'staged';
+      const dateYYMMDD = hasListedStatus ? getBookDateYYMMDD(bookEl) : '';
       const isBusy = bookBusySet.has(bookEl);
-      const user = cloud ? cloud.getCurrentUser() : null;
-      const canRemote = Boolean(!getIsOffline() && user && user.emailVerified);
 
-      let titleInput = metaEl.querySelector(':scope > .book-meta-title');
-      const titleFocused = Boolean(titleInput && document.activeElement === titleInput);
-      if (!titleInput) {
-        titleInput = document.createElement('input');
-        titleInput.type = 'text';
-        titleInput.className = 'book-meta-title';
-        titleInput.placeholder = 'YYMMDD';
-        titleInput.spellcheck = false;
-        titleInput.autocomplete = 'off';
-        titleInput.setAttribute('aria-label', 'Book title');
-        titleInput.addEventListener('focus', () => {
-          titleInput._initialTitle = getBookTitle(bookEl);
-        });
-        titleInput.addEventListener('keydown', (e) => {
-          e.stopPropagation();
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            titleInput.blur();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            titleInput.value =
-              typeof titleInput._initialTitle === 'string' ? titleInput._initialTitle : getBookTitle(bookEl);
-            titleInput.blur();
-          }
-        });
-        titleInput.addEventListener('keyup', (e) => e.stopPropagation());
-        titleInput.addEventListener('blur', () => {
-          const prevTitle =
-            typeof titleInput._initialTitle === 'string' ? titleInput._initialTitle : getBookTitle(bookEl);
-          delete titleInput._initialTitle;
-          const nextTitle = titleInput.value.replace(/[\r\n]+/g, '').trim().slice(0, 64);
-          if (nextTitle !== prevTitle && findConflictingBookForTitle(bookEl, nextTitle)) {
-            titleInput.value = prevTitle;
-            showDuplicateTitleFeedback(titleInput);
-            return;
-          }
-          titleInput.value = nextTitle;
-          if (nextTitle === prevTitle) return;
-          const prevSlug = bookEl.dataset.publishSlug || prevTitle || null;
-          const prevStatus = getBookStatus(bookEl);
-          const prevCountdown = bookEl.dataset.bookCountdown === '1';
-          const wasPermanent = bookEl.dataset.bookPermanent === '1';
-          const nextWin = parseYYMMDDWindow(nextTitle);
-          const nowMs = Date.now();
-          recordChange(
-            () => {
-              if (nextTitle) bookEl.dataset.bookTitle = nextTitle;
-              else delete bookEl.dataset.bookTitle;
-              if (nextWin && nextWin.expiresMs > nowMs) {
-                delete bookEl.dataset.explicitPrivate;
-                delete bookEl.dataset.explicitUnpublished;
-                bookEl.dataset.timedRelease = nextWin.releaseIso;
-                bookEl.dataset.timedExpires = nextWin.expiresIso;
-                bookEl.dataset.bookCountdown = '1';
-                setBookStatus(bookEl, nowMs >= nextWin.releaseMs ? 'published' : 'staged');
-              } else if (nextWin && nextWin.expiresMs <= nowMs) {
-                bookEl.dataset.timedRelease = nextWin.releaseIso;
-                bookEl.dataset.timedExpires = nextWin.expiresIso;
-                delete bookEl.dataset.bookCountdown;
-                if (!wasPermanent) {
-                  setBookStatus(bookEl, 'private');
-                }
-              } else if (
-                prevStatus === 'staged' ||
-                (prevStatus === 'published' && prevCountdown && !wasPermanent)
-              ) {
-                delete bookEl.dataset.timedRelease;
-                delete bookEl.dataset.timedExpires;
-                delete bookEl.dataset.bookCountdown;
-                delete bookEl.dataset.publishSlug;
-                setBookStatus(bookEl, 'unpublished');
-              }
-            },
-            () => {
-              if (booksContainer.contains(bookEl)) {
-                const u = cloud ? cloud.getCurrentUser() : null;
-                const canSyncWorker = Boolean(!getIsOffline() && u && u.emailVerified);
-                if (nextWin && nextWin.expiresMs > Date.now()) {
-                  scheduleStagedAutoSync(bookEl, prevSlug, { allowLive: true });
-                } else if (nextWin && nextWin.expiresMs <= Date.now()) {
-                  if (canSyncWorker && !wasPermanent && (prevStatus === 'staged' || prevStatus === 'published' || prevSlug)) {
-                    void pushBookStateToWorker(bookEl, {
-                      status: 'private',
-                      countdown: false,
-                      permanent: false,
-                      releaseAt: nextWin.releaseIso,
-                      expiresAt: nextWin.expiresIso,
-                      previousSlug: prevSlug && prevSlug !== nextTitle ? prevSlug : null,
-                      silent: true,
-                    });
-                  } else if (canSyncWorker && wasPermanent && prevStatus === 'published' && prevSlug && prevSlug !== nextTitle) {
-                    void pushBookStateToWorker(bookEl, {
-                      status: 'published',
-                      countdown: false,
-                      permanent: true,
-                      previousSlug: prevSlug,
-                      silent: true,
-                    });
-                  }
-                } else if (
-                  !nextWin &&
-                  (prevStatus === 'staged' || (prevStatus === 'published' && prevCountdown && !wasPermanent)) &&
-                  prevSlug
-                ) {
-                  if (canSyncWorker) {
-                    void storage.unpublishBook(prevSlug).catch(() => {});
-                  }
-                }
-                syncTimedBookShelves({ persist: false });
-                if (isBookMode()) {
-                  setCurrentBook(bookEl);
-                  scrollBookCenteredHorizontalInstant(bookEl);
-                }
-              }
-            }
-          );
-        });
-        metaEl.appendChild(titleInput);
+      // Keep only the single date (or '...') trigger above the book
+      let dateBtn = metaEl.querySelector(':scope > .book-meta-date');
+      for (const child of Array.from(metaEl.children)) {
+        if (child !== dateBtn) child.remove();
       }
-      if (!titleFocused && titleInput.value !== title) {
-        titleInput.value = title;
-      }
-
-      const description = getBookDescription(bookEl);
-      let descInput = metaEl.querySelector(':scope > .book-meta-description');
-      const descFocused = Boolean(descInput && document.activeElement === descInput);
-      const syncDescHeight = (el) => {
-        if (!el) return;
-        el.style.height = 'auto';
-        if (el.scrollHeight > 0) {
-          const computedMax = parseFloat(getComputedStyle(el).maxHeight);
-          const maxH = Number.isFinite(computedMax) && computedMax > 0 ? computedMax : 48;
-          el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
-        }
-      };
-      const setDescEditingState = (editing) => {
-        bookEl.classList.toggle('editing-description', editing);
-        metaEl.classList.toggle('editing-description', editing);
-        if (descInput) descInput.classList.toggle('editing-description', editing);
-      };
-      if (!descInput) {
-        descInput = document.createElement('textarea');
-        descInput.className = 'book-meta-description';
-        descInput.rows = 1;
-        descInput.placeholder = 'description';
-        descInput.autocomplete = 'off';
-        descInput.setAttribute('aria-label', 'Book description');
-        descInput.addEventListener('focus', () => {
-          descInput._initialDesc = getBookDescription(bookEl);
-          setDescEditingState(true);
-          if (booksContainer && typeof booksContainer.scrollTo === 'function') {
-            const containerRect = booksContainer.getBoundingClientRect();
-            const bookRect = bookEl.getBoundingClientRect();
-            const delta =
-              bookRect.left + bookRect.width / 2 - (containerRect.left + containerRect.width / 2);
-            if (Math.abs(delta) > 4) {
-              booksContainer.scrollTo({
-                left: Math.max(0, booksContainer.scrollLeft + delta),
-                behavior: 'smooth',
-              });
-            }
-          }
-          syncDescHeight(descInput);
-        });
-        descInput.addEventListener('input', () => {
-          syncDescHeight(descInput);
-          const liveDesc = normalizeBookDescription(descInput.value);
-          if (liveDesc) bookEl.dataset.bookDescription = liveDesc;
-          else delete bookEl.dataset.bookDescription;
-          trackPublishedAndStagedBookEdits();
-          scheduleSaveToDB();
-        });
-        descInput.addEventListener('keydown', (e) => {
-          e.stopPropagation();
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            const revertDesc =
-              typeof descInput._initialDesc === 'string' ? descInput._initialDesc : getBookDescription(bookEl);
-            descInput.value = revertDesc;
-            if (revertDesc) bookEl.dataset.bookDescription = revertDesc;
-            else delete bookEl.dataset.bookDescription;
-            syncDescHeight(descInput);
-            descInput.blur();
-          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            descInput.blur();
-          }
-        });
-        descInput.addEventListener('keyup', (e) => e.stopPropagation());
-        descInput.addEventListener('blur', () => {
-          const prevDesc =
-            typeof descInput._initialDesc === 'string' ? descInput._initialDesc : getBookDescription(bookEl);
-          delete descInput._initialDesc;
-          const nextDesc = normalizeBookDescription(descInput.value);
-          descInput.value = nextDesc;
-          setDescEditingState(false);
-          descInput.scrollTop = 0;
-          syncDescHeight(descInput);
-          if (nextDesc === prevDesc) return;
-          if (prevDesc) bookEl.dataset.bookDescription = prevDesc;
-          else delete bookEl.dataset.bookDescription;
-          recordChange(
-            () => {
-              if (nextDesc) bookEl.dataset.bookDescription = nextDesc;
-              else delete bookEl.dataset.bookDescription;
-            },
-            () => {
-              if (booksContainer.contains(bookEl)) {
-                if (getBookStatus(bookEl) === 'staged') {
-                  scheduleStagedAutoSync(bookEl);
-                }
-              }
-            }
-          );
-        });
-        titleInput.insertAdjacentElement('afterend', descInput);
-      } else if (titleInput.nextElementSibling !== descInput) {
-        titleInput.insertAdjacentElement('afterend', descInput);
-      }
-      setDescEditingState(descFocused);
-      if (!descFocused && descInput.value !== description) {
-        descInput.value = description;
-      }
-      syncDescHeight(descInput);
-
-      // Remove everything after descInput and rebuild lightweight status/actions
-      while (descInput.nextSibling) {
-        descInput.nextSibling.remove();
-      }
-
-      if (status !== 'unpublished') {
-        const statusEl = document.createElement('div');
-        statusEl.className = 'book-meta-status';
-        statusEl.textContent = isBusy
-          ? '...'
-          : isLiveCountingDown
-            ? 'live'
-            : isScheduledCountdown
-              ? 'scheduled'
-              : status === 'published'
-                ? 'public'
-                : status;
-        metaEl.appendChild(statusEl);
-      } else if (isBusy) {
-        const statusEl = document.createElement('div');
-        statusEl.className = 'book-meta-status';
-        statusEl.textContent = '...';
-        metaEl.appendChild(statusEl);
-      }
-
-      const makeBtn = (label, onClick, { pressed = null, disabled = false, titleText = '' } = {}) => {
-        const btn = document.createElement('div');
-        btn.className = 'book-meta-btn';
-        btn.setAttribute('role', 'button');
-        btn.tabIndex = 0;
-        btn.textContent = label;
-        if (titleText) btn.title = titleText;
-        if (pressed !== null) btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
-        if (disabled || isBusy) {
-          btn.classList.add('disabled');
-          btn.setAttribute('aria-disabled', 'true');
-        }
-        // Prevent mousedown from blurring title/description inputs and tearing down buttons before click fires
-        btn.addEventListener('mousedown', (e) => {
+      if (!dateBtn) {
+        dateBtn = document.createElement('button');
+        dateBtn.type = 'button';
+        dateBtn.className = 'book-meta-date';
+        dateBtn.setAttribute('aria-haspopup', 'dialog');
+        dateBtn.setAttribute('aria-expanded', 'false');
+        dateBtn.addEventListener('mousedown', (e) => {
           e.preventDefault();
           e.stopPropagation();
         });
-        const activate = (e) => {
+        dateBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          if (disabled || isBusy) return;
-          flushBookMetaInputs(bookEl);
-          const activeEl = document.activeElement;
-          if (activeEl && metaEl.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
-            activeEl.blur();
-          }
-          onClick();
-        };
-        btn.addEventListener('click', activate);
-        btn.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') activate(e);
+          if (bookBusySet.has(bookEl)) return;
+          openBookMetaPopover(bookEl, dateBtn);
         });
-        return btn;
-      };
-
-      const actionsEl = document.createElement('div');
-      actionsEl.className = 'book-meta-actions';
-
-      if (status === 'published' && isDirtyLive) {
-        actionsEl.appendChild(
-          makeBtn(
-            'republish',
-            () => {
-              const keepWindow = inActive24h;
-              void pushBookStateToWorker(bookEl, {
-                status: 'published',
-                countdown: keepWindow,
-                permanent: keepWindow ? false : isPermanent || true,
-                releaseAt: keepWindow ? bookEl.dataset.timedRelease : null,
-                expiresAt: keepWindow ? bookEl.dataset.timedExpires : null,
-              });
-            },
-            { pressed: true, disabled: !canRemote, titleText: 'Push edits to live published book' }
-          )
-        );
-        const hasLocalSnapshot = Boolean(getPublishedBookSnapshot(bookEl));
-        actionsEl.appendChild(
-          makeBtn(
-            'discard changes',
-            () => {
-              void discardPublishedBookChanges(bookEl);
-            },
-            {
-              disabled: !hasLocalSnapshot && !canRemote,
-              titleText: 'Revert to last published state',
-            }
-          )
-        );
-        metaEl.appendChild(actionsEl);
+        dateBtn.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+        });
+        metaEl.appendChild(dateBtn);
       }
+
+      const displayDate = hasListedStatus
+        ? dateYYMMDD || (!isDefaultOrEmptyBookTitle(title) ? title : '...')
+        : '...';
+      const hasDateText = displayDate !== '...';
+      if (dateBtn.textContent !== displayDate) {
+        dateBtn.textContent = displayDate;
+      }
+      dateBtn.classList.toggle('is-empty', !hasDateText);
+      dateBtn.setAttribute('aria-label', hasDateText ? `Edit book ${displayDate}` : 'Pick date and edit book details');
+      const readableDate = dateYYMMDD ? formatReadableDateFromYYMMDD(dateYYMMDD) : '';
+      const nextTooltip = readableDate
+        ? `${readableDate} — click to edit book details`
+        : 'Click to pick date and edit book details';
+      if (!dateBtn.classList.contains('book-meta-date-conflict')) {
+        dateBtn.title = nextTooltip;
+      }
+      dateBtn.disabled = isBusy;
+      dateBtn.classList.toggle('disabled', isBusy);
+      dateBtn.setAttribute(
+        'aria-expanded',
+        metaPopoverEl && metaPopoverEl.parentElement && metaPopoverAnchorEl === dateBtn ? 'true' : 'false'
+      );
     }
 
     function syncAllBookMetaUI() {
       if (isSharePreview) return;
+      if (metaPopoverBookEl && (!booksContainer.contains(metaPopoverBookEl) || !isBookMode())) {
+        closeBookMetaPopover({ commit: true });
+      }
       getBooks().forEach((b) => syncBookMetaUI(b));
     }
 
@@ -1234,6 +1936,9 @@
             setBookStatus(b, info.status);
             changed = true;
             const winForSlug = parseYYMMDDWindow(slug);
+            if (info.status === 'published') {
+              b.dataset.bookEverLive = '1';
+            }
             if (info.status === 'private' && winForSlug && Date.now() < winForSlug.expiresMs) {
               b.dataset.explicitPrivate = '1';
             } else if (info.status !== 'private') {
@@ -1496,6 +2201,14 @@
       pubBook.className = ['book', 'published', ...bookCustomClasses].join(' ');
       pubBook.dataset.publishSlug = slug;
       pubBook.dataset.bookTitle = slug;
+      const rawName = normalizeBookMetaLine(rawBook.dataset.bookName || '');
+      if (rawName) {
+        pubBook.dataset.bookName = rawName;
+      }
+      const rawAuthors = normalizeBookMetaLine(rawBook.dataset.bookAuthors || '');
+      if (rawAuthors) {
+        pubBook.dataset.bookAuthors = rawAuthors;
+      }
       const rawDescNode = rawBook.querySelector(':scope > .book-description');
       const rawDesc = normalizeBookDescription(
         rawBook.dataset.bookDescription || (rawDescNode ? rawDescNode.textContent : '') || ''
@@ -1503,7 +2216,12 @@
       if (rawDesc) {
         pubBook.dataset.bookDescription = rawDesc;
       }
+      const rawOriginals = normalizeBookMetaLine(rawBook.dataset.bookOriginals || '');
+      if (rawOriginals) {
+        pubBook.dataset.bookOriginals = rawOriginals;
+      }
       pubBook.dataset.bookPermanent = '1';
+      pubBook.dataset.bookEverLive = '1';
       setBookStatus(pubBook, 'published');
 
       const existingSigs = Array.from(rawBook.querySelectorAll(':scope > .signature:not(.newsignature)'));

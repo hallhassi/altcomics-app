@@ -966,7 +966,7 @@ body.mode-page .book.currentbook .page > .selected {
    Since each book's ::before overhangs by outer-pad-x on each side, grid column-gap = 0.5 * colWidth + 3 * outer-pad-x. */
 body.mode-book .books {
   --book-col-width: calc(var(--layout-page-width, 40px) * 2);
-  --book-meta-reserve: clamp(168px, 24vh, 210px);
+  --book-meta-reserve: 48px;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: var(--book-col-width, 80px);
@@ -1087,22 +1087,17 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
-  gap: 3px;
   position: absolute;
   bottom: calc(100% + var(--outer-pad-y, 12px) + 8px);
   top: auto;
   left: 50%;
   transform: translateX(-50%);
-  width: min(
+  width: max-content;
+  max-width: min(
     220px,
     calc(var(--book-col-width, 80px) + var(--outer-pad-x, 40px) * 2)
   );
-  max-height: calc(var(--book-meta-reserve, 184px) - var(--outer-pad-y, 12px) - 8px);
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  padding-bottom: 2px;
+  overflow: visible;
   box-sizing: border-box;
   font-family: monospace;
   font-size: 11px;
@@ -1112,9 +1107,12 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   z-index: 4;
 }
 
-.book-meta-title {
-  width: 100%;
-  max-width: 168px;
+.book-meta-date {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  margin: 0;
   padding: 1px 4px;
   border: none;
   border-bottom: 1px solid transparent;
@@ -1123,156 +1121,324 @@ body.mode-book:not(.share-preview) .book > .book-meta {
   font: inherit;
   text-align: center;
   outline: none;
+  cursor: pointer;
+  white-space: nowrap;
   box-sizing: border-box;
-  user-select: text;
-  -webkit-user-select: text;
+  user-select: none;
+  -webkit-user-select: none;
+  appearance: none;
+  -webkit-appearance: none;
 }
 
-.book-meta-title:hover,
-.book-meta-title:focus {
+.book-meta-date.is-empty {
+  opacity: 0.65;
+}
+
+.book-meta-date:hover,
+.book-meta-date:focus-visible,
+.book-meta-date[aria-expanded="true"] {
+  opacity: 1;
   border-bottom-color: rgba(128, 128, 128, 0.6);
 }
 
-.book-meta-title.book-meta-title-conflict {
+.book-meta-date.book-meta-date-conflict {
   border-bottom-color: #dc2626;
   color: #dc2626;
 }
 
-.book-meta-description {
-  width: 100%;
-  max-width: 188px;
-  min-height: 18px;
-  max-height: 48px;
-  flex: 0 0 auto;
-  padding: 2px 4px;
-  border: none;
-  border-bottom: 1px solid transparent;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 10px;
-  line-height: 1.35;
-  text-align: center;
-  outline: none;
-  box-sizing: border-box;
-  resize: none;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.book-meta-description:hover,
-.book-meta-description:focus {
-  border-bottom-color: rgba(128, 128, 128, 0.6);
-}
-
-.book-meta-status {
-  font-size: 10px;
-  opacity: 0.72;
-  white-space: nowrap;
-}
-
-.book-meta-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-}
-
-.book-meta-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 39px;
-  padding: 8px 10px;
-  background: Canvas;
-  color: inherit;
-  outline: 1px solid rgba(128, 128, 128, 0.5);
-  outline-offset: -0.5px;
-  cursor: pointer;
-  white-space: nowrap;
-  font-family: monospace;
-  font-size: 11px;
-  line-height: 1.25;
-  user-select: none;
-  box-sizing: border-box;
-}
-
-.book-meta-btn[aria-pressed="true"] {
-  text-decoration: underline;
-}
-
-.book-meta-btn.disabled {
+.book-meta-date.disabled {
   opacity: 0.4;
   pointer-events: none;
 }
 
+.book-meta-popover {
+  position: fixed;
+  z-index: 120;
+  width: min(236px, calc(100vw - 16px));
+  max-height: calc(100vh - 24px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid rgba(128, 128, 128, 0.55);
+  box-sizing: border-box;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.25;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.book-meta-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.book-meta-popover-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.book-meta-popover-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  color: inherit;
+}
+
+.book-meta-popover-label-text,
+.book-meta-popover-label-row > .book-meta-popover-label {
+  display: inline;
+  opacity: 0.65;
+}
+
+.book-meta-popover-status {
+  font-size: 10px;
+  opacity: 0.6;
+  white-space: nowrap;
+}
+
+.book-meta-popover-link {
+  font-size: 10px;
+  color: inherit;
+  opacity: 0.75;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.book-meta-popover-link:hover,
+.book-meta-popover-link:focus-visible {
+  opacity: 1;
+}
+
+.book-meta-popover-date-readonly {
+  padding: 4px 6px;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  font-size: 11px;
+  opacity: 0.72;
+  cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.book-meta-popover-date-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  padding: 2px 0;
+}
+
+.book-date-picker-inline {
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  padding: 6px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.book-date-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  margin-bottom: 5px;
+}
+
+.book-date-picker-month {
+  flex: 1 1 auto;
+  text-align: center;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.book-date-picker-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.book-date-picker-nav:hover,
+.book-date-picker-nav:focus-visible {
+  outline: 1px solid rgba(128, 128, 128, 0.55);
+  outline-offset: -1px;
+}
+
+.book-date-picker-weekdays,
+.book-date-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.book-date-picker-weekdays {
+  margin-bottom: 3px;
+}
+
+.book-date-picker-weekday {
+  text-align: center;
+  font-size: 10px;
+  opacity: 0.55;
+  padding: 1px 0;
+}
+
+.book-date-picker-empty {
+  height: 22px;
+}
+
+.book-date-picker-day {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  box-sizing: border-box;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.book-date-picker-day:hover:not(:disabled),
+.book-date-picker-day:focus-visible:not(:disabled) {
+  border-color: rgba(128, 128, 128, 0.7);
+}
+
+.book-date-picker-day.today {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.book-date-picker-day.selected {
+  background: CanvasText;
+  color: Canvas;
+  border-color: CanvasText;
+}
+
+.book-date-picker-day.taken,
+.book-date-picker-day:disabled {
+  opacity: 0.25;
+  text-decoration: line-through;
+  cursor: not-allowed;
+}
+
+.book-date-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.book-date-picker-action {
+  padding: 1px 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.book-date-picker-action:hover,
+.book-date-picker-action:focus-visible {
+  text-decoration: underline;
+}
+
+.book-meta-field-input,
+.book-meta-field-textarea {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  background: Canvas;
+  color: CanvasText;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  outline: none;
+  box-sizing: border-box;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.book-meta-field-textarea {
+  resize: vertical;
+  min-height: 52px;
+  max-height: 160px;
+}
+
+.book-meta-field-input:focus,
+.book-meta-field-textarea:focus {
+  border-color: CanvasText;
+}
+
+.book-meta-popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.book-meta-popover-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 8px;
+  border: 1px solid rgba(128, 128, 128, 0.5);
+  background: Canvas;
+  color: inherit;
+  font-family: monospace;
+  font-size: 10px;
+  line-height: 1.2;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.book-meta-popover-btn:hover:not(:disabled),
+.book-meta-popover-btn:focus-visible:not(:disabled) {
+  border-color: CanvasText;
+}
+
+.book-meta-popover-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  body.mode-book:not(.share-preview) .book > .book-meta {
-    width: min(
-      176px,
-      max(
-        calc(var(--book-col-width, 80px) + var(--outer-pad-x, 40px) * 2),
-        min(96px, calc(var(--book-col-width, 80px) * 1.5 + var(--outer-pad-x, 40px) * 3 - 10px))
-      )
-    );
+  .book-meta-popover {
+    width: min(268px, calc(100vw - 16px));
   }
 
-  body.mode-book:not(.share-preview) .book-meta-title {
-    max-width: 100%;
-  }
-
-  body.mode-book:not(.share-preview) .book-meta-description {
-    max-width: 100%;
-    min-height: 14px;
-    max-height: 26px;
-    padding: 1px 2px;
-    font-size: 8.5px;
-    line-height: 1.25;
-    overflow-y: hidden;
-  }
-
-  body.mode-book:not(.share-preview) .book-meta-btn {
-    max-width: 100%;
-    white-space: normal;
-    text-align: center;
-    min-height: 32px;
-    padding: 6px 6px;
-    font-size: 10px;
-  }
-
-  body.mode-book .book.editing-description,
-  body.mode-book .book:has(.book-meta-description:focus) {
-    z-index: 60;
-  }
-
-  body.mode-book:not(.share-preview) .book > .book-meta.editing-description,
-  body.mode-book:not(.share-preview) .book > .book-meta:has(.book-meta-description:focus) {
-    overflow: visible;
-    max-height: none;
-    z-index: 60;
-  }
-
-  body.mode-book:not(.share-preview) .book-meta-description.editing-description,
-  body.mode-book:not(.share-preview) .book-meta-description:focus {
-    width: min(260px, calc(100vw - 28px));
-    max-width: none;
-    min-height: 72px;
-    max-height: 132px;
-    padding: 6px 8px;
+  .book-meta-field-input,
+  .book-meta-field-textarea {
     font-size: 16px;
-    line-height: 1.35;
-    background: Canvas;
-    border: 1px solid rgba(128, 128, 128, 0.65);
-    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
-    overflow-y: auto;
-    position: relative;
-    z-index: 61;
   }
 }
 
@@ -1421,6 +1587,12 @@ body.mode-page .book.currentbook .page::before {
   border: 0 solid transparent;
   pointer-events: none;
   z-index: -1;
+}
+
+/* Group outline in book mode: total width = 2x spread width (0.5x overhang on each side) */
+body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped)::before {
+  left: calc(var(--book-col-width, 80px) * -0.5);
+  right: calc(var(--book-col-width, 80px) * -0.5);
 }
 
 /* Spread view split left/right outer rings so paired pages meet seamlessly at the 1px spine */

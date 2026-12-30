@@ -94,7 +94,6 @@
             '-/10 GB',
             '-/1000000 writes',
             '-/10000000 reads',
-            '-/5000 unique transforms',
           ].join('\n')
         );
         return;
@@ -102,26 +101,14 @@
       const limitGb = Math.round((data.storageLimitBytes || 10_000_000_000) / 1_000_000_000);
       const writesLimit = data.writesLimit || 1_000_000;
       const readsLimit = data.readsLimit || 10_000_000;
-      const transformsLimit = data.transformationsLimit || 5_000;
 
       const summaryLines = [
         `${formatStorageGb(data.storageBytes)}/${limitGb} GB`,
         `${typeof data.writes === 'number' ? data.writes : '-'}/${writesLimit} writes`,
         `${typeof data.reads === 'number' ? data.reads : '-'}/${readsLimit} reads`,
-        `${typeof data.transformations === 'number' ? data.transformations : '-'}/${transformsLimit} unique transforms`,
       ];
 
-      let detailText = '';
-      if (data.actions && typeof data.actions === 'object') {
-        const entries = Object.entries(data.actions).sort((a, b) => Number(b[1]) - Number(a[1]));
-        detailText =
-          entries.length > 0
-            ? entries.map(([k, v]) => `${k}: ${v}`).join('\n')
-            : 'no operations in window';
-      }
-      setR2TooltipText(
-        detailText ? `${summaryLines.join('\n')}\n\n${detailText}` : summaryLines.join('\n')
-      );
+      setR2TooltipText(summaryLines.join('\n'));
     }
 
     async function refreshR2Usage() {
@@ -263,17 +250,37 @@
           !getIsOffline() &&
           (typeof navigator === 'undefined' || navigator.onLine !== false);
 
-        // Protect images still referenced by active share links
+        // Protect images still referenced by active share links and book originals links
         if (canReachR2 && cloud && typeof cloud.listShares === 'function') {
+          const inspectedShareIds = new Set();
           try {
             const shares = await cloud.listShares(100);
             for (const share of Array.isArray(shares) ? shares : []) {
+              if (share && share.id) inspectedShareIds.add(share.id);
               if (share && typeof share.bookHtml === 'string') {
                 collectR2KeysFromHtml(share.bookHtml);
               }
             }
           } catch (err) {
             console.warn('Unable to inspect active shares before R2 trash cleanup:', err);
+          }
+          if (typeof cloud.loadShare === 'function') {
+            const extraShareIds = new Set();
+            booksContainer.querySelectorAll('.book[data-book-originals]').forEach((b) => {
+              const raw = (b.dataset.bookOriginals || '').trim();
+              const m = raw.match(/[?&]share=([a-zA-Z0-9_-]{6,64})/);
+              if (m && m[1] && !inspectedShareIds.has(m[1])) {
+                extraShareIds.add(m[1]);
+              }
+            });
+            for (const shareId of extraShareIds) {
+              try {
+                const share = await cloud.loadShare(shareId);
+                if (share && typeof share.bookHtml === 'string') {
+                  collectR2KeysFromHtml(share.bookHtml);
+                }
+              } catch (_) {}
+            }
           }
         }
 
