@@ -34,80 +34,61 @@
     indexLink.href = isDevHost ? './?home' : './';
     indexLink.textContent = 'index';
 
-    const pdfBtn = createDivButton('pdf', 'save as pdf');
-    const installAppBtn = createDivButton('installapp', 'install app');
-    installAppBtn.style.display = 'none';
-    if (window.BookApp && window.BookApp.pwa && typeof window.BookApp.pwa.wireButton === 'function') {
-      window.BookApp.pwa.wireButton(installAppBtn);
-    }
-    const darkModeBtn = createDivButton('darkmode');
+    const archivesBtn = createDivButton('archivesbutton', 'archives', { 'aria-pressed': 'false' });
+    const editorBtn = createDivButton('editorbutton', 'editor', { 'aria-pressed': 'true' });
 
-    const shareBtn = createDivButton('share', 'share');
-    shareBtn.style.display = 'none';
-
-    const authBtn = createDivButton('authbtn', '...');
-    authBtn.disabled = true;
-
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    const LUCIDE_SHAPES = {
-      undo: [
-        ['path', { d: 'M3 7v6h6' }],
-        ['path', { d: 'M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13' }],
-      ],
-      redo: [
-        ['path', { d: 'M21 7v6h-6' }],
-        ['path', { d: 'M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7' }],
-      ],
-      clipboard: [
-        ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
-        ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
-      ],
-      'clipboard-minus': [
-        ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
-        ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
-        ['path', { d: 'M9 14h6' }],
-      ],
-      'clipboard-plus': [
-        ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
-        ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
-        ['path', { d: 'M9 14h6' }],
-        ['path', { d: 'M12 17v-6' }],
-      ],
-      trash: [
-        ['path', { d: 'M3 6h18' }],
-        ['path', { d: 'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6' }],
-        ['path', { d: 'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2' }],
-      ],
-    };
-
-    function createLucideIcon(name) {
-      const svg = document.createElementNS(SVG_NS, 'svg');
-      svg.setAttribute('class', 'lucide-icon');
-      svg.setAttribute('width', '16');
-      svg.setAttribute('height', '16');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('fill', 'none');
-      svg.setAttribute('stroke', 'currentColor');
-      svg.setAttribute('stroke-width', '1.8');
-      svg.setAttribute('stroke-linecap', 'round');
-      svg.setAttribute('stroke-linejoin', 'round');
-      svg.setAttribute('aria-hidden', 'true');
-      const shapes = LUCIDE_SHAPES[name] || [];
-      for (const [tag, attrs] of shapes) {
-        const node = document.createElementNS(SVG_NS, tag);
-        for (const [k, v] of Object.entries(attrs)) {
-          node.setAttribute(k, v);
-        }
-        svg.appendChild(node);
-      }
-      return svg;
-    }
+    const sharedIcons = window.BookApp && window.BookApp.icons;
+    const createLucideIcon =
+      sharedIcons && typeof sharedIcons.createLucideIcon === 'function'
+        ? sharedIcons.createLucideIcon
+        : () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 
     function createIconButton(className, iconName, attrs = {}) {
       const btn = createDivButton(className, '', attrs);
       btn.appendChild(createLucideIcon(iconName));
       return btn;
     }
+
+    function setButtonIcon(btn, iconName) {
+      if (!btn) return;
+      btn.replaceChildren(createLucideIcon(iconName));
+    }
+
+    const pdfBtn = createIconButton('top-right-btn icon-square-btn pdf', 'download', {
+      'aria-label': 'Save as PDF',
+      title: 'Save as PDF',
+    });
+    const installAppBtn = createDivButton('installapp', 'install app');
+    installAppBtn.style.display = 'none';
+    if (window.BookApp && window.BookApp.pwa && typeof window.BookApp.pwa.wireButton === 'function') {
+      window.BookApp.pwa.wireButton(installAppBtn);
+    }
+    const darkModeBtn = createIconButton('top-right-btn icon-square-btn darkmode', 'moon', {
+      'aria-label': 'Switch to dark mode',
+      title: 'Dark mode',
+    });
+
+    const hasSignedInUser = Boolean(
+      window.BookApp &&
+        window.BookApp.cloud &&
+        typeof window.BookApp.cloud.getCurrentUser === 'function' &&
+        window.BookApp.cloud.getCurrentUser()
+    );
+
+    const shareBtn = createIconButton('top-right-btn icon-square-btn share', 'share', {
+      'aria-label': 'Share',
+      title: 'Share',
+    });
+    if (!hasSignedInUser) {
+      shareBtn.style.display = 'none';
+    }
+
+    const authBtn = createDivButton('authbtn', '...');
+    authBtn.disabled = true;
+
+    const topRightRow = document.createElement('div');
+    topRightRow.className = 'top-right-row';
+    topRightRow.append(darkModeBtn, shareBtn, pdfBtn);
 
     const undoBtn = createIconButton('tool-btn icon-square-btn undobtn', 'undo', {
       'aria-label': 'Undo',
@@ -150,7 +131,7 @@
 
     const bottomDeleteRow = document.createElement('div');
     bottomDeleteRow.className = 'bottom-delete-row';
-    bottomDeleteRow.append(deleteBtn);
+    bottomDeleteRow.append(deleteBtn, undoBtn, redoBtn);
 
     const bottomActionRow = document.createElement('div');
     bottomActionRow.className = 'bottom-action-row';
@@ -177,11 +158,10 @@
     locationCol.append(storageBtn, trashBtn, emptyTrashBtn);
     locationSwitcher.append(locationCol);
 
-    const backupsBtn = createDivButton('backupsbutton', 'backups', { 'aria-pressed': 'false' });
-    backupsBtn.style.display = 'none';
-
-    const sharesBtn = createDivButton('sharesbutton', 'shares', { 'aria-pressed': 'false' });
-    sharesBtn.style.display = 'none';
+    const systemBtn = createDivButton('systembutton', 'system', { 'aria-pressed': 'false' });
+    if (!hasSignedInUser) {
+      systemBtn.style.display = 'none';
+    }
 
     const imageFileInput = document.createElement('input');
     imageFileInput.type = 'file';
@@ -218,12 +198,9 @@
     classesBody.append(classesContainer);
     classesDrawer.append(classesBtn, classesBody);
 
-    const r2Stats = createDivButton('r2', 'stats');
-    r2Stats.style.display = 'none';
-
-    const r2Tooltip = document.createElement('div');
-    r2Tooltip.className = 'r2-tooltip';
-    r2Tooltip.setAttribute('role', 'tooltip');
+    const r2Stats = createDivButton('r2', 'refresh');
+    const systemStatsBody = document.createElement('div');
+    systemStatsBody.className = 'system-stats-body';
 
     const topLeftBar = document.createElement('div');
     topLeftBar.className = 'top-left-bar';
@@ -243,13 +220,10 @@
       document.body.classList.add('mode-book');
       topLevelButtons.append(
         indexLink,
-        darkModeBtn,
-        shareBtn,
-        sharesBtn,
-        backupsBtn,
-        pdfBtn,
+        archivesBtn,
+        editorBtn,
         installAppBtn,
-        r2Stats,
+        systemBtn,
         authBtn
       );
       menuWrap.append(menuToggleBtn, topLevelButtons);
@@ -258,8 +232,7 @@
       topLeftCol.append(topLeftRow);
       topLeftBar.append(topLeftCol);
       toolsContainer.append(
-        undoBtn,
-        redoBtn,
+        topRightRow,
         classesDrawer,
         selectionActions
       );
@@ -277,23 +250,41 @@
     const trashContainer = document.createElement('div');
     trashContainer.className = 'trash';
 
-    const backupsContainer = document.createElement('div');
-    backupsContainer.className = 'backups';
+    const systemContainer = document.createElement('div');
+    systemContainer.className = 'system';
 
-    const backupsHeader = document.createElement('div');
-    backupsHeader.className = 'backups-header';
+    const systemHeader = document.createElement('div');
+    systemHeader.className = 'system-header';
 
-    const saveBackupNowBtn = createDivButton('', 'save backup');
-    const closeBackupsBtn = createDivButton('', 'close');
+    const systemTitle = document.createElement('div');
+    systemTitle.className = 'system-title';
+    systemTitle.textContent = 'system';
 
-    backupsHeader.append(saveBackupNowBtn, closeBackupsBtn);
+    const closeSystemBtn = createDivButton('system-close', 'close');
+    systemHeader.append(systemTitle, closeSystemBtn);
 
-    const backupsList = document.createElement('div');
-    backupsList.className = 'backups-list';
-    backupsContainer.append(backupsHeader, backupsList);
+    const statsSection = document.createElement('section');
+    statsSection.className = 'system-section system-stats';
 
-    const sharesContainer = document.createElement('div');
-    sharesContainer.className = 'shares';
+    const statsSectionHeader = document.createElement('div');
+    statsSectionHeader.className = 'system-section-header';
+
+    const statsSectionTitle = document.createElement('div');
+    statsSectionTitle.className = 'system-section-title';
+    statsSectionTitle.textContent = 'stats';
+
+    statsSectionHeader.append(statsSectionTitle, r2Stats);
+    statsSection.append(statsSectionHeader, systemStatsBody);
+
+    const sharesSection = document.createElement('section');
+    sharesSection.className = 'system-section system-shares';
+
+    const sharesSectionHeader = document.createElement('div');
+    sharesSectionHeader.className = 'system-section-header';
+
+    const sharesSectionTitle = document.createElement('div');
+    sharesSectionTitle.className = 'system-section-title';
+    sharesSectionTitle.textContent = 'shares';
 
     const sharesHeader = document.createElement('div');
     sharesHeader.className = 'shares-header';
@@ -302,8 +293,8 @@
     importAllSharesGroupsBtn.disabled = true;
     const importAllSharesBooksBtn = createDivButton('', 'import all as books');
     importAllSharesBooksBtn.disabled = true;
-    const closeSharesBtn = createDivButton('', 'close');
-    sharesHeader.append(importAllSharesGroupsBtn, importAllSharesBooksBtn, closeSharesBtn);
+    sharesHeader.append(importAllSharesGroupsBtn, importAllSharesBooksBtn);
+    sharesSectionHeader.append(sharesSectionTitle, sharesHeader);
 
     const sharesUrlForm = document.createElement('form');
     sharesUrlForm.className = 'shares-url-form';
@@ -325,7 +316,41 @@
 
     const sharesList = document.createElement('div');
     sharesList.className = 'shares-list';
-    sharesContainer.append(sharesHeader, sharesUrlForm, sharesStatus, sharesList);
+    sharesSection.append(sharesSectionHeader, sharesUrlForm, sharesStatus, sharesList);
+
+    const backupsSection = document.createElement('section');
+    backupsSection.className = 'system-section system-backups';
+
+    const backupsSectionHeader = document.createElement('div');
+    backupsSectionHeader.className = 'system-section-header';
+
+    const backupsSectionTitle = document.createElement('div');
+    backupsSectionTitle.className = 'system-section-title';
+    backupsSectionTitle.textContent = 'backups';
+
+    const backupsHeader = document.createElement('div');
+    backupsHeader.className = 'backups-header';
+
+    const saveBackupNowBtn = createDivButton('', 'save backup');
+    backupsHeader.append(saveBackupNowBtn);
+    backupsSectionHeader.append(backupsSectionTitle, backupsHeader);
+
+    const backupsList = document.createElement('div');
+    backupsList.className = 'backups-list';
+    backupsSection.append(backupsSectionHeader, backupsList);
+
+    systemContainer.append(systemHeader, statsSection, sharesSection, backupsSection);
+
+    const archiveReaderContainer = document.createElement('div');
+    archiveReaderContainer.className = 'archive-reader';
+
+    const archiveReaderBooks = document.createElement('div');
+    archiveReaderBooks.className = 'books archive-reader-books';
+    archiveReaderContainer.appendChild(archiveReaderBooks);
+
+    const archivesEmptyEl = document.createElement('div');
+    archivesEmptyEl.className = 'archives-empty';
+    archivesEmptyEl.textContent = 'no archived books';
 
     if (isSharePreview) {
       document.body.prepend(
@@ -341,13 +366,13 @@
         toolsContainer,
         bottomDock,
         booksContainer,
+        archivesEmptyEl,
+        archiveReaderContainer,
         storageContainer,
         storageClassView,
         trashContainer,
-        backupsContainer,
-        sharesContainer
+        systemContainer
       );
-      document.body.appendChild(r2Tooltip);
       document.body.appendChild(imageFileInput);
     }
 
@@ -358,6 +383,8 @@
       menuToggleBtn,
       topLevelButtons,
       indexLink,
+      archivesBtn,
+      editorBtn,
       pdfBtn,
       darkModeBtn,
       shareBtn,
@@ -379,8 +406,7 @@
       locationCol,
       storageBtn,
       trashBtn,
-      backupsBtn,
-      sharesBtn,
+      systemBtn,
       imageFileInput,
       classesBtn,
       spreadBtn,
@@ -389,25 +415,28 @@
       classesDrawer,
       classesBody,
       r2Stats,
-      r2Tooltip,
+      systemStatsBody,
       topLeftBar,
       topLeftRow,
+      topRightRow,
       toolsContainer,
+      setButtonIcon,
       booksContainer,
+      archivesEmptyEl,
+      archiveReaderContainer,
+      archiveReaderBooks,
       storageContainer,
       storageClassView,
       trashContainer,
       emptyTrashBtn,
-      backupsContainer,
+      systemContainer,
+      closeSystemBtn,
       backupsHeader,
       saveBackupNowBtn,
-      closeBackupsBtn,
       backupsList,
-      sharesContainer,
       sharesHeader,
       importAllSharesGroupsBtn,
       importAllSharesBooksBtn,
-      closeSharesBtn,
       sharesUrlForm,
       sharesUrlInput,
       importUrlAsGroupBtn,

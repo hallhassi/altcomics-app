@@ -5,6 +5,7 @@
     getViewMode,
     isPageMode,
     isOverlayOpen,
+    isArchiveReaderOpen = () => false,
     isTextInsertionMode,
     isShiftHeld = () => false,
     stepViewMode,
@@ -16,7 +17,7 @@
     scheduleZoomCheck,
   }) {
     const { ZOOM_HIGH_RES_THRESHOLD } = window.BookApp.editorUtils;
-    const { booksContainer, bottomDock, topLeftBar, toolsContainer } = ui;
+    const { booksContainer, archiveReaderContainer, bottomDock, topLeftBar, toolsContainer } = ui;
 
     let pinchActive = false;
     let dockTouchActive = false;
@@ -181,8 +182,13 @@
       return true;
     }
 
+    function getLiveZoomTarget() {
+      return isArchiveReaderOpen() && archiveReaderContainer ? archiveReaderContainer : booksContainer;
+    }
+
     function setZoomOriginFromViewport(clientX, clientY) {
-      const rect = booksContainer.getBoundingClientRect();
+      const target = getLiveZoomTarget();
+      const rect = target.getBoundingClientRect();
       zoomOriginX = Math.max(0, clientX - rect.left);
       zoomOriginY = Math.max(0, clientY - rect.top);
     }
@@ -193,11 +199,12 @@
         clearTimeout(zoomSettleTimer);
         zoomSettleTimer = null;
       }
+      const target = getLiveZoomTarget();
       liveZoomActive = true;
-      booksContainer.classList.remove('zoom-settling');
-      booksContainer.classList.add('zooming');
-      booksContainer.style.transformOrigin = `${zoomOriginX.toFixed(1)}px ${zoomOriginY.toFixed(1)}px`;
-      booksContainer.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+      target.classList.remove('zoom-settling');
+      target.classList.add('zooming');
+      target.style.transformOrigin = `${zoomOriginX.toFixed(1)}px ${zoomOriginY.toFixed(1)}px`;
+      target.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
     }
 
     function resetLiveZoomTransform(animate = false) {
@@ -206,21 +213,29 @@
         clearTimeout(zoomSettleTimer);
         zoomSettleTimer = null;
       }
+      const targets = [booksContainer, archiveReaderContainer].filter(Boolean);
       if (!animate || !liveZoomActive) {
         liveZoomActive = false;
-        booksContainer.classList.remove('zoom-settling', 'zooming');
-        booksContainer.style.transform = '';
-        booksContainer.style.transformOrigin = '';
+        for (const t of targets) {
+          t.classList.remove('zoom-settling', 'zooming');
+          t.style.transform = '';
+          t.style.transformOrigin = '';
+        }
         return;
       }
       liveZoomActive = false;
-      booksContainer.classList.add('zoom-settling');
-      booksContainer.style.transform = 'translate3d(0px, 0px, 0) scale(1)';
+      for (const t of targets) {
+        if (!t.classList.contains('zooming')) continue;
+        t.classList.add('zoom-settling');
+        t.style.transform = 'translate3d(0px, 0px, 0) scale(1)';
+      }
       zoomSettleTimer = setTimeout(() => {
         zoomSettleTimer = null;
-        booksContainer.classList.remove('zoom-settling', 'zooming');
-        booksContainer.style.transform = '';
-        booksContainer.style.transformOrigin = '';
+        for (const t of targets) {
+          t.classList.remove('zoom-settling', 'zooming');
+          t.style.transform = '';
+          t.style.transformOrigin = '';
+        }
       }, 170);
     }
 
@@ -279,10 +294,15 @@
         }
 
         if ((e.ctrlKey || e.metaKey) && !isOverlayOpen() && !isTextInsertionMode()) {
-          e.preventDefault();
           const zoomingIn = e.deltaY < 0;
+          const inArchiveReader = isArchiveReaderOpen();
+          if (inArchiveReader && zoomingIn) {
+            scheduleZoomCheck(80);
+            return;
+          }
+          e.preventDefault();
 
-          if (isPageMode()) {
+          if (!inArchiveReader && isPageMode()) {
             if (e.deltaY === 0) return;
 
             if (isCustomZoomed()) {
@@ -335,8 +355,8 @@
           }, 180);
 
           const rawScale = Math.exp(-wheelZoomAccum / 140);
-          const canStepIn = !isPageMode();
-          const canStepOut = getViewMode() !== 'book';
+          const canStepIn = !inArchiveReader && !isPageMode();
+          const canStepOut = inArchiveReader || getViewMode() !== 'book';
 
           if (
             now - lastModeZoomStepAt >= MODE_ZOOM_COOLDOWN_MS &&
@@ -532,9 +552,16 @@
           return;
         }
 
+        const inArchiveReader = isArchiveReaderOpen();
+        if (inArchiveReader && ratio >= 1) {
+          resetLiveZoomTransform(false);
+          scheduleZoomCheck(80);
+          return;
+        }
+
         e.preventDefault();
 
-        if (isPageMode()) {
+        if (!inArchiveReader && isPageMode()) {
           if (isCustomZoomed()) {
             const nextScale = customZoomScale * stepFactor;
             if (nextScale <= CUSTOM_ZOOM_EPSILON) {
@@ -567,8 +594,8 @@
           }
         }
 
-        const canStepIn = !isPageMode();
-        const canStepOut = getViewMode() !== 'book';
+        const canStepIn = !inArchiveReader && !isPageMode();
+        const canStepOut = inArchiveReader || getViewMode() !== 'book';
 
         if (now - lastModeZoomStepAt >= MODE_ZOOM_COOLDOWN_MS) {
           if (ratio >= PINCH_IN_THRESHOLD && canStepIn) {
@@ -623,6 +650,7 @@
         return;
       }
       if (isOverlayOpen() || isTextInsertionMode()) return;
+      if (isArchiveReaderOpen() && typeof e.scale === 'number' && e.scale >= 1) return;
       e.preventDefault();
     };
     window.addEventListener('gesturestart', handleSafariGesture, { passive: false });
@@ -706,6 +734,7 @@
           syncZoomLowResMode();
         }, 150);
       } else if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+        if (isArchiveReaderOpen()) return;
         e.preventDefault();
         if (isPageMode()) {
           zoomCustomAtPoint(customZoomScale * 1.25, vw / 2, vh / 2);
@@ -714,7 +743,9 @@
         }
       } else if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
         e.preventDefault();
-        if (isPageMode() && isCustomZoomed()) {
+        if (isArchiveReaderOpen()) {
+          stepViewMode(-1, vw / 2, vh / 2, { anchorViewportY: vh / 2 });
+        } else if (isPageMode() && isCustomZoomed()) {
           const next = customZoomScale / 1.25;
           zoomCustomAtPoint(next <= 1.05 ? 1 : next, vw / 2, vh / 2);
         } else {

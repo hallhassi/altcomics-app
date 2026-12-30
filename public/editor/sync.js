@@ -36,8 +36,7 @@
       stopR2Polling,
       resetR2UserState,
       syncAllBookMetaUI,
-      closeBackupsOverlay,
-      closeSharesOverlay,
+      closeSystemOverlay,
     } = ctx;
 
     const {
@@ -47,9 +46,7 @@
       classesContainer,
       authBtn,
       shareBtn,
-      sharesBtn,
-      backupsBtn,
-      r2Stats,
+      systemBtn,
     } = ui;
 
     let cloudSyncTimer = null;
@@ -91,7 +88,7 @@
       isOffline = next;
       document.body.classList.toggle('offline', isOffline);
       if (!isShareBusy()) shareBtn.disabled = isOffline;
-      if (isOffline && r2Stats.style.display !== 'none') {
+      if (isOffline && systemBtn.style.display !== 'none') {
         setR2TooltipText('offline');
       }
       return changed;
@@ -353,15 +350,20 @@
           authBtn.style.display = '';
           authBtn.disabled = false;
           if (user) {
+            try {
+              localStorage.setItem('altcomics-owner-chrome', '1');
+            } catch (_) {}
             authBtn.textContent = 'sign out';
             authBtn.title = 'Sign out';
             shareBtn.style.display = '';
-            sharesBtn.style.display = '';
-            backupsBtn.style.display = '';
+            systemBtn.style.display = '';
             startR2Polling();
             syncAllBookMetaUI();
             syncWithCloudOnSignIn(user);
           } else {
+            try {
+              localStorage.removeItem('altcomics-owner-chrome');
+            } catch (_) {}
             if (window.__ALTCOMICS_MODE__ === 'edit') {
               window.location.reload();
               return;
@@ -372,10 +374,8 @@
             authBtn.textContent = 'sign in';
             authBtn.title = 'Sign in with Google';
             shareBtn.style.display = 'none';
-            sharesBtn.style.display = 'none';
-            backupsBtn.style.display = 'none';
-            closeBackupsOverlay();
-            closeSharesOverlay();
+            systemBtn.style.display = 'none';
+            closeSystemOverlay();
             stopR2Polling();
             syncAllBookMetaUI();
           }
@@ -451,6 +451,9 @@
             await initCloud();
           }
           if (cloud.getCurrentUser()) {
+            try {
+              localStorage.removeItem('altcomics-owner-chrome');
+            } catch (_) {}
             await flushCloudSync();
             await cloud.signOut();
           } else if (cloudInitDone) {

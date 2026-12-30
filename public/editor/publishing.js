@@ -57,6 +57,8 @@
       recordChange,
       replaceCurrentSnapshot,
       scheduleSaveToDB,
+      isArchivedBook,
+      reimportArchivedBookToEditor,
     } = ctx;
 
     const { booksContainer, colorSchemeMeta } = ui;
@@ -1720,8 +1722,14 @@
 
       metaPopoverFields = { nameInput, authorsInput, descInput, originalsInput, initial };
 
-      // 5. Dirty live actions (republish / discard changes)
-      if (status === 'published' && isDirtyLive) {
+      // 5. Dirty live actions (republish / discard changes) + Archives reimport action
+      const showDirtyLiveActions = status === 'published' && isDirtyLive;
+      const showReimportAction =
+        typeof isArchivedBook === 'function' &&
+        isArchivedBook(bookEl) &&
+        typeof reimportArchivedBookToEditor === 'function';
+
+      if (showDirtyLiveActions || showReimportAction) {
         const actionsRow = document.createElement('div');
         actionsRow.className = 'book-meta-popover-actions';
 
@@ -1742,38 +1750,54 @@
           return btn;
         };
 
-        actionsRow.appendChild(
-          makeActionBtn(
-            'republish',
-            () => {
-              const keepWindow = inActive24h;
-              void pushBookStateToWorker(bookEl, {
-                status: 'published',
-                countdown: keepWindow,
-                permanent: keepWindow ? false : isPermanent || true,
-                releaseAt: keepWindow ? bookEl.dataset.timedRelease : null,
-                expiresAt: keepWindow ? bookEl.dataset.timedExpires : null,
-              }).then(() => {
-                if (metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl === bookEl) {
-                  renderBookMetaPopover();
-                }
-              });
-            },
-            { disabled: !canRemote, titleText: 'Push edits to live published book' }
-          )
-        );
+        if (showDirtyLiveActions) {
+          actionsRow.appendChild(
+            makeActionBtn(
+              'republish',
+              () => {
+                const keepWindow = inActive24h;
+                void pushBookStateToWorker(bookEl, {
+                  status: 'published',
+                  countdown: keepWindow,
+                  permanent: keepWindow ? false : isPermanent || true,
+                  releaseAt: keepWindow ? bookEl.dataset.timedRelease : null,
+                  expiresAt: keepWindow ? bookEl.dataset.timedExpires : null,
+                }).then(() => {
+                  if (metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl === bookEl) {
+                    renderBookMetaPopover();
+                  }
+                });
+              },
+              { disabled: !canRemote, titleText: 'Push edits to live published book' }
+            )
+          );
 
-        const hasLocalSnapshot = Boolean(getPublishedBookSnapshot(bookEl));
-        actionsRow.appendChild(
-          makeActionBtn(
-            'discard changes',
-            () => {
-              closeBookMetaPopover({ commit: false });
-              void discardPublishedBookChanges(bookEl);
-            },
-            { disabled: !hasLocalSnapshot && !canRemote, titleText: 'Revert to last published state' }
-          )
-        );
+          const hasLocalSnapshot = Boolean(getPublishedBookSnapshot(bookEl));
+          actionsRow.appendChild(
+            makeActionBtn(
+              'discard changes',
+              () => {
+                closeBookMetaPopover({ commit: false });
+                void discardPublishedBookChanges(bookEl);
+              },
+              { disabled: !hasLocalSnapshot && !canRemote, titleText: 'Revert to last published state' }
+            )
+          );
+        }
+
+        if (showReimportAction) {
+          actionsRow.appendChild(
+            makeActionBtn(
+              'reimport to editor',
+              () => {
+                closeBookMetaPopover({ commit: true });
+                reimportArchivedBookToEditor(bookEl);
+              },
+              { titleText: 'Copy this archived book into the editor as a new draft' }
+            )
+          );
+        }
+
         metaPopoverEl.appendChild(actionsRow);
       }
 
@@ -2383,6 +2407,7 @@
       isBookInActiveTimedWindow,
       syncBookMetaUI,
       syncAllBookMetaUI,
+      closeBookMetaPopover,
       syncRemoteBookStatusesFromWorker,
       mergeClassesFromCss,
       buildPublishedBookElementFromHtml,

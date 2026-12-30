@@ -203,10 +203,19 @@
         const host = location.hostname;
         const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
         const isShare = params.has('share');
+        const isArchives = !isShare && params.has('archives');
         const isEdit =
-          !isShare && (params.has('edit') || (isDevHost && !params.has('home') && !params.has('book')));
+          !isShare &&
+          (params.has('edit') || isArchives || (isDevHost && !params.has('home') && !params.has('book')));
         const mode = isShare ? 'share' : isEdit ? 'edit' : 'site';
         window.__ALTCOMICS_MODE__ = mode;
+        if (mode === 'edit') {
+          window.__ALTCOMICS_INITIAL_VIEW__ = isArchives
+            ? 'archives'
+            : params.has('system')
+              ? 'system'
+              : 'editor';
+        }
         if (mode !== 'site') {
           document.documentElement.dataset.appMode = mode;
         }
@@ -233,6 +242,22 @@
     <script>
       (() => {
         const mode = window.__ALTCOMICS_MODE__;
+        const host = location.hostname;
+        const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
+        const OWNER_CHROME_STORAGE_KEY = 'altcomics-owner-chrome';
+        const getCachedOwnerChrome = () => {
+          try {
+            return localStorage.getItem(OWNER_CHROME_STORAGE_KEY) === '1';
+          } catch (_) {
+            return false;
+          }
+        };
+        const setCachedOwnerChrome = (enabled) => {
+          try {
+            if (enabled) localStorage.setItem(OWNER_CHROME_STORAGE_KEY, '1');
+            else localStorage.removeItem(OWNER_CHROME_STORAGE_KEY);
+          } catch (_) {}
+        };
         if (mode === 'site' || mode === 'share') {
           const params = new URLSearchParams(location.search);
           const requestedBookSlug = mode === 'site' ? (params.get('book') || '').trim() : '';
@@ -534,6 +559,359 @@
           let noticeSaveBusy = false;
           let currentCountdownNotice = null;
           let savedNoticeRange = null;
+          let currentRenderedBookData = null;
+
+          // Shared owner chrome (hamburger + light/dark, share, pdf) on Index for logged-in owner
+          let ownerChromeNodes = null;
+          let ownerShareBusy = false;
+          let ownerPdfBusy = false;
+          let ownerPdfScriptPromise = null;
+          let ownerChromeCheckSeq = 0;
+
+          const loadPdfScript = () => {
+            if (window.BookApp && typeof window.BookApp.exportPagesToPdf === 'function') {
+              return Promise.resolve();
+            }
+            if (ownerPdfScriptPromise) return ownerPdfScriptPromise;
+            ownerPdfScriptPromise = new Promise((resolve, reject) => {
+              const s = document.createElement('script');
+              s.src = './pdf.js';
+              s.onload = () => resolve();
+              s.onerror = () => {
+                ownerPdfScriptPromise = null;
+                reject(new Error('Unable to load PDF exporter'));
+              };
+              document.body.appendChild(s);
+            });
+            return ownerPdfScriptPromise;
+          };
+
+          const syncOwnerChromeActions = () => {
+            if (!ownerChromeNodes) return;
+            const hasBook = Boolean(
+              currentRenderedBookData &&
+                booksEl &&
+                booksEl.querySelector('.page:not(.ghost)')
+            );
+            const { shareBtn, pdfBtn, darkModeBtn } = ownerChromeNodes;
+            if (!ownerShareBusy) {
+              shareBtn.disabled = !hasBook;
+              shareBtn.classList.toggle('disabled', !hasBook);
+              shareBtn.setAttribute('aria-disabled', hasBook ? 'false' : 'true');
+            }
+            if (!ownerPdfBusy) {
+              pdfBtn.disabled = !hasBook;
+              pdfBtn.classList.toggle('disabled', !hasBook);
+              pdfBtn.setAttribute('aria-disabled', hasBook ? 'false' : 'true');
+            }
+            if (darkModeBtn && window.BookApp && window.BookApp.icons) {
+              const isDark = meta && meta.content.trim().toLowerCase() === 'dark';
+              window.BookApp.icons.setButtonIcon(darkModeBtn, isDark ? 'sun' : 'moon');
+              const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+              darkModeBtn.setAttribute('aria-label', label);
+              darkModeBtn.title = label;
+            }
+          };
+
+          const unmountOwnerChrome = () => {
+            document.body.classList.remove('owner-chrome');
+            if (!ownerChromeNodes) return;
+            if (typeof ownerChromeNodes.cleanup === 'function') {
+              ownerChromeNodes.cleanup();
+            }
+            if (ownerChromeNodes.topLeftBar && ownerChromeNodes.topLeftBar.parentElement) {
+              ownerChromeNodes.topLeftBar.remove();
+            }
+            if (ownerChromeNodes.toolsContainer && ownerChromeNodes.toolsContainer.parentElement) {
+              ownerChromeNodes.toolsContainer.remove();
+            }
+            ownerChromeNodes = null;
+          };
+
+          const mountOwnerChrome = () => {
+            if (mode !== 'site') return;
+            if (ownerChromeNodes) {
+              syncOwnerChromeActions();
+              return;
+            }
+            const icons = window.BookApp && window.BookApp.icons;
+            if (!icons) return;
+
+            const topLeftBar = document.createElement('div');
+            topLeftBar.className = 'top-left-bar owner-chrome-bar';
+            const topLeftCol = document.createElement('div');
+            topLeftCol.className = 'top-left-col';
+            const topLeftRow = document.createElement('div');
+            topLeftRow.className = 'top-left-row';
+
+            const topLevel = document.createElement('div');
+            topLevel.className = 'toplevel';
+            const menuWrap = document.createElement('div');
+            menuWrap.className = 'menu-wrap';
+
+            const menuToggleBtn = document.createElement('button');
+            menuToggleBtn.type = 'button';
+            menuToggleBtn.className = 'menu-toggle';
+            menuToggleBtn.textContent = '☰';
+            menuToggleBtn.setAttribute('aria-label', 'Menu');
+            menuToggleBtn.setAttribute('aria-expanded', 'false');
+
+            const topLevelButtons = document.createElement('div');
+            topLevelButtons.className = 'toplevelbuttons';
+
+            const makeMenuLink = (className, label, href, active = false) => {
+              const a = document.createElement('a');
+              a.className = className;
+              a.textContent = label;
+              a.href = href;
+              if (active) a.setAttribute('aria-pressed', 'true');
+              return a;
+            };
+
+            const indexLink = makeMenuLink('indexlink', 'index', isDevHost ? './?home' : './', isIndexPage);
+            const archivesLink = makeMenuLink('archivesbutton', 'archives', './?archives', false);
+            const editorLink = makeMenuLink('editorbutton', 'editor', './?edit', false);
+            const installBtn = document.createElement('button');
+            installBtn.type = 'button';
+            installBtn.className = 'installapp';
+            installBtn.textContent = 'install app';
+            installBtn.hidden = true;
+            if (window.BookApp && window.BookApp.pwa) {
+              window.BookApp.pwa.wireButton(installBtn);
+            }
+            const systemLink = makeMenuLink('systembutton', 'system', './?edit&system=1', false);
+
+            const authBtn = document.createElement('button');
+            authBtn.type = 'button';
+            authBtn.className = 'authbutton';
+            authBtn.textContent = 'sign out';
+            authBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              closeMenu();
+              setCachedOwnerChrome(false);
+              const cloud = window.BookApp && window.BookApp.cloud;
+              if (!cloud || typeof cloud.signOut !== 'function') {
+                unmountOwnerChrome();
+                return;
+              }
+              authBtn.disabled = true;
+              try {
+                await cloud.signOut();
+                unmountOwnerChrome();
+              } catch (_) {
+                authBtn.disabled = false;
+              }
+            });
+
+            topLevelButtons.append(indexLink, archivesLink, editorLink, installBtn, systemLink, authBtn);
+            menuWrap.append(menuToggleBtn, topLevelButtons);
+            topLevel.appendChild(menuWrap);
+            topLeftRow.appendChild(topLevel);
+            topLeftCol.appendChild(topLeftRow);
+            topLeftBar.appendChild(topLeftCol);
+
+            let hoverOpenTime = 0;
+            const openMenu = () => {
+              topLevel.classList.add('menu-open');
+              menuToggleBtn.setAttribute('aria-expanded', 'true');
+            };
+            const closeMenu = () => {
+              topLevel.classList.remove('menu-open');
+              menuToggleBtn.setAttribute('aria-expanded', 'false');
+            };
+            const isFinePointer = () =>
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+            topLevel.addEventListener('mouseenter', () => {
+              if (!isFinePointer()) return;
+              if (!topLevel.classList.contains('menu-open')) {
+                hoverOpenTime = Date.now();
+                openMenu();
+              }
+            });
+            topLevel.addEventListener('mouseleave', () => {
+              if (!isFinePointer()) return;
+              closeMenu();
+            });
+            menuToggleBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (topLevel.classList.contains('menu-open')) {
+                if (Date.now() - hoverOpenTime < 350) return;
+                closeMenu();
+              } else {
+                openMenu();
+              }
+            });
+
+            const onDocPointerDown = (e) => {
+              if (topLevel.classList.contains('menu-open') && e.target && !topLevel.contains(e.target)) {
+                closeMenu();
+              }
+            };
+            const onDocKeyDown = (e) => {
+              if (e.key === 'Escape' && topLevel.classList.contains('menu-open')) {
+                closeMenu();
+              }
+            };
+            document.addEventListener('pointerdown', onDocPointerDown, true);
+            document.addEventListener('keydown', onDocKeyDown);
+
+            const toolsContainer = document.createElement('div');
+            toolsContainer.className = 'tools owner-chrome-tools';
+            const topRightRow = document.createElement('div');
+            topRightRow.className = 'top-right-row';
+
+            const makeSquareBtn = (className, iconName, ariaLabel) => {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = `top-right-btn icon-square-btn ${className}`;
+              btn.setAttribute('aria-label', ariaLabel);
+              btn.title = ariaLabel;
+              icons.setButtonIcon(btn, iconName);
+              return btn;
+            };
+
+            const isInitialDark = meta && meta.content.trim().toLowerCase() === 'dark';
+            const darkModeBtn = makeSquareBtn(
+              'darkmode',
+              isInitialDark ? 'sun' : 'moon',
+              isInitialDark ? 'Switch to light mode' : 'Switch to dark mode'
+            );
+            darkModeBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (!meta) return;
+              const currentlyDark = meta.content.trim().toLowerCase() === 'dark';
+              const nextScheme = currentlyDark ? 'light' : 'dark';
+              meta.content = nextScheme;
+              try {
+                localStorage.setItem('altcomics-color-scheme', nextScheme);
+              } catch (_) {}
+              syncOwnerChromeActions();
+            });
+
+            const shareBtn = makeSquareBtn('share', 'share', 'Share');
+            shareBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              if (ownerShareBusy || shareBtn.disabled || !currentRenderedBookData) return;
+              const cloud = window.BookApp && window.BookApp.cloud;
+              if (!cloud || typeof cloud.publishShare !== 'function') return;
+              ownerShareBusy = true;
+              shareBtn.disabled = true;
+              shareBtn.classList.add('disabled');
+              shareBtn.textContent = '...';
+              try {
+                const rawTitle =
+                  currentRenderedBookData.title ||
+                  currentRenderedBookData.slug ||
+                  'Untitled Book';
+                const shareId = await cloud.publishShare({
+                  shareId: null,
+                  title: String(rawTitle).slice(0, 120),
+                  bookHtml: currentRenderedBookData.bookHtml || '',
+                  classesCss: currentRenderedBookData.classesCss || '',
+                  colorScheme: meta ? meta.content : 'light',
+                });
+                const shareUrl = `${window.location.origin}${window.location.pathname}?share=${shareId}`;
+                shareBtn.title = shareUrl;
+                try {
+                  if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(shareUrl);
+                  }
+                } catch (_) {}
+                icons.setButtonIcon(shareBtn, 'check');
+                shareBtn.setAttribute('aria-label', 'Share link copied');
+                setTimeout(() => {
+                  if (ownerShareBusy) return;
+                  icons.setButtonIcon(shareBtn, 'share');
+                  shareBtn.setAttribute('aria-label', 'Share');
+                }, 1800);
+              } catch (err) {
+                console.error('Share failed:', err);
+                icons.setButtonIcon(shareBtn, 'share');
+                shareBtn.setAttribute('aria-label', 'Share');
+              } finally {
+                ownerShareBusy = false;
+                syncOwnerChromeActions();
+              }
+            });
+
+            const pdfBtn = makeSquareBtn('pdf', 'download', 'Save as PDF');
+            pdfBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              if (ownerPdfBusy || pdfBtn.disabled) return;
+              const pages = Array.from(booksEl.querySelectorAll('.page:not(.ghost)'));
+              if (pages.length === 0) return;
+              ownerPdfBusy = true;
+              pdfBtn.disabled = true;
+              pdfBtn.classList.add('disabled');
+              try {
+                await loadPdfScript();
+                if (window.BookApp && typeof window.BookApp.exportPagesToPdf === 'function') {
+                  await window.BookApp.exportPagesToPdf(
+                    pages,
+                    { getBlobUrl: async () => null },
+                    (cur, total) => {
+                      pdfBtn.textContent = `${cur}/${total}`;
+                    }
+                  );
+                }
+              } catch (err) {
+                console.error('PDF export failed:', err);
+              } finally {
+                ownerPdfBusy = false;
+                icons.setButtonIcon(pdfBtn, 'download');
+                syncOwnerChromeActions();
+              }
+            });
+
+            topRightRow.append(darkModeBtn, shareBtn, pdfBtn);
+            toolsContainer.appendChild(topRightRow);
+            document.body.prepend(toolsContainer);
+            document.body.prepend(topLeftBar);
+            document.body.classList.add('owner-chrome');
+
+            ownerChromeNodes = {
+              topLeftBar,
+              toolsContainer,
+              darkModeBtn,
+              shareBtn,
+              pdfBtn,
+              cleanup: () => {
+                document.removeEventListener('pointerdown', onDocPointerDown, true);
+                document.removeEventListener('keydown', onDocKeyDown);
+              },
+            };
+            syncOwnerChromeActions();
+          };
+
+          const verifyOwnerChrome = async (user) => {
+            if (mode !== 'site') return;
+            const seq = ++ownerChromeCheckSeq;
+            if (!user || !user.emailVerified) {
+              setCachedOwnerChrome(false);
+              unmountOwnerChrome();
+              return;
+            }
+            const cloud = window.BookApp && window.BookApp.cloud;
+            if (!cloud || typeof cloud.verifyEditAccess !== 'function') return;
+            try {
+              const access = await cloud.verifyEditAccess();
+              if (seq !== ownerChromeCheckSeq) return;
+              if (access && access.allowed) {
+                setCachedOwnerChrome(true);
+                mountOwnerChrome();
+              } else {
+                setCachedOwnerChrome(false);
+                unmountOwnerChrome();
+              }
+            } catch (_) {
+              if (seq === ownerChromeCheckSeq && isIndexOwner) {
+                setCachedOwnerChrome(true);
+                mountOwnerChrome();
+              }
+            }
+          };
 
           const ensureEditorCaretSentinel = () => {
             if (!isEditingNotice) return;
@@ -634,6 +1012,7 @@
 
           const renderCountdownNoticeView = () => {
             if (!currentCountdownNotice) return;
+            currentRenderedBookData = null;
             const { title, releaseAt, timedNoticeHtml } = currentCountdownNotice;
             const customHtml = sanitizeNoticeHtml(timedNoticeHtml || '');
             siteIndexEl.hidden = true;
@@ -651,6 +1030,7 @@
             }
             noticeEl.hidden = false;
             renderNoticeControls();
+            syncOwnerChromeActions();
           };
 
           const exitNoticeEditMode = () => {
@@ -849,6 +1229,7 @@
 
           const showNotice = (lines) => {
             currentCountdownNotice = null;
+            currentRenderedBookData = null;
             hideNoticeControls();
             siteIndexEl.hidden = true;
             booksEl.replaceChildren();
@@ -861,10 +1242,12 @@
               noticeEl.appendChild(p);
             }
             noticeEl.hidden = false;
+            syncOwnerChromeActions();
           };
 
           const renderBookPayload = (data) => {
             currentCountdownNotice = null;
+            currentRenderedBookData = data || null;
             hideNoticeControls();
             siteIndexEl.hidden = true;
             noticeEl.hidden = true;
@@ -892,6 +1275,7 @@
             if (window.BookApp && window.BookApp.reader) {
               window.BookApp.reader.attachZoomHighResLoader(booksEl);
             }
+            syncOwnerChromeActions();
           };
 
           const startCountdownTick = (targetMs, onFinish, { prefer24h = false } = {}) => {
@@ -972,6 +1356,7 @@
 
           const renderClassicIndex = async (workerIssues = [], hiddenSlugs = []) => {
             clearTimers();
+            currentRenderedBookData = null;
             countdownEl.textContent = '';
             noticeEl.hidden = true;
             noticeEl.replaceChildren();
@@ -979,6 +1364,7 @@
             styleEl.textContent = '';
             document.title = 'altcomics';
             document.body.classList.remove('share-preview');
+            syncOwnerChromeActions();
 
             const hidden = new Set(Array.isArray(hiddenSlugs) ? hiddenSlugs : []);
             const bySlug = new Map();
@@ -1237,6 +1623,7 @@
               cloud.init((authState) => {
                 const user = authState && 'user' in authState ? authState.user : authState;
                 const nextUid = user && user.emailVerified ? user.uid : '';
+                void verifyOwnerChrome(user);
                 if (!initialFired) {
                   initialFired = true;
                   lastAuthUid = nextUid;
@@ -1267,6 +1654,7 @@
               const nextUid = user && user.emailVerified ? user.uid : '';
               if (nextUid === lastUid) return;
               lastUid = nextUid;
+              void verifyOwnerChrome(user);
               if (!nextUid) {
                 isIndexOwner = false;
                 if (isEditingNotice) exitNoticeEditMode();
@@ -1278,6 +1666,10 @@
               }
             });
           };
+
+          if (mode === 'site' && getCachedOwnerChrome()) {
+            mountOwnerChrome();
+          }
 
           if (mode === 'share' || requestedBookSlug) {
             const fbScript = document.createElement('script');
@@ -1411,6 +1803,7 @@
             if (editorLoaded) return;
             const seq = ++authCheckSeq;
             if (!user) {
+              setCachedOwnerChrome(false);
               showSignIn();
               return;
             }
@@ -1418,15 +1811,18 @@
             const access = await cloud.verifyEditAccess();
             if (editorLoaded || seq !== authCheckSeq) return;
             if (access && access.allowed) {
+              setCachedOwnerChrome(true);
               launchEditor();
               return;
             }
             if (access && access.reason === 'unauthorized') {
+              setCachedOwnerChrome(false);
               showGate('unauthorized', [
                 {
                   label: 'sign out',
                   onClick: async (btn) => {
                     btn.disabled = true;
+                    setCachedOwnerChrome(false);
                     try {
                       await cloud.signOut();
                     } catch (_) {
@@ -1449,6 +1845,7 @@
                 label: 'sign out',
                 onClick: async (btn) => {
                   btn.disabled = true;
+                  setCachedOwnerChrome(false);
                   try {
                     await cloud.signOut();
                   } catch (_) {

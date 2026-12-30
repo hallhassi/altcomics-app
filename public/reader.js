@@ -950,20 +950,92 @@
     });
   }
 
-  window.BookApp = window.BookApp || {};
-  window.BookApp.pwa = pwa;
-  window.BookApp.reader = {
-    DEFAULT_WIDTH,
-    SPREAD_WIDTH,
-    normalizeRawR2Url,
-    isSpreadImage,
-    formatPublishedImageUrl,
-    applyPublishedImageUrls,
-    sanitizeBookFragment,
-    upgradeImageToHighRes,
-    attachZoomHighResLoader,
-    syncThresholdSvgFilters,
+  const ICON_SVG_NS = 'http://www.w3.org/2000/svg';
+  const SHARED_LUCIDE_SHAPES = {
+    undo: [
+      ['path', { d: 'M3 7v6h6' }],
+      ['path', { d: 'M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13' }],
+    ],
+    redo: [
+      ['path', { d: 'M21 7v6h-6' }],
+      ['path', { d: 'M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7' }],
+    ],
+    clipboard: [
+      ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
+      ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
+    ],
+    'clipboard-minus': [
+      ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
+      ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
+      ['path', { d: 'M9 14h6' }],
+    ],
+    'clipboard-plus': [
+      ['rect', { width: '8', height: '4', x: '8', y: '2', rx: '1', ry: '1' }],
+      ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
+      ['path', { d: 'M9 14h6' }],
+      ['path', { d: 'M12 17v-6' }],
+    ],
+    trash: [
+      ['path', { d: 'M3 6h18' }],
+      ['path', { d: 'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6' }],
+      ['path', { d: 'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2' }],
+    ],
+    sun: [
+      ['circle', { cx: '12', cy: '12', r: '4' }],
+      ['path', { d: 'M12 2v2' }],
+      ['path', { d: 'M12 20v2' }],
+      ['path', { d: 'm4.93 4.93 1.41 1.41' }],
+      ['path', { d: 'm17.66 17.66 1.41 1.41' }],
+      ['path', { d: 'M2 12h2' }],
+      ['path', { d: 'M20 12h2' }],
+      ['path', { d: 'm6.34 17.66-1.41 1.41' }],
+      ['path', { d: 'm19.07 4.93-1.41 1.41' }],
+    ],
+    moon: [
+      ['path', { d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' }],
+    ],
+    share: [
+      ['path', { d: 'M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8' }],
+      ['polyline', { points: '16 6 12 2 8 6' }],
+      ['line', { x1: '12', x2: '12', y1: '2', y2: '15' }],
+    ],
+    download: [
+      ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+      ['polyline', { points: '7 10 12 15 17 10' }],
+      ['line', { x1: '12', x2: '12', y1: '15', y2: '3' }],
+    ],
+    check: [
+      ['path', { d: 'M20 6 9 17l-5-5' }],
+    ],
   };
+
+  function createLucideIcon(name) {
+    const svg = document.createElementNS(ICON_SVG_NS, 'svg');
+    svg.setAttribute('class', 'lucide-icon');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const shapes = SHARED_LUCIDE_SHAPES[name] || [];
+    for (const [tag, attrs] of shapes) {
+      const node = document.createElementNS(ICON_SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, v);
+      }
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+
+  function setButtonIcon(btn, iconName) {
+    if (!btn) return;
+    btn.replaceChildren(createLucideIcon(iconName));
+  }
 
   function syncReaderPageNumberBounds(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
@@ -985,6 +1057,26 @@
       });
     }
   }
+
+  window.BookApp = window.BookApp || {};
+  window.BookApp.pwa = pwa;
+  window.BookApp.icons = {
+    createLucideIcon,
+    setButtonIcon,
+  };
+  window.BookApp.reader = {
+    DEFAULT_WIDTH,
+    SPREAD_WIDTH,
+    normalizeRawR2Url,
+    isSpreadImage,
+    formatPublishedImageUrl,
+    applyPublishedImageUrls,
+    sanitizeBookFragment,
+    upgradeImageToHighRes,
+    attachZoomHighResLoader,
+    syncThresholdSvgFilters,
+    syncReaderPageNumberBounds,
+  };
 
   // Auto-attach for static published pages (body.share-preview with pre-rendered .books)
   const autoInit = () => {

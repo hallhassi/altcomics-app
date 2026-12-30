@@ -64,12 +64,13 @@ body {
   outline: none;
 }
 
-body.share-preview .toplevel {
+body.share-preview:not(.owner-chrome) .toplevel {
   left: 0;
   right: auto;
 }
 
-body:not(.share-preview) .toplevel {
+body:not(.share-preview) .toplevel,
+body.owner-chrome .toplevel {
   position: relative;
   top: auto;
   right: auto;
@@ -107,11 +108,13 @@ body:not(.share-preview) .toplevel {
   outline-offset: -0.5px;
 }
 
-body:not(.share-preview) .toplevel:not(.menu-open) .toplevelbuttons {
+body:not(.share-preview) .toplevel:not(.menu-open) .toplevelbuttons,
+body.owner-chrome .toplevel:not(.menu-open) .toplevelbuttons {
   display: none;
 }
 
-body:not(.share-preview) .toplevel.menu-open .toplevelbuttons {
+body:not(.share-preview) .toplevel.menu-open .toplevelbuttons,
+body.owner-chrome .toplevel.menu-open .toplevelbuttons {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -130,7 +133,8 @@ body:not(.share-preview) .toplevel.menu-open .toplevelbuttons {
   z-index: 45;
 }
 
-body:not(.share-preview) .toplevel.menu-open .toplevelbuttons > * {
+body:not(.share-preview) .toplevel.menu-open .toplevelbuttons > *,
+body.owner-chrome .toplevel.menu-open .toplevelbuttons > * {
   width: 100%;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
@@ -259,6 +263,18 @@ body:not(.share-preview) .toplevel.site-toplevel .darkmode {
   display: inline-flex;
 }
 
+body.archives-open .location-option.storagebutton,
+body.archives-open .location-option.trashbutton,
+body.archives-open .location-option.emptytrash {
+  display: none;
+}
+
+.location-option.disabled,
+.location-option[aria-disabled="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
 body.storage-open .location-option.trashbutton,
 body.trash-open .location-option.trashbutton {
   display: inline-flex;
@@ -292,14 +308,43 @@ body.trash-open .location-option.emptytrash {
   pointer-events: auto;
 }
 
-.tools > .undobtn {
-  display: none !important;
+.top-right-row {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: flex-end;
+  gap: 0;
 }
 
-@media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  .tools > .undobtn {
-    display: inline-flex !important;
-  }
+.top-right-row > .top-right-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 39px;
+  min-width: 39px;
+  height: 39px;
+  min-height: 39px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: Canvas;
+  color: inherit;
+  outline: 1px solid rgba(128, 128, 128, 0.5);
+  outline-offset: -0.5px;
+  cursor: pointer;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1;
+  text-align: center;
+  box-sizing: border-box;
+  white-space: nowrap;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.top-right-row > .top-right-btn.disabled {
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 .tool-btn,
@@ -483,7 +528,7 @@ body.trash-open .location-option.emptytrash {
   justify-content: flex-end;
 }
 
-.bottom-delete-row .deletebtn,
+.bottom-delete-row .tool-btn,
 .bottom-action-row .tool-btn {
   display: inline-flex;
   align-items: center;
@@ -529,6 +574,8 @@ body.has-class-selection .seeallbtn {
 .pagenumbers.disabled,
 .toplevelbuttons [role="button"].disabled,
 .emptytrash.disabled,
+.system-header [role="button"].disabled,
+.system-stats [role="button"].disabled,
 .backups-header [role="button"].disabled,
 .backup-item [role="button"].disabled,
 .shares-header [role="button"].disabled,
@@ -538,20 +585,11 @@ body.has-class-selection .seeallbtn {
   pointer-events: none !important;
 }
 
-.tools > .redobtn.disabled,
 .bottom-delete-row > .disabled,
 .bottom-action-row > .disabled {
   display: inline-flex !important;
   visibility: hidden !important;
   pointer-events: none !important;
-}
-
-@media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  .tools > .undobtn.disabled {
-    display: inline-flex !important;
-    visibility: hidden !important;
-    pointer-events: none !important;
-  }
 }
 
 .bottom-action-row .tool-btn.combo-flash {
@@ -701,7 +739,7 @@ body.custom-zoomed .page {
   touch-action: manipulation;
 }
 
-body:not(.native-zoomed):not(.mode-page):not(.share-preview) .page {
+body:not(.native-zoomed):not(.mode-page):not(.share-preview):not(.archive-reader-open) .page {
   max-height: 100vh;
   max-height: var(--stable-vh, 100svh);
 }
@@ -2174,28 +2212,6 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   white-space: nowrap;
 }
 
-.r2-tooltip {
-  display: none;
-  position: fixed;
-  z-index: 100;
-  padding: 6px 8px;
-  font-family: monospace;
-  font-size: 12px;
-  line-height: 1.4;
-  white-space: pre;
-  background: Canvas;
-  color: CanvasText;
-  outline: 1px solid rgba(128, 128, 128, 0.5);
-  pointer-events: none;
-  max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 16px);
-  overflow: auto;
-}
-
-.r2-tooltip.visible {
-  display: block;
-}
-
 .storage,
 .storage-class-view {
   display: none;
@@ -2403,25 +2419,75 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   }
 }
 
-.backups {
+.system {
   display: none;
   flex-direction: column;
   width: 100%;
-  max-width: 640px;
+  max-width: 720px;
   box-sizing: border-box;
-  padding: 48px 96px 24px 12px;
-  gap: 10px;
+  padding: 48px 96px 32px 12px;
+  gap: 24px;
   font-family: monospace;
   font-size: 13px;
 }
 
-.backups-header {
+@media (max-width: 520px) {
+  .system {
+    padding: 46px 12px 24px 12px;
+  }
+}
+
+.system-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0;
+  justify-content: space-between;
+  gap: 8px;
 }
 
+.system-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.system-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+.system-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.system-section-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.system-stats-body {
+  padding: 10px 12px;
+  outline: 1px solid rgba(128, 128, 128, 0.45);
+  background: Canvas;
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.system-stats-body:empty {
+  display: none;
+}
+
+.system-header [role="button"],
+.system-stats [role="button"],
 .backups-header [role="button"],
 .backup-item [role="button"] {
   display: inline-flex;
@@ -2432,11 +2498,19 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   color: inherit;
   cursor: pointer;
   font-family: monospace;
-  font-size: 13px;
+  font-size: 12px;
   padding: 10px 12px;
   outline: 1px solid rgba(128, 128, 128, 0.5);
   outline-offset: -0.5px;
   box-sizing: border-box;
+  white-space: nowrap;
+}
+
+.backups-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0;
 }
 
 .backups-list {
@@ -2479,18 +2553,6 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
 .backup-actions {
   display: flex;
   gap: 0;
-}
-
-.shares {
-  display: none;
-  flex-direction: column;
-  width: 100%;
-  max-width: 680px;
-  box-sizing: border-box;
-  padding: 48px 96px 24px 12px;
-  gap: 10px;
-  font-family: monospace;
-  font-size: 13px;
 }
 
 .shares-header,
@@ -2595,8 +2657,7 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
 body.trash-open .books,
 body.trash-open .storage,
 body.trash-open .storage-class-view,
-body.trash-open .backups,
-body.trash-open .shares,
+body.trash-open .system,
 body.trash-open .classes-drawer,
 body.trash-open .bottom-class-toggle-row {
   display: none;
@@ -2608,8 +2669,7 @@ body.trash-open .trash {
 
 body.storage-open .books,
 body.storage-open .trash,
-body.storage-open .backups,
-body.storage-open .shares,
+body.storage-open .system,
 body.storage-open .classes-drawer,
 body.storage-open .bottom-class-toggle-row {
   display: none;
@@ -2627,38 +2687,71 @@ body.storage-open.storage-class-filter .storage-class-view {
   display: grid;
 }
 
-body.backups-open .books,
-body.backups-open .storage,
-body.backups-open .storage-class-view,
-body.backups-open .trash,
-body.backups-open .shares,
-body.backups-open .classes-drawer,
-body.backups-open .selection-actions,
-body.backups-open .bottom-dock {
+body.system-open .books,
+body.system-open .archive-reader,
+body.system-open .archives-empty,
+body.system-open .storage,
+body.system-open .storage-class-view,
+body.system-open .trash,
+body.system-open .classes-drawer,
+body.system-open .selection-actions,
+body.system-open .bottom-dock {
   display: none;
 }
 
-body.backups-open .backups {
+body.system-open .system {
   display: flex;
 }
 
-body.shares-open .books,
-body.shares-open .storage,
-body.shares-open .storage-class-view,
-body.shares-open .trash,
-body.shares-open .backups,
-body.shares-open .classes-drawer,
-body.shares-open .selection-actions,
-body.shares-open .bottom-dock {
+.book.shelf-hidden {
+  display: none !important;
+}
+
+body.archives-open .classes-drawer,
+body.archives-open .selection-actions,
+body.archives-open .bottom-dock,
+body.archives-open .book.pending-new-book {
+  display: none !important;
+}
+
+.archives-empty {
   display: none;
+  padding: 140px 20px;
+  text-align: center;
+  font-family: monospace;
+  font-size: 13px;
+  opacity: 0.65;
 }
 
-body.shares-open .shares {
+body.archives-open.archives-is-empty:not(.system-open):not(.archive-reader-open) .archives-empty {
+  display: block;
+}
+
+.archive-reader {
+  display: none;
+  width: 100%;
+}
+
+body.archives-open.archive-reader-open:not(.system-open) .archive-reader {
+  display: block;
+}
+
+body.archives-open.archive-reader-open > .books:not(.archive-reader-books),
+body.archives-open.archive-reader-open .archives-empty {
+  display: none !important;
+}
+
+body.owner-chrome .site-index {
+  padding-top: 52px;
+}
+
+body.owner-chrome .top-left-bar,
+body.owner-chrome .tools {
   display: flex;
 }
 
-.share-preview .tools,
-.share-preview .top-left-bar,
+body.share-preview:not(.owner-chrome) .tools,
+body.share-preview:not(.owner-chrome) .top-left-bar,
 .share-preview .bottom-dock,
 .share-preview .location-switcher,
 .share-preview .classes,
@@ -2666,30 +2759,31 @@ body.shares-open .shares {
 .share-preview .storage,
 .share-preview .storage-class-view,
 .share-preview .trash,
-.share-preview .backups,
-.share-preview .shares,
+.share-preview .system,
 .share-preview .trashbutton,
 .share-preview .storagebutton,
-.share-preview .backupsbutton,
-.share-preview .sharesbutton,
+.share-preview .systembutton,
 .share-preview .url {
   display: none;
 }
 
-.share-preview .toplevelbuttons {
+body.share-preview:not(.owner-chrome) .toplevelbuttons {
   height: auto;
 }
 
 body.share-preview,
+body.archive-reader-open,
 .site-index {
   touch-action: manipulation;
 }
 
-.share-preview .books {
+.share-preview .books,
+.archive-reader .books {
   justify-content: center;
 }
 
-.share-preview .book {
+.share-preview .book,
+.archive-reader .book {
   --share-spread-gap: 80px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2700,13 +2794,15 @@ body.share-preview,
   padding: calc(var(--share-spread-gap) * 2) 0;
 }
 
-.share-preview .book:has(> .signature) {
+.share-preview .book:has(> .signature),
+.archive-reader .book:has(> .signature) {
   display: flex;
   flex-direction: column;
   row-gap: var(--share-spread-gap);
 }
 
-.share-preview .book > .signature {
+.share-preview .book > .signature,
+.archive-reader .book > .signature {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
@@ -2714,15 +2810,19 @@ body.share-preview,
 }
 
 .share-preview .book:not(:has(> .signature)):not(.start-spread) > .page:first-child,
-.share-preview .book > .signature:not(.start-spread) > .page:first-child {
+.share-preview .book > .signature:not(.start-spread) > .page:first-child,
+.archive-reader .book:not(:has(> .signature)):not(.start-spread) > .page:first-child,
+.archive-reader .book > .signature:not(.start-spread) > .page:first-child {
   grid-column: 2;
 }
 
-.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"]:not([data-signature-start-spread="1"]) {
+.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"]:not([data-signature-start-spread="1"]),
+.archive-reader .book:not(:has(> .signature)) > .page[data-signature-start="1"]:not([data-signature-start-spread="1"]) {
   grid-column: 2;
 }
 
-.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"][data-signature-start-spread="1"] {
+.share-preview .book:not(:has(> .signature)) > .page[data-signature-start="1"][data-signature-start-spread="1"],
+.archive-reader .book:not(:has(> .signature)) > .page[data-signature-start="1"][data-signature-start-spread="1"] {
   grid-column: 1;
 }
 
@@ -2730,21 +2830,35 @@ body.share-preview,
 .share-preview .book:not(:has(> .signature)).start-spread > .page:nth-child(even),
 .share-preview .book > .signature:not(.start-spread) > .page:nth-child(odd):not(:first-child),
 .share-preview .book > .signature.start-spread > .page:nth-child(even),
-.share-preview .page:has(> img.spread-left) + .page:has(> img.spread-right) {
+.share-preview .page:has(> img.spread-left) + .page:has(> img.spread-right),
+.archive-reader .book:not(:has(> .signature)):not(.start-spread) > .page:nth-child(odd):not(:first-child),
+.archive-reader .book:not(:has(> .signature)).start-spread > .page:nth-child(even),
+.archive-reader .book > .signature:not(.start-spread) > .page:nth-child(odd):not(:first-child),
+.archive-reader .book > .signature.start-spread > .page:nth-child(even),
+.archive-reader .page:has(> img.spread-left) + .page:has(> img.spread-right) {
   border-left: none;
 }
 
 .share-preview .page,
 .share-preview .page > p,
-.share-preview img {
+.share-preview img,
+.archive-reader .page,
+.archive-reader .page > p,
+.archive-reader img {
   cursor: default;
 }
 
-body:not(.share-preview) .book > .book-description {
+.archive-reader .blank-page-ui,
+body.archives-open .blank-page-ui {
+  display: none !important;
+}
+
+body:not(.share-preview):not(.archive-reader-open) .book > .book-description {
   display: none;
 }
 
-.share-preview .book-description {
+.share-preview .book-description,
+.archive-reader .book-description {
   grid-column: 1 / -1;
   max-width: 560px;
   width: 100%;

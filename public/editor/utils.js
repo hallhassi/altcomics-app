@@ -2209,6 +2209,7 @@
       'threshold-edit-preview',
       'userclass-edit-preview',
       'storage-shelf-hidden',
+      'shelf-hidden',
       'css-invalid',
       'page-number-out-of-range',
     ];

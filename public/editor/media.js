@@ -128,10 +128,7 @@
     }
 
     function getActiveTrayKey() {
-      if (
-        document.body.classList.contains('backups-open') ||
-        document.body.classList.contains('shares-open')
-      ) {
+      if (document.body.classList.contains('system-open')) {
         return null;
       }
       if (document.body.classList.contains('storage-open')) return 'storage';

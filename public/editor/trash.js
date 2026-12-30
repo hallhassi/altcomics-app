@@ -37,7 +37,7 @@
       trashContainer,
       emptyTrashBtn,
       r2Stats,
-      r2Tooltip,
+      systemStatsBody,
     } = ui;
 
     let emptyTrashBusy = false;
@@ -49,41 +49,10 @@
 
     let r2PollTimer = null;
     let lastR2FetchAt = 0;
-    let r2TooltipText = '';
-
-    function hideR2Tooltip() {
-      r2Tooltip.classList.remove('visible');
-    }
-
-    function positionR2Tooltip() {
-      if (!r2Tooltip.classList.contains('visible')) return;
-      const margin = 8;
-      const anchor = r2Stats.getBoundingClientRect();
-      const tip = r2Tooltip.getBoundingClientRect();
-
-      let left = anchor.left;
-      if (left + tip.width > window.innerWidth - margin) {
-        left = window.innerWidth - tip.width - margin;
-      }
-      if (left < margin) left = margin;
-
-      let top = anchor.bottom + 6;
-      if (top + tip.height > window.innerHeight - margin) {
-        const above = anchor.top - tip.height - 6;
-        top = above >= margin ? above : Math.max(margin, window.innerHeight - tip.height - margin);
-      }
-
-      r2Tooltip.style.left = `${Math.round(left)}px`;
-      r2Tooltip.style.top = `${Math.round(top)}px`;
-    }
 
     function setR2TooltipText(text) {
-      r2TooltipText = text || '';
-      r2Tooltip.textContent = r2TooltipText;
-      if (!r2TooltipText) {
-        hideR2Tooltip();
-      } else if (r2Tooltip.classList.contains('visible')) {
-        positionR2Tooltip();
+      if (systemStatsBody) {
+        systemStatsBody.textContent = text || '';
       }
     }
 
@@ -128,7 +97,6 @@
 
     function startR2Polling() {
       if (isSharePreview) return;
-      r2Stats.style.display = '';
       refreshR2Usage();
       if (r2PollTimer) clearInterval(r2PollTimer);
       r2PollTimer = setInterval(refreshR2Usage, 300000);
@@ -139,7 +107,6 @@
         clearInterval(r2PollTimer);
         r2PollTimer = null;
       }
-      r2Stats.style.display = 'none';
     }
 
     function scrubDeletedImagesFromTrashHistory(removedImgs) {
@@ -482,23 +449,10 @@
       await permanentlyDeleteTrashedImages(trashedImgs, { updateCursor: false });
     });
 
-    r2Stats.addEventListener('mouseenter', () => {
-      if (!r2TooltipText || r2Stats.style.display === 'none') return;
-      r2Tooltip.classList.add('visible');
-      positionR2Tooltip();
-    });
-
-    r2Stats.addEventListener('mouseleave', () => {
-      hideR2Tooltip();
-    });
-
     r2Stats.addEventListener('click', (e) => {
       e.stopPropagation();
       refreshR2Usage();
     });
-
-    window.addEventListener('scroll', hideR2Tooltip, { passive: true });
-    window.addEventListener('resize', positionR2Tooltip, { passive: true });
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && r2PollTimer && Date.now() - lastR2FetchAt >= 60000) {
@@ -519,8 +473,6 @@
       permanentlyDeleteTrashedImages,
       importR2ImagesIntoStorage,
       setR2TooltipText,
-      hideR2Tooltip,
-      positionR2Tooltip,
       renderR2Usage,
       refreshR2Usage,
       startR2Polling,

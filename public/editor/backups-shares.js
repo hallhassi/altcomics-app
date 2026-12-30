@@ -68,26 +68,29 @@
       ensureTrailingSignature,
       setViewMode,
       scheduleCloudSync,
+      refreshR2Usage,
+      getActiveArchiveReaderBook,
+      closeArchiveReader,
+      exitArchivesMode,
     } = ctx;
 
     const {
       booksContainer,
       colorSchemeMeta,
       shareBtn,
+      systemBtn,
+      closeSystemBtn,
       saveBackupNowBtn,
-      closeBackupsBtn,
-      backupsBtn,
       backupsList,
       importAllSharesGroupsBtn,
       importAllSharesBooksBtn,
-      closeSharesBtn,
       importUrlAsGroupBtn,
       importUrlAsBookBtn,
       sharesUrlForm,
       sharesUrlInput,
       sharesStatus,
       sharesList,
-      sharesBtn,
+      setButtonIcon,
     } = ui;
 
     let shareBusy = false;
@@ -96,6 +99,15 @@
     let loadedSharesCache = [];
 
     function getShareTarget() {
+      const readerBook =
+        typeof getActiveArchiveReaderBook === 'function' ? getActiveArchiveReaderBook() : null;
+      if (readerBook && booksContainer.contains(readerBook)) {
+        const realSigs = getRealSignatures(readerBook).filter(
+          (s) => !s.classList.contains('pending-new-sig')
+        );
+        if (realSigs.length > 0) return { kind: 'book', bookEl: readerBook };
+      }
+
       if (isSigMode()) {
         for (const el of getSelectedElementsInDomOrder()) {
           if (
@@ -175,11 +187,26 @@
       return 'auto';
     }
 
-    function closeBackupsOverlay() {
-      if (!document.body.classList.contains('backups-open')) return;
-      document.body.classList.remove('backups-open');
+    function closeSystemOverlay() {
+      if (!document.body.classList.contains('system-open')) return;
+      document.body.classList.remove('system-open');
       syncViewModeButtons();
       setCurrentSignature();
+    }
+
+    function openSystemOverlay() {
+      closeTopMenu();
+      closeStorageClassFilter();
+      if (typeof closeArchiveReader === 'function') closeArchiveReader();
+      if (isSigMode()) discardPendingNewSignatures();
+      document.body.classList.remove('trash-open', 'storage-open');
+      document.body.classList.add('system-open');
+      syncViewModeButtons();
+      setWritable(null);
+      setSelected(null);
+      refreshR2Usage();
+      renderSharesList();
+      renderBackupsList();
     }
 
     async function restoreBackupRevision(rev, triggerBtn) {
@@ -222,7 +249,7 @@
         }
 
         if (user) setSyncedUid(user.uid);
-        closeBackupsOverlay();
+        closeSystemOverlay();
         await flushCloudSync();
       } catch (err) {
         console.error('Failed to restore backup:', err);
@@ -326,13 +353,6 @@
       }
     }
 
-    function closeSharesOverlay() {
-      if (!document.body.classList.contains('shares-open')) return;
-      document.body.classList.remove('shares-open');
-      syncViewModeButtons();
-      setCurrentSignature();
-    }
-
     function parseShareIdFromInput(raw) {
       const trimmed = String(raw || '').trim();
       if (!trimmed) return null;
@@ -345,6 +365,21 @@
       if (match && match[1]) return match[1];
       if (/^[a-zA-Z0-9_\-]{12,128}$/.test(trimmed)) return trimmed;
       return null;
+    }
+
+    function getOriginalsReferencedShareMap() {
+      const refMap = new Map();
+      if (!booksContainer) return refMap;
+      booksContainer.querySelectorAll('.book[data-book-originals]').forEach((bookEl) => {
+        const shareId = parseShareIdFromInput(bookEl.dataset.bookOriginals || '');
+        if (!shareId) return;
+        const label = (getBookTitle(bookEl) || bookEl.dataset.bookName || '').trim();
+        if (!refMap.has(shareId)) refMap.set(shareId, []);
+        if (label && !refMap.get(shareId).includes(label)) {
+          refMap.get(shareId).push(label);
+        }
+      });
+      return refMap;
     }
 
     function countPagesInSharedHtml(bookHtml) {
@@ -487,6 +522,7 @@
           }
 
           if (mode === 'book') {
+            const firstReal = booksContainer.querySelector(':scope > .book:not(.pending-new-book)');
             for (const { parts } of prepared) {
               const newBook = document.createElement('div');
               newBook.className = ['book', ...parts.bookCustomClasses].join(' ');
@@ -496,7 +532,11 @@
                 importedSigs.push(sig);
               }
               newBook.appendChild(createSignature(true));
-              booksContainer.appendChild(newBook);
+              if (firstReal && booksContainer.contains(firstReal)) {
+                firstReal.before(newBook);
+              } else {
+                booksContainer.appendChild(newBook);
+              }
               importedBooks.push(newBook);
             }
           } else {
@@ -504,7 +544,12 @@
             if (!targetBook) {
               targetBook = createBook(false);
               applyActiveShelfClass(targetBook);
-              booksContainer.appendChild(targetBook);
+              const firstReal = booksContainer.querySelector(':scope > .book:not(.pending-new-book)');
+              if (firstReal && booksContainer.contains(firstReal)) {
+                firstReal.before(targetBook);
+              } else {
+                booksContainer.appendChild(targetBook);
+              }
             }
             const existingRealSigs = getRealSignatures(targetBook);
             const trailing = targetBook.querySelector(':scope > .signature.newsignature');
@@ -527,7 +572,8 @@
           }
         },
         () => {
-          closeSharesOverlay();
+          closeSystemOverlay();
+          if (typeof exitArchivesMode === 'function') exitArchivesMode();
           if (mode === 'book' && importedBooks.length > 0 && booksContainer.contains(importedBooks[0])) {
             setViewMode('book', { targetBook: importedBooks[0] });
           } else if (importedSigs.length > 0 && booksContainer.contains(importedSigs[0])) {
@@ -618,9 +664,14 @@
         importAllSharesGroupsBtn.disabled = false;
         importAllSharesBooksBtn.disabled = false;
 
+        const originalsRefMap = getOriginalsReferencedShareMap();
+
         for (const share of loadedSharesCache) {
           const row = document.createElement('div');
           row.className = 'share-item';
+
+          const linkedBooks = originalsRefMap.get(share.id) || null;
+          const isOriginalsProtected = Boolean(linkedBooks);
 
           const meta = document.createElement('div');
           meta.className = 'share-meta';
@@ -634,7 +685,14 @@
           const summaryEl = document.createElement('div');
           summaryEl.className = 'share-summary';
           const ts = share.updatedAtMs ? formatBackupTimestamp(share.updatedAtMs) : '';
-          summaryEl.textContent = [pLabel, ts, share.id.slice(0, 8)].filter(Boolean).join(' · ');
+          const originalsTag = isOriginalsProtected
+            ? linkedBooks.length > 0
+              ? `originals (${linkedBooks.join(', ')})`
+              : 'originals'
+            : '';
+          summaryEl.textContent = [pLabel, ts, share.id.slice(0, 8), originalsTag]
+            .filter(Boolean)
+            .join(' · ');
 
           meta.append(titleEl, summaryEl);
 
@@ -671,6 +729,56 @@
           });
 
           actions.append(asGroupBtn, asBookBtn, copyLinkBtn);
+
+          if (!isOriginalsProtected) {
+            const delBtn = createDivButton('', 'delete');
+            delBtn.addEventListener('click', async (ev) => {
+              ev.stopPropagation();
+              if (sharesBusy || typeof cloud.deleteShare !== 'function') return;
+              if (getOriginalsReferencedShareMap().has(share.id)) {
+                sharesStatus.textContent = 'linked in originals — unlink it from the book first to delete.';
+                return;
+              }
+              sharesStatus.textContent = '';
+              delBtn.disabled = true;
+              asGroupBtn.disabled = true;
+              asBookBtn.disabled = true;
+              copyLinkBtn.disabled = true;
+              try {
+                const ok = await cloud.deleteShare(share.id);
+                if (!ok) throw new Error('Delete share failed');
+                loadedSharesCache = loadedSharesCache.filter((s) => s.id !== share.id);
+                let clearedLocalRef = false;
+                booksContainer.querySelectorAll('[data-share-id]').forEach((el) => {
+                  if (el.dataset.shareId === share.id) {
+                    delete el.dataset.shareId;
+                    clearedLocalRef = true;
+                  }
+                });
+                if (clearedLocalRef) {
+                  replaceCurrentSnapshot({ immediateSave: true, syncCloud: true });
+                }
+                row.remove();
+                if (loadedSharesCache.length === 0) {
+                  importAllSharesGroupsBtn.disabled = true;
+                  importAllSharesBooksBtn.disabled = true;
+                  const empty = document.createElement('div');
+                  empty.className = 'shares-empty';
+                  empty.textContent = 'no saved share links found. paste a share url above to import one.';
+                  sharesList.appendChild(empty);
+                }
+              } catch (err) {
+                console.error('Failed to delete share:', err);
+                sharesStatus.textContent = 'unable to delete share link.';
+                delBtn.disabled = false;
+                asGroupBtn.disabled = false;
+                asBookBtn.disabled = false;
+                copyLinkBtn.disabled = false;
+              }
+            });
+            actions.append(delBtn);
+          }
+
           row.append(meta, actions);
           sharesList.appendChild(row);
         }
@@ -796,15 +904,21 @@
             }
           } catch (_) {}
 
-          shareBtn.textContent = 'copied';
+          setButtonIcon(shareBtn, 'check');
+          shareBtn.setAttribute('aria-label', 'Share link copied');
           setTimeout(() => {
+            if (shareBusy) return;
             const nextTarget = getShareTarget();
-            shareBtn.textContent = nextTarget && nextTarget.kind === 'signature' ? 'share group' : 'share';
+            const label = nextTarget && nextTarget.kind === 'signature' ? 'Share group' : 'Share';
+            setButtonIcon(shareBtn, 'share');
+            shareBtn.setAttribute('aria-label', label);
           }, 1800);
         } catch (err) {
           console.error('Share failed:', err);
           const nextTarget = getShareTarget();
-          shareBtn.textContent = nextTarget && nextTarget.kind === 'signature' ? 'share group' : 'share';
+          const label = nextTarget && nextTarget.kind === 'signature' ? 'Share group' : 'Share';
+          setButtonIcon(shareBtn, 'share');
+          shareBtn.setAttribute('aria-label', label);
         } finally {
           shareBtn.disabled = false;
           shareBusy = false;
@@ -836,27 +950,9 @@
         }
       });
 
-      closeBackupsBtn.addEventListener('click', (e) => {
+      closeSystemBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        closeBackupsOverlay();
-      });
-
-      backupsBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        closeTopMenu();
-        closeStorageClassFilter();
-        if (isSigMode()) discardPendingNewSignatures();
-        document.body.classList.remove('trash-open', 'storage-open', 'shares-open');
-        const opening = !document.body.classList.contains('backups-open');
-        document.body.classList.toggle('backups-open', opening);
-        syncViewModeButtons();
-        setWritable(null);
-        setSelected(null);
-        if (opening) {
-          renderBackupsList();
-        } else {
-          setCurrentSignature();
-        }
+        closeSystemOverlay();
       });
 
       importAllSharesGroupsBtn.addEventListener('click', (e) => {
@@ -869,11 +965,6 @@
         e.stopPropagation();
         if (sharesBusy || importAllSharesBooksBtn.disabled || loadedSharesCache.length === 0) return;
         importShares(loadedSharesCache, 'book');
-      });
-
-      closeSharesBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        closeSharesOverlay();
       });
 
       importUrlAsGroupBtn.addEventListener('click', (e) => {
@@ -891,21 +982,13 @@
         importShareFromUrlInput('group');
       });
 
-      sharesBtn.addEventListener('click', (e) => {
+      systemBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        closeTopMenu();
-        closeStorageClassFilter();
-        if (isSigMode()) discardPendingNewSignatures();
-        document.body.classList.remove('trash-open', 'storage-open', 'backups-open');
-        const opening = !document.body.classList.contains('shares-open');
-        document.body.classList.toggle('shares-open', opening);
-        syncViewModeButtons();
-        setWritable(null);
-        setSelected(null);
-        if (opening) {
-          renderSharesList();
+        if (document.body.classList.contains('system-open')) {
+          closeTopMenu();
+          closeSystemOverlay();
         } else {
-          setCurrentSignature();
+          openSystemOverlay();
         }
       });
     }
@@ -913,9 +996,9 @@
     return {
       isShareBusy: () => shareBusy,
       getShareTarget,
-      closeBackupsOverlay,
+      openSystemOverlay,
+      closeSystemOverlay,
       renderBackupsList,
-      closeSharesOverlay,
       renderSharesList,
       parseShareIdFromInput,
       countPagesInSharedHtml,
