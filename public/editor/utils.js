@@ -1466,7 +1466,37 @@
     return tokens;
   }
 
-  function parseMirroredMarginValue(rawVal) {
+  function formatSpreadMarginVal(rawToken, { vertical = false } = {}) {
+    const t = String(rawToken || '').trim();
+    if (!t || /^auto$/i.test(t) || /^[-+]?0(?:\.0+)?(?:%|px|em|rem|vw|vh|in|cm|mm|pt|pc|ch|ex)?$/i.test(t)) {
+      return '0px';
+    }
+    if (vertical && /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)%$/.test(t)) {
+      return `calc(${t} * 8.5 / 11)`;
+    }
+    return t;
+  }
+
+  function buildSpreadMarginVarDecls({ top, right, bottom, left, important = '' }) {
+    const decls = [];
+    if (top !== undefined) {
+      decls.push(`--img-margin-top: ${formatSpreadMarginVal(top, { vertical: true })}${important};`);
+    }
+    if (right !== undefined) {
+      decls.push(`--img-margin-right: ${formatSpreadMarginVal(right)}${important};`);
+    }
+    if (bottom !== undefined) {
+      decls.push(
+        `--img-margin-bottom: ${formatSpreadMarginVal(bottom, { vertical: true })}${important};`
+      );
+    }
+    if (left !== undefined) {
+      decls.push(`--img-margin-left: ${formatSpreadMarginVal(left)}${important};`);
+    }
+    return decls;
+  }
+
+  function parseMarginShorthandBox(rawVal) {
     let val = String(rawVal || '').trim();
     if (!val) return null;
     let important = '';
@@ -1478,28 +1508,75 @@
     const tokens = splitCssValueTokens(val);
     if (tokens.length === 0) return null;
     if (tokens.length === 1) {
+      return { top: tokens[0], right: tokens[0], bottom: tokens[0], left: tokens[0], important };
+    }
+    if (tokens.length === 2) {
+      return { top: tokens[0], right: tokens[1], bottom: tokens[0], left: tokens[1], important };
+    }
+    if (tokens.length === 3) {
+      return { top: tokens[0], right: tokens[1], bottom: tokens[2], left: tokens[1], important };
+    }
+    return { top: tokens[0], right: tokens[1], bottom: tokens[2], left: tokens[3], important };
+  }
+
+  function parseSingleMarginValue(rawVal) {
+    let val = String(rawVal || '').trim();
+    if (!val) return null;
+    let important = '';
+    const impMatch = val.match(/\s*!important\s*$/i);
+    if (impMatch) {
+      important = ' !important';
+      val = val.slice(0, impMatch.index).trim();
+    }
+    return val ? { val, important } : null;
+  }
+
+  function parseMirroredMarginValue(rawVal) {
+    const parsed = parseMarginShorthandBox(rawVal);
+    if (!parsed) return null;
+    const { top, right: outer, bottom, left: inner, important } = parsed;
+    const tokens = splitCssValueTokens(
+      String(rawVal || '')
+        .replace(/\s*!important\s*$/i, '')
+        .trim()
+    );
+    if (tokens.length === 1) {
       return {
         rightDecl: `margin: ${tokens[0]}${important};`,
         leftDecl: null,
+        rightBox: { top, right: outer, bottom, left: inner },
+        leftBox: null,
+        important,
       };
     }
     if (tokens.length === 2) {
       return {
         rightDecl: `margin: ${tokens[0]} ${tokens[1]}${important};`,
         leftDecl: null,
+        rightBox: { top, right: outer, bottom, left: inner },
+        leftBox: null,
+        important,
       };
     }
     if (tokens.length === 3) {
       return {
         rightDecl: `margin: ${tokens[0]} ${tokens[1]} ${tokens[2]}${important};`,
         leftDecl: null,
+        rightBox: { top, right: outer, bottom, left: inner },
+        leftBox: null,
+        important,
       };
     }
-    const [top, outer, bottom, inner] = tokens;
     const rightDecl = `margin: ${top} ${outer} ${bottom} ${inner}${important};`;
-    const leftDecl =
-      outer === inner ? null : `margin: ${top} ${inner} ${bottom} ${outer}${important};`;
-    return { rightDecl, leftDecl };
+    const isMirrored = outer !== inner;
+    const leftDecl = isMirrored ? `margin: ${top} ${inner} ${bottom} ${outer}${important};` : null;
+    return {
+      rightDecl,
+      leftDecl,
+      rightBox: { top, right: outer, bottom, left: inner },
+      leftBox: isMirrored ? { top, right: inner, bottom, left: outer } : null,
+      important,
+    };
   }
 
   function isDynamicColorValue(rawVal) {
@@ -1521,9 +1598,61 @@
     );
   }
 
-  function expandClassDeclarations(rawBody, { allowColorSchemeOverride = false } = {}) {
+  function extractImportantSuffix(rawVal) {
+    const str = String(rawVal || '').trim();
+    const hasImportant = /\s*!important\s*$/i.test(str);
+    return {
+      val: str.replace(/\s*!important\s*$/i, '').trim(),
+      important: hasImportant ? ' !important' : '',
+    };
+  }
+
+  function isHorizontalCenterObjectPosition(rawVal) {
+    const { val } = extractImportantSuffix(rawVal);
+    if (!val) return false;
+    const tokens = splitCssValueTokens(val.toLowerCase());
+    if (tokens.length === 0) return false;
+    const isFiftyPct = (t) => /^50(?:\.0+)?%$/.test(t);
+    const isVertKw = (t) => t === 'top' || t === 'bottom';
+    if (tokens.length === 1) {
+      return tokens[0] === 'center' || isFiftyPct(tokens[0]);
+    }
+    if (tokens.length === 2) {
+      const [a, b] = tokens;
+      if (a === 'center' || isFiftyPct(a)) return true;
+      if (isVertKw(a) && b === 'center') return true;
+      return false;
+    }
+    if (tokens.length === 3) {
+      const [a, b, c] = tokens;
+      if (a === 'center' && isVertKw(b)) return true;
+      if (isVertKw(a) && c === 'center') return true;
+    }
+    return false;
+  }
+
+  function buildSpreadFitVarDecl(rawVal) {
+    const { val, important } = extractImportantSuffix(rawVal);
+    if (!val) return '';
+    return val.toLowerCase() === 'contain'
+      ? `--img-fit-contain: var(--_sp-on, )${important};`
+      : `--img-fit-contain: initial${important};`;
+  }
+
+  function buildSpreadPosCenterVarDecl(rawVal) {
+    const { val, important } = extractImportantSuffix(rawVal);
+    if (!val) return '';
+    return isHorizontalCenterObjectPosition(val)
+      ? `--img-pos-center: var(--_sp-on, )${important};`
+      : `--img-pos-center: initial${important};`;
+  }
+
+  function expandClassDeclarations(
+    rawBody,
+    { allowColorSchemeOverride = false, allowSpreadMarginVars = false, allowSpreadImgVars = false } = {}
+  ) {
     const cleaned = normalizeCssDeclarations(rawBody);
-    if (!cleaned) return { baseBody: '', leftBody: '', explicitColor: '' };
+    if (!cleaned) return { baseBody: '', leftBody: '', imgOnlyBody: '', explicitColor: '' };
 
     const parts = [];
     let cur = '';
@@ -1554,6 +1683,7 @@
 
     const baseDecls = [];
     const leftDecls = [];
+    const imgOnlyDecls = [];
     let explicitColor = '';
     let hasExplicitColorScheme = false;
     let hasExplicitForcedColorAdjust = false;
@@ -1571,7 +1701,19 @@
         const expanded = parseMirroredMarginValue(val);
         if (expanded) {
           baseDecls.push(expanded.rightDecl);
-          if (expanded.leftDecl) leftDecls.push(expanded.leftDecl);
+          if (allowSpreadMarginVars && expanded.rightBox) {
+            baseDecls.push(
+              ...buildSpreadMarginVarDecls({ ...expanded.rightBox, important: expanded.important })
+            );
+          }
+          if (expanded.leftDecl) {
+            leftDecls.push(expanded.leftDecl);
+            if (allowSpreadMarginVars && expanded.leftBox) {
+              leftDecls.push(
+                ...buildSpreadMarginVarDecls({ ...expanded.leftBox, important: expanded.important })
+              );
+            }
+          }
         }
       } else {
         if (lower === 'color' && !isDynamicColorValue(val)) {
@@ -1580,8 +1722,68 @@
           hasExplicitColorScheme = true;
         } else if (lower === 'forced-color-adjust') {
           hasExplicitForcedColorAdjust = true;
+        } else if (lower === 'object-position' || lower === 'object-fit') {
+          imgOnlyDecls.push(`${prop}: ${val};`);
+          const toggleDecl =
+            lower === 'object-fit'
+              ? buildSpreadFitVarDecl(val)
+              : buildSpreadPosCenterVarDecl(val);
+          if (toggleDecl) imgOnlyDecls.push(toggleDecl);
         }
         baseDecls.push(`${prop}: ${val};`);
+        if (allowSpreadImgVars && (lower === 'object-position' || lower === 'object-fit')) {
+          const toggleDecl =
+            lower === 'object-fit'
+              ? buildSpreadFitVarDecl(val)
+              : buildSpreadPosCenterVarDecl(val);
+          if (toggleDecl) baseDecls.push(toggleDecl);
+        }
+        if (allowSpreadMarginVars) {
+          if (lower === 'margin') {
+            const box = parseMarginShorthandBox(val);
+            if (box) baseDecls.push(...buildSpreadMarginVarDecls(box));
+          } else if (lower === 'margin-top' || lower === 'margin-block-start') {
+            const p = parseSingleMarginValue(val);
+            if (p) baseDecls.push(...buildSpreadMarginVarDecls({ top: p.val, important: p.important }));
+          } else if (lower === 'margin-right' || lower === 'margin-inline-end') {
+            const p = parseSingleMarginValue(val);
+            if (p) baseDecls.push(...buildSpreadMarginVarDecls({ right: p.val, important: p.important }));
+          } else if (lower === 'margin-bottom' || lower === 'margin-block-end') {
+            const p = parseSingleMarginValue(val);
+            if (p) baseDecls.push(...buildSpreadMarginVarDecls({ bottom: p.val, important: p.important }));
+          } else if (lower === 'margin-left' || lower === 'margin-inline-start') {
+            const p = parseSingleMarginValue(val);
+            if (p) baseDecls.push(...buildSpreadMarginVarDecls({ left: p.val, important: p.important }));
+          } else if (lower === 'margin-inline') {
+            const p = parseSingleMarginValue(val);
+            if (p) {
+              const toks = splitCssValueTokens(p.val);
+              if (toks.length === 1) {
+                baseDecls.push(
+                  ...buildSpreadMarginVarDecls({ left: toks[0], right: toks[0], important: p.important })
+                );
+              } else if (toks.length >= 2) {
+                baseDecls.push(
+                  ...buildSpreadMarginVarDecls({ left: toks[0], right: toks[1], important: p.important })
+                );
+              }
+            }
+          } else if (lower === 'margin-block') {
+            const p = parseSingleMarginValue(val);
+            if (p) {
+              const toks = splitCssValueTokens(p.val);
+              if (toks.length === 1) {
+                baseDecls.push(
+                  ...buildSpreadMarginVarDecls({ top: toks[0], bottom: toks[0], important: p.important })
+                );
+              } else if (toks.length >= 2) {
+                baseDecls.push(
+                  ...buildSpreadMarginVarDecls({ top: toks[0], bottom: toks[1], important: p.important })
+                );
+              }
+            }
+          }
+        }
       }
     }
 
@@ -1597,6 +1799,7 @@
     return {
       baseBody: baseDecls.join('\n'),
       leftBody: leftDecls.join('\n'),
+      imgOnlyBody: imgOnlyDecls.join('\n'),
       explicitColor,
     };
   }
@@ -1793,6 +1996,16 @@
     special: false,
   };
 
+  const DEFAULT_IMG_TARGET_PARSED = {
+    raw: 'img',
+    targetType: 'img',
+    level: 3,
+    domBase: 'img',
+    pseudoEl: '',
+    rest: '',
+    special: false,
+  };
+
   function compilePageTextColorOverrideRule(cls, explicitColor, { bookScope = '' } = {}) {
     if (!cls || !explicitColor) return '';
     const pageSels = compileCascadingSelectorsForTarget(cls, DEFAULT_PAGE_TARGET_PARSED, {
@@ -1812,6 +2025,8 @@
     if (!raw.includes('{')) {
       const { baseBody, leftBody, explicitColor } = expandClassDeclarations(raw, {
         allowColorSchemeOverride: true,
+        allowSpreadMarginVars: true,
+        allowSpreadImgVars: true,
       });
       const rules = [];
       if (baseBody) {
@@ -1844,8 +2059,16 @@
       const allowColorSchemeOverride =
         parsedSelectors.length > 0 &&
         parsedSelectors.every((parsed) => parsed.level === 3 || Boolean(parsed.pseudoEl));
-      const { baseBody, leftBody, explicitColor } = expandClassDeclarations(block.body, {
+      const allowSpreadMarginVars =
+        parsedSelectors.length > 0 &&
+        parsedSelectors.every((parsed) => parsed.level === 3 && !parsed.pseudoEl);
+      const allowSpreadImgVars =
+        parsedSelectors.length > 0 &&
+        parsedSelectors.every((parsed) => (parsed.level === 3 || parsed.special) && !parsed.pseudoEl);
+      const { baseBody, leftBody, imgOnlyBody, explicitColor } = expandClassDeclarations(block.body, {
         allowColorSchemeOverride,
+        allowSpreadMarginVars,
+        allowSpreadImgVars,
       });
       const scoped = [];
       const seen = new Set();
@@ -1878,6 +2101,26 @@
         outRules.push(`${leftScoped.join(',\n')} {\n${leftBody}\n}`);
       }
       if (
+        imgOnlyBody &&
+        parsedSelectors.some(
+          (p) =>
+            !p.special &&
+            !p.pseudoEl &&
+            !p.rest &&
+            (p.targetType === 'book' ||
+              p.targetType === 'group' ||
+              p.targetType === 'page' ||
+              p.targetType === 'spread')
+        )
+      ) {
+        const imgSels = compileCascadingSelectorsForTarget(cls, DEFAULT_IMG_TARGET_PARSED, {
+          bookScope,
+        });
+        if (imgSels.length > 0) {
+          outRules.push(`${imgSels.join(',\n')} {\n${imgOnlyBody}\n}`);
+        }
+      }
+      if (
         explicitColor &&
         parsedSelectors.some((p) => !p.pseudoEl && (p.targetType === 'book' || p.targetType === 'group' || p.targetType === 'page' || p.targetType === 'spread'))
       ) {
@@ -1889,6 +2132,8 @@
     if (topDecls.length > 0) {
       const { baseBody, leftBody, explicitColor } = expandClassDeclarations(topDecls.join('\n'), {
         allowColorSchemeOverride: true,
+        allowSpreadMarginVars: true,
+        allowSpreadImgVars: true,
       });
       const topRules = [];
       if (baseBody) {
@@ -2192,6 +2437,7 @@
       'preselected',
       'droppable',
       'moving',
+      'cut-pending',
       'currentspread',
       'currentpage',
       'currentsubpage',

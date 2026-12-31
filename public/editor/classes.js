@@ -64,6 +64,8 @@
       '#4B0082', // indigo
       '#804000', // brown
     ];
+    const CLASS_COLOR_STORAGE_KEY = 'altcomics-class-colors';
+    const BUILTIN_CLASS_COLOR_KEYS = new Set(['__spread__', '__margin__', '__threshold__']);
     const MARGIN_FIELD_LABELS = ['top', 'outside', 'bottom', 'inside'];
     const MARGIN_FIELD_ARIA = ['Top margin', 'Outside margin', 'Bottom margin', 'Inside margin'];
 
@@ -78,6 +80,91 @@
     let userClassPreviewStyle = null;
     let lockedViewOrderKey = '';
     let lockedClassSignature = '';
+
+    function parsePaletteIdx(raw) {
+      if (raw === null || raw === undefined || raw === '') return null;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 0 || n >= CLASS_COLOR_PALETTE.length) return null;
+      return n;
+    }
+
+    function loadClassColorMap() {
+      const map = new Map();
+      try {
+        const raw = localStorage.getItem(CLASS_COLOR_STORAGE_KEY);
+        if (!raw) return map;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return map;
+        for (const [k, v] of Object.entries(parsed)) {
+          const idx = parsePaletteIdx(v);
+          if (k && idx !== null) map.set(k, idx);
+        }
+      } catch (_) {}
+      return map;
+    }
+
+    function saveClassColorMap(map) {
+      try {
+        const obj = {};
+        for (const [k, v] of map.entries()) {
+          obj[k] = v;
+        }
+        localStorage.setItem(CLASS_COLOR_STORAGE_KEY, JSON.stringify(obj));
+      } catch (_) {}
+    }
+
+    const classColorMap = loadClassColorMap();
+
+    function syncClassColorRegistry() {
+      if (!booksContainer.querySelector('.book')) return;
+      const activeUserClassPills = new Map();
+      for (const pill of getUserClassElements()) {
+        const key = pill.dataset.className;
+        if (!key) continue;
+        const css = getUserClassFullCss(pill);
+        if (isMarginPositionClassCss(css) || isThresholdCss(css)) continue;
+        activeUserClassPills.set(key, pill);
+      }
+
+      let changed = false;
+      for (const [key, pill] of activeUserClassPills.entries()) {
+        const domIdx = parsePaletteIdx(pill.dataset.colorIdx);
+        if (domIdx !== null) {
+          if (classColorMap.get(key) !== domIdx) {
+            classColorMap.set(key, domIdx);
+            changed = true;
+          }
+        } else if (classColorMap.has(key)) {
+          pill.dataset.colorIdx = String(classColorMap.get(key));
+        }
+      }
+
+      for (const key of Array.from(classColorMap.keys())) {
+        if (!BUILTIN_CLASS_COLOR_KEYS.has(key) && !activeUserClassPills.has(key)) {
+          classColorMap.delete(key);
+          changed = true;
+        }
+      }
+
+      if (changed) saveClassColorMap(classColorMap);
+    }
+
+    function allocateNextColorIdx() {
+      const usage = new Array(CLASS_COLOR_PALETTE.length).fill(0);
+      for (const idx of classColorMap.values()) {
+        if (idx >= 0 && idx < usage.length) usage[idx] += 1;
+      }
+      let minUsage = Infinity;
+      let chosen = 0;
+      for (let i = 0; i < usage.length; i++) {
+        if (usage[i] < minUsage) {
+          minUsage = usage[i];
+          chosen = i;
+          if (minUsage === 0) break;
+        }
+      }
+      return chosen;
+    }
 
     function createNewClassDiv() {
       const div = document.createElement('div');
@@ -2842,13 +2929,28 @@
         });
       });
 
-      matchedCandidates.sort((a, b) => {
-        if (b.popularity !== a.popularity) return b.popularity - a.popularity;
-        if (b.viewCount !== a.viewCount) return b.viewCount - a.viewCount;
-        return a.orderIdx - b.orderIdx;
-      });
+      syncClassColorRegistry();
 
-      matchedCandidates.forEach(({ btn, key }, paletteIdx) => {
+      const unassignedCandidates = matchedCandidates.filter(({ key }) => !classColorMap.has(key));
+      if (unassignedCandidates.length > 0) {
+        unassignedCandidates.sort((a, b) => {
+          if (b.popularity !== a.popularity) return b.popularity - a.popularity;
+          if (b.viewCount !== a.viewCount) return b.viewCount - a.viewCount;
+          return a.orderIdx - b.orderIdx;
+        });
+        for (const { btn, key } of unassignedCandidates) {
+          const chosenIdx = allocateNextColorIdx();
+          classColorMap.set(key, chosenIdx);
+          if (btn.classList.contains('userclass')) {
+            btn.dataset.colorIdx = String(chosenIdx);
+          }
+        }
+        saveClassColorMap(classColorMap);
+      }
+
+      matchedCandidates.forEach(({ btn, key }) => {
+        const paletteIdx = classColorMap.get(key);
+        if (typeof paletteIdx !== 'number') return;
         const color = CLASS_COLOR_PALETTE[paletteIdx % CLASS_COLOR_PALETTE.length];
         keyToColor.set(key, color);
         btn.classList.add('class-color-active');
@@ -3111,6 +3213,7 @@
         if (key) popularityByKey.set(key, item.popularity || 0);
       }
 
+      syncClassColorRegistry();
       syncClassMatchHighlights(popularityByKey);
     }
 
@@ -3358,6 +3461,14 @@
       return null;
     }
 
+    function spreadImgsMatch(a, b) {
+      if (!a || !b) return false;
+      if (imagesMatch(a, b)) return true;
+      const srcA = a.getAttribute('src') || '';
+      const srcB = b.getAttribute('src') || '';
+      return Boolean(srcA && srcB && srcA === srcB);
+    }
+
     function getPairedSpreadImg(imgEl) {
       if (!imgEl || imgEl.tagName !== 'IMG') return null;
       const isLeft = imgEl.classList.contains('spread-left');
@@ -3372,10 +3483,20 @@
         if (pair.length < 2) continue;
         if (isLeft && pair[0] === page) {
           const right = pair[1].querySelector(':scope > img.spread-right');
-          if (right && imagesMatch(imgEl, right)) return right;
+          if (right && spreadImgsMatch(imgEl, right)) return right;
         } else if (isRight && pair[1] === page) {
           const left = pair[0].querySelector(':scope > img.spread-left');
-          if (left && imagesMatch(imgEl, left)) return left;
+          if (left && spreadImgsMatch(imgEl, left)) return left;
+        }
+      }
+      const pages = getBookPages(bookEl);
+      const pageIdx = pages.indexOf(page);
+      if (pageIdx !== -1) {
+        const adjPage = isLeft ? pages[pageIdx + 1] : pages[pageIdx - 1];
+        if (adjPage && !adjPage.classList.contains('ghost')) {
+          const partnerSel = isLeft ? ':scope > img.spread-right' : ':scope > img.spread-left';
+          const partner = adjPage.querySelector(partnerSel);
+          if (partner && spreadImgsMatch(imgEl, partner)) return partner;
         }
       }
       return null;
@@ -3408,20 +3529,92 @@
           seen.add(resolved);
           targets.push(resolved);
         }
-        const paired = getPairedSpreadImg(resolved);
-        if (paired && !seen.has(paired)) {
-          seen.add(paired);
-          targets.push(paired);
+      }
+      const baseTargets = targets.slice();
+      for (const resolved of baseTargets) {
+        if (resolved.tagName === 'IMG') {
+          const paired = getPairedSpreadImg(resolved);
+          if (
+            paired &&
+            !seen.has(paired) &&
+            !(paired.parentElement && seen.has(paired.parentElement)) &&
+            (!targetInfo || nodeMatchesClassTarget(paired, targetInfo))
+          ) {
+            seen.add(paired);
+            targets.push(paired);
+          }
+          continue;
+        }
+        if (resolved.classList.contains('page') && !resolved.classList.contains('ghost')) {
+          const spreadImg = resolved.querySelector(':scope > img.spread-left, :scope > img.spread-right');
+          if (!spreadImg) continue;
+          const pairedImg = getPairedSpreadImg(spreadImg);
+          if (!pairedImg) continue;
+          if (!targetInfo || targetInfo.maxLevel >= 3) {
+            if (
+              !seen.has(pairedImg) &&
+              !(pairedImg.parentElement && seen.has(pairedImg.parentElement)) &&
+              (!targetInfo || nodeMatchesClassTarget(pairedImg, targetInfo))
+            ) {
+              seen.add(pairedImg);
+              targets.push(pairedImg);
+            }
+          } else if (
+            targetInfo.maxLevel === 2 &&
+            Array.isArray(targetInfo.targets) &&
+            targetInfo.targets.includes('spread')
+          ) {
+            const pairedPage = pairedImg.parentElement;
+            if (pairedPage && !seen.has(pairedPage)) {
+              seen.add(pairedPage);
+              targets.push(pairedPage);
+            }
+          }
         }
       }
       return targets;
     }
 
-    function getSelectedClassTargets() {
+    function getSelectedClassTargets(targetInfo = null) {
       const selectedEls = getSelectedEls();
       if (isOverlayOpen() || selectedEls.length === 0) return [];
       if (selectedEls.some((el) => classesContainer.contains(el))) return [];
-      return expandClassTargets(selectedEls);
+      return expandClassTargets(selectedEls, targetInfo);
+    }
+
+    function applyClassToElements(className, rawTargets = null, { record = true } = {}) {
+      const cls = className;
+      if (!cls || isOverlayOpen()) return false;
+      const targetInfo = getClassTargetInfoForName(cls);
+      const source =
+        Array.isArray(rawTargets) && rawTargets.length > 0
+          ? rawTargets
+          : typeof getEffectiveToggleTargets === 'function'
+            ? getEffectiveToggleTargets()
+            : [];
+      const targets = expandClassTargets(source, targetInfo);
+      if (targets.length === 0) return false;
+
+      const mutate = () => {
+        const affectedBooks = new Set();
+        for (const el of targets) {
+          const b = el.classList.contains('book') ? el : el.closest('.book');
+          if (b) affectedBooks.add(b);
+          clearDescendantClassMarks(el, cls);
+          setDirectClassState(el, cls, true);
+        }
+        for (const bookEl of affectedBooks) {
+          hoistClassInBook(bookEl, cls, targetInfo);
+        }
+        syncUserClassUnusedState();
+      };
+
+      if (record) {
+        recordChange(mutate);
+      } else {
+        mutate();
+      }
+      return true;
     }
 
     function toggleClassOnElements(className, rawTargets = null) {
@@ -3966,15 +4159,16 @@
         delete activeClass.dataset.editOriginalDisplayName;
         setWritable(null);
         if (isNew) {
-          let classTargets = getSelectedClassTargets();
-          if (
-            classTargets.length === 0 &&
-            applyToCurrentIfNoSelection &&
-            typeof getEffectiveToggleTargets === 'function'
-          ) {
-            classTargets = getEffectiveToggleTargets();
-          }
           if (!empty && fullCss) {
+            const targetInfo = getClassTargetInfo(fullCss);
+            let classTargets = getSelectedClassTargets(targetInfo);
+            if (
+              classTargets.length === 0 &&
+              applyToCurrentIfNoSelection &&
+              typeof getEffectiveToggleTargets === 'function'
+            ) {
+              classTargets = getEffectiveToggleTargets();
+            }
             let createdName = null;
             recordChange(() => {
               const newKey = getCanonicalClassCssKey(fullCss);
@@ -4008,7 +4202,6 @@
                 else delete activeClass.dataset.displayName;
                 collapseUserClassEl(activeClass);
               }
-              const targetInfo = getClassTargetInfo(fullCss);
               const validTargets = expandClassTargets(classTargets, targetInfo);
               const affectedBooks = new Set();
               for (const ct of validTargets) {
@@ -4798,6 +4991,7 @@
       getPairedSpreadImg,
       expandClassTargets,
       getSelectedClassTargets,
+      applyClassToElements,
       toggleClassOnElements,
       toggleMarginOnElements,
       toggleThresholdOnElements,

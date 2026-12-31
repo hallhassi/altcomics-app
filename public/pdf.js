@@ -305,21 +305,17 @@
     const sh = drawable.naturalHeight || drawable.height || 0;
     if (!sw || !sh) return null;
 
-    const containerX = isSpreadLeft ? 0 : isSpreadRight ? -PDF_PAGE_W_PT : contentXPt;
-    const containerY = isSpreadLeft || isSpreadRight ? 0 : contentYPtTop;
-    const containerW = isSpreadLeft || isSpreadRight ? PDF_PAGE_W_PT * 2 : contentWPt;
-    const containerH = isSpreadLeft || isSpreadRight ? PDF_PAGE_H_PT : contentHPt;
+    const containerX = contentXPt;
+    const containerY = contentYPtTop;
+    const containerW = contentWPt;
+    const containerH = contentHPt;
 
-    const clipX1 = isSpreadLeft || isSpreadRight ? 0 : Math.max(0, contentXPt);
-    const clipY1 = isSpreadLeft || isSpreadRight ? 0 : Math.max(0, contentYPtTop);
-    const clipX2 =
-      isSpreadLeft || isSpreadRight
-        ? PDF_PAGE_W_PT
-        : Math.min(PDF_PAGE_W_PT, contentXPt + contentWPt);
-    const clipY2 =
-      isSpreadLeft || isSpreadRight
-        ? PDF_PAGE_H_PT
-        : Math.min(PDF_PAGE_H_PT, contentYPtTop + contentHPt);
+    const halfX1 = isSpreadRight ? contentXPt + contentWPt / 2 : contentXPt;
+    const halfX2 = isSpreadLeft ? contentXPt + contentWPt / 2 : contentXPt + contentWPt;
+    const clipX1 = Math.max(0, halfX1);
+    const clipY1 = Math.max(0, contentYPtTop);
+    const clipX2 = Math.min(PDF_PAGE_W_PT, halfX2);
+    const clipY2 = Math.min(PDF_PAGE_H_PT, contentYPtTop + contentHPt);
 
     const fitted = computeFittedImageRect(
       sw,
@@ -842,14 +838,18 @@
         }
         targetCtx.globalAlpha = opacity;
         if (isSpreadLeft || isSpreadRight) {
-          const spreadX = isSpreadLeft ? 0 : -PDF_CANVAS_W;
+          const halfW = contentW / 2;
+          const halfX = isSpreadRight ? contentX + halfW : contentX;
+          targetCtx.beginPath();
+          targetCtx.rect(halfX, contentY, halfW, contentH);
+          targetCtx.clip();
           drawImageFitted(
             targetCtx,
             drawable,
-            spreadX,
-            0,
-            PDF_CANVAS_W * 2,
-            PDF_CANVAS_H,
+            contentX,
+            contentY,
+            contentW,
+            contentH,
             fit,
             objectPos,
             scaleX,

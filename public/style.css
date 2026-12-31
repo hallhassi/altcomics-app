@@ -647,6 +647,8 @@ body.has-class-selection .seeallbtn {
   white-space: nowrap;
 }
 
+.toplevelbuttons a[aria-pressed="true"],
+.toplevelbuttons button[aria-pressed="true"],
 .toplevelbuttons [role="button"][aria-pressed="true"],
 .tools [role="button"][aria-pressed="true"],
 .classes-body [role="button"][aria-pressed="true"],
@@ -800,11 +802,20 @@ body .page > img.spread-left.spread-left.spread-left,
 body .page > img.spread-right.spread-right.spread-right,
 .page > img.spread-left,
 .page > img.spread-right {
+  --_m-l: var(--img-margin-left, 0px);
+  --_m-r: var(--img-margin-right, 0px);
+  --_m-t: var(--img-margin-top, 0px);
+  --_m-b: var(--img-margin-bottom, 0px);
+  --_vis-w: calc(100% - var(--_m-l) - var(--_m-r));
+  --_spread-w: calc(var(--_vis-w) * 2);
+  --_center-on: var(--img-fit-contain) var(--img-pos-center);
+  --_w-auto: var(--_center-on) auto;
+  --_left-center: var(--_center-on) calc(var(--_m-l) + var(--_vis-w) / 2);
   position: absolute !important;
-  top: 0 !important;
-  width: 200% !important;
-  height: 100% !important;
-  max-width: none !important;
+  top: var(--_m-t) !important;
+  width: var(--_w-auto, var(--_spread-w)) !important;
+  height: calc(100% - var(--_m-t) - var(--_m-b)) !important;
+  max-width: var(--_spread-w) !important;
   margin: 0 !important;
   padding: 0 !important;
   z-index: 0;
@@ -812,13 +823,17 @@ body .page > img.spread-right.spread-right.spread-right,
 
 body .page > img.spread-left.spread-left.spread-left,
 .page > img.spread-left {
-  left: 0 !important;
+  --_tx-left: var(--_center-on) -25% 0;
+  left: var(--_left-center, var(--_m-l)) !important;
+  translate: var(--_tx-left, none);
   clip-path: inset(-999px 50% -999px -999px);
 }
 
 body .page > img.spread-right.spread-right.spread-right,
 .page > img.spread-right {
-  left: -100% !important;
+  --_tx-right: var(--_center-on) -75% 0;
+  left: var(--_left-center, calc(var(--_m-l) - var(--_vis-w))) !important;
+  translate: var(--_tx-right, none);
   clip-path: inset(-999px -999px -999px 50%);
 }
 
@@ -1644,7 +1659,7 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="right"]
 
 /* Outer-level current outline drawn on the unified ::before outer padding ring */
 body.mode-book .book.currentbook:not(.selected):not(.droppable):not(:has(.signature:not(.ungrouped).currentsignature, .page.currentpage, .page.currentspread, .selected))::before,
-body.mode-book .book > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped).currentsignature:not(.selected):not(.droppable):not(:has(> .page.currentpage, > .page.currentspread, > .page.selected))::before,
+body.mode-book .book:not(.selected):not(.droppable) > .signature:not(.newsignature):not(.pending-new-sig):not(.ungrouped).currentsignature:not(.selected):not(.droppable):not(:has(> .page.currentpage, > .page.currentspread, > .page.selected))::before,
 body.mode-page .book.currentbook:not(:has(.currentsubpage)) .page.currentpage:not(.selected):not(.droppable)::before,
 body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="solo"].currentspread:not(.selected):not(.droppable)::before,
 body.mode-spread .book.currentbook:not(:has(.currentpage, .currentsubpage)) > .signature > .page[data-spread-pos="left"].currentspread:not(.selected):not(.droppable):has(+ .page[data-spread-pos="right"].currentspread)::before,
@@ -2093,28 +2108,15 @@ body.before-first.mode-page .before-first-anchor {
   opacity: 0.55;
 }
 
-body.view-classes-open .userclass.class-color-active,
-body.view-classes-open .marginclass.class-color-active,
-body.view-classes-open .thresholdclass.class-color-active,
-body.view-classes-open .spreadtoggle.class-color-active {
-  color: var(--class-color);
-  outline: 1.5px solid var(--class-color);
-  outline-offset: -1px;
-}
-
 body.view-classes-open .userclass.class-color-active:not(.class-unapplied),
 body.view-classes-open .marginclass.class-color-active:not(.class-unapplied),
 body.view-classes-open .thresholdclass.class-color-active:not(.class-unapplied),
 body.view-classes-open .spreadtoggle.class-color-active:not(.class-unapplied) {
+  color: var(--class-color);
+  outline: 1.5px solid var(--class-color);
+  outline-offset: -1px;
   background: color-mix(in srgb, var(--class-color) 10%, transparent);
   opacity: 1;
-}
-
-body.view-classes-open .userclass.class-color-active.class-unapplied,
-body.view-classes-open .marginclass.class-color-active.class-unapplied,
-body.view-classes-open .thresholdclass.class-color-active.class-unapplied,
-body.view-classes-open .spreadtoggle.class-color-active.class-unapplied {
-  opacity: 0.72;
 }
 
 .newclass.css-invalid,
@@ -2176,6 +2178,10 @@ body.view-classes-open .thresholdclass.class-color-active.css-invalid {
 .selected {
   outline: 2px dotted;
   outline-offset: -2px;
+}
+
+.cut-pending {
+  opacity: 0.45;
 }
 
 body:not(.share-preview) .book .page.selected,
@@ -2487,9 +2493,13 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
 }
 
 .system-header [role="button"],
+.system-header button,
 .system-stats [role="button"],
+.system-stats button,
 .backups-header [role="button"],
-.backup-item [role="button"] {
+.backups-header button,
+.backup-item [role="button"],
+.backup-item button {
   display: inline-flex;
   align-items: center;
   min-height: 39px;
@@ -2504,6 +2514,17 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   outline-offset: -0.5px;
   box-sizing: border-box;
   white-space: nowrap;
+}
+
+.system-header button:disabled,
+.system-stats button:disabled,
+.backups-header button:disabled,
+.backup-item button:disabled,
+.shares-header button:disabled,
+.shares-url-form button:disabled,
+.share-item button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .backups-header {
@@ -2581,8 +2602,11 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
 }
 
 .shares-header [role="button"],
+.shares-header button,
 .shares-url-form [role="button"],
-.share-item [role="button"] {
+.shares-url-form button,
+.share-item [role="button"],
+.share-item button {
   display: inline-flex;
   align-items: center;
   min-height: 39px;
@@ -2830,7 +2854,7 @@ body.archive-reader-open,
 .share-preview .book:not(:has(> .signature)).start-spread > .page:nth-child(even),
 .share-preview .book > .signature:not(.start-spread) > .page:nth-child(odd):not(:first-child),
 .share-preview .book > .signature.start-spread > .page:nth-child(even),
-.share-preview .page:has(> img.spread-left) + .page:has(> img.spread-right),
+.share-preview .book > .signature > .page:has(> img.spread-left) + .page:has(> img.spread-right),
 .archive-reader .book:not(:has(> .signature)):not(.start-spread) > .page:nth-child(odd):not(:first-child),
 .archive-reader .book:not(:has(> .signature)).start-spread > .page:nth-child(even),
 .archive-reader .book > .signature:not(.start-spread) > .page:nth-child(odd):not(:first-child),
@@ -2878,4 +2902,189 @@ body:not(.share-preview):not(.archive-reader-open) .book > .book-description {
   text-align: center;
   font-family: monospace;
   font-size: 13px;
+}
+
+.owner-index-section[hidden] {
+  display: none !important;
+}
+
+body.owner-index-dashboard {
+  padding-top: 52px;
+}
+
+body.owner-index-dashboard .site-index {
+  padding-top: 20px;
+}
+
+body.owner-index-dashboard .timed-notice {
+  margin: 24px auto 0;
+}
+
+body.owner-index-dashboard .timed-countdown {
+  padding-top: 12px;
+}
+
+.owner-index-upcoming {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 20px 20px 28px;
+  box-sizing: border-box;
+}
+
+.owner-index-archives {
+  width: 100%;
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 36px 20px 28px;
+  box-sizing: border-box;
+}
+
+.owner-index-cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 144px));
+  justify-content: center;
+  gap: 20px 16px;
+  width: 100%;
+}
+
+.owner-index-cover-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.owner-index-upcoming-card {
+  width: min(240px, 62vw);
+}
+
+.owner-index-archive-card {
+  width: 100%;
+}
+
+.owner-index-cover-card:hover .owner-index-cover-stage,
+.owner-index-cover-card:focus-visible .owner-index-cover-stage {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
+
+.owner-index-cover-card:focus-visible {
+  outline: none;
+}
+
+.owner-index-cover-stage {
+  width: 100%;
+  container-type: inline-size;
+  box-sizing: border-box;
+}
+
+body .owner-index-cover-stage .book,
+body .owner-index-cover-stage .book:has(> .signature),
+body .owner-index-cover-stage .book > .signature {
+  display: block !important;
+  grid-template-columns: none !important;
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  row-gap: 0 !important;
+  gap: 0 !important;
+  border: none !important;
+  outline: none !important;
+}
+
+body .owner-index-cover-stage .page {
+  display: flex !important;
+  grid-column: auto !important;
+  width: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  aspect-ratio: 8.5 / 11 !important;
+  margin: 0 !important;
+  cursor: pointer !important;
+  border: 0.5px solid rgba(128, 128, 128, 0.5) !important;
+  overflow: hidden !important;
+}
+
+body .owner-index-cover-stage .page > p {
+  font-size: clamp(4px, 3.8cqi, 13px);
+  cursor: pointer !important;
+}
+
+body .owner-index-cover-stage .page img {
+  cursor: pointer !important;
+}
+
+body .owner-index-cover-stage .blank-page-ui {
+  display: none !important;
+}
+
+.owner-index-cover-caption {
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+  opacity: 0.75;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.owner-index-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 28px 20px 44px;
+  font-family: monospace;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.owner-index-account-name {
+  opacity: 0.8;
+}
+
+.owner-index-signout-btn {
+  font: inherit;
+  color: inherit;
+  background: Canvas;
+  border: 1px solid rgba(128, 128, 128, 0.5);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.owner-index-signout-btn:hover:not(:disabled),
+.owner-index-signout-btn:focus-visible:not(:disabled) {
+  border-color: currentColor;
+}
+
+.owner-index-signout-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.owner-index-system {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px 20px 64px;
+  box-sizing: border-box;
+  font-family: monospace;
+  font-size: 13px;
+}
+
+@media (max-width: 768px) {
+  .owner-index-system {
+    padding: 12px 12px 56px;
+  }
 }

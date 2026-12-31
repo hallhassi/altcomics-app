@@ -34,7 +34,7 @@
     indexLink.href = isDevHost ? './?home' : './';
     indexLink.textContent = 'index';
 
-    const archivesBtn = createDivButton('archivesbutton', 'archives', { 'aria-pressed': 'false' });
+    const archivesBtn = createDivButton('archivesbutton', 'archive', { 'aria-pressed': 'false' });
     const editorBtn = createDivButton('editorbutton', 'editor', { 'aria-pressed': 'true' });
 
     const sharedIcons = window.BookApp && window.BookApp.icons;
@@ -220,10 +220,9 @@
       document.body.classList.add('mode-book');
       topLevelButtons.append(
         indexLink,
-        archivesBtn,
         editorBtn,
+        archivesBtn,
         installAppBtn,
-        systemBtn,
         authBtn
       );
       menuWrap.append(menuToggleBtn, topLevelButtons);

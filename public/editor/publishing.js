@@ -1143,8 +1143,9 @@
       storage.hydrateImages(tempBook);
       await storage.uploadLocalImagesInRoot(tempBook);
       const flatBook = buildFlattenedBookElement(tempBook, {
-        includeSignatureMarkers: true,
+        includeSignatureMarkers: false,
         forPublish: true,
+        flattenGroups: true,
       });
       if (!flatBook) return null;
       const firstInput = tempBook.querySelector(INPUT_SELECTOR);

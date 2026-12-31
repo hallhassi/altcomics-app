@@ -812,8 +812,9 @@
             flushBookMetaInputs(sourceEl);
             await storage.uploadLocalImagesInRoot(sourceEl);
             bookClone = buildFlattenedBookElement(sourceEl, {
-              includeSignatureMarkers: true,
+              includeSignatureMarkers: false,
               forPublish: true,
+              flattenGroups: true,
             });
             if (!bookClone) return;
             const win = parseYYMMDDWindow(getBookTitle(sourceEl));
@@ -1000,6 +1001,7 @@
       closeSystemOverlay,
       renderBackupsList,
       renderSharesList,
+      importShares,
       parseShareIdFromInput,
       countPagesInSharedHtml,
     };

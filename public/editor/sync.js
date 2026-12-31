@@ -37,6 +37,7 @@
       resetR2UserState,
       syncAllBookMetaUI,
       closeSystemOverlay,
+      onCloudWorkspaceApplied,
     } = ctx;
 
     const {
@@ -294,7 +295,11 @@
               isApplyingCloudState = false;
             }
             if (!isSharePreview && !isOverlayOpen()) {
-              setViewMode(determineInitialViewMode());
+              if (typeof onCloudWorkspaceApplied === 'function') {
+                onCloudWorkspaceApplied();
+              } else {
+                setViewMode(determineInitialViewMode());
+              }
             }
             syncedUid = user.uid;
             const migrated =
@@ -352,6 +357,8 @@
           if (user) {
             try {
               localStorage.setItem('altcomics-owner-chrome', '1');
+              const ownerName = (user.displayName || user.email || '').trim();
+              if (ownerName) localStorage.setItem('altcomics-owner-name', ownerName);
             } catch (_) {}
             authBtn.textContent = 'sign out';
             authBtn.title = 'Sign out';
@@ -363,6 +370,7 @@
           } else {
             try {
               localStorage.removeItem('altcomics-owner-chrome');
+              localStorage.removeItem('altcomics-owner-name');
             } catch (_) {}
             if (window.__ALTCOMICS_MODE__ === 'edit') {
               window.location.reload();
@@ -453,6 +461,7 @@
           if (cloud.getCurrentUser()) {
             try {
               localStorage.removeItem('altcomics-owner-chrome');
+              localStorage.removeItem('altcomics-owner-name');
             } catch (_) {}
             await flushCloudSync();
             await cloud.signOut();

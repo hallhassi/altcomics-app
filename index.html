@@ -20,7 +20,13 @@
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="stylesheet" href="./style.css" />
     <style id="user-classes-style"></style>
+    <style id="owner-index-classes-style"></style>
     <style>
+      html[data-app-mode="edit"] #owner-index-upcoming,
+      html[data-app-mode="edit"] #site-public-view,
+      html[data-app-mode="edit"] #owner-index-archives,
+      html[data-app-mode="edit"] #owner-index-account,
+      html[data-app-mode="edit"] #owner-index-system,
       html[data-app-mode="edit"] #timed-countdown,
       html[data-app-mode="edit"] #timed-notice,
       html[data-app-mode="edit"] #timed-notice-controls,
@@ -215,6 +221,10 @@
             : params.has('system')
               ? 'system'
               : 'editor';
+          window.__ALTCOMICS_TARGET_BOOK__ = (params.get('target') || '').trim();
+          window.__ALTCOMICS_IMPORT_SHARE__ = (params.get('importShare') || '').trim();
+          window.__ALTCOMICS_IMPORT_MODE__ = (params.get('importMode') || 'group').trim();
+          window.__ALTCOMICS_IMPORT_ALL_SHARES__ = (params.get('importAllShares') || '').trim();
         }
         if (mode !== 'site') {
           document.documentElement.dataset.appMode = mode;
@@ -223,21 +233,27 @@
     </script>
   </head>
   <body>
-    <div id="timed-countdown" class="timed-countdown" aria-live="polite"></div>
-    <div id="timed-notice" class="timed-notice" hidden></div>
-    <div id="timed-notice-controls" class="timed-notice-controls" hidden></div>
-    <div class="books" id="timed-books"></div>
-    <main id="site-index" class="site-index" hidden>
-      <h1>altcomics</h1>
-      <h2>issues</h2>
-      <div id="site-issues" class="site-issues"></div>
-      <h2>links</h2>
-      <div class="site-links">
-        <a href="https://altcomics.tumblr.com">tumblr</a>
-        <a href="https://instagram.com/altcomics2">instagram</a>
-        <button type="button" id="site-install-btn" class="site-install-btn" hidden>install app</button>
-      </div>
-    </main>
+    <section id="owner-index-upcoming" class="owner-index-section owner-index-upcoming" hidden></section>
+    <div id="site-public-view" class="site-public-view">
+      <div id="timed-countdown" class="timed-countdown" aria-live="polite"></div>
+      <div id="timed-notice" class="timed-notice" hidden></div>
+      <div id="timed-notice-controls" class="timed-notice-controls" hidden></div>
+      <div class="books" id="timed-books"></div>
+      <main id="site-index" class="site-index" hidden>
+        <h1>altcomics</h1>
+        <h2>issues</h2>
+        <div id="site-issues" class="site-issues"></div>
+        <h2>links</h2>
+        <div class="site-links">
+          <a href="https://altcomics.tumblr.com">tumblr</a>
+          <a href="https://instagram.com/altcomics2">instagram</a>
+          <button type="button" id="site-install-btn" class="site-install-btn" hidden>install app</button>
+        </div>
+      </main>
+    </div>
+    <section id="owner-index-archives" class="owner-index-section owner-index-archives" hidden></section>
+    <footer id="owner-index-account" class="owner-index-section owner-index-account" hidden></footer>
+    <section id="owner-index-system" class="owner-index-section owner-index-system" hidden></section>
     <script src="./reader.js"></script>
     <script>
       (() => {
@@ -245,6 +261,7 @@
         const host = location.hostname;
         const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
         const OWNER_CHROME_STORAGE_KEY = 'altcomics-owner-chrome';
+        const OWNER_NAME_STORAGE_KEY = 'altcomics-owner-name';
         const getCachedOwnerChrome = () => {
           try {
             return localStorage.getItem(OWNER_CHROME_STORAGE_KEY) === '1';
@@ -252,10 +269,24 @@
             return false;
           }
         };
-        const setCachedOwnerChrome = (enabled) => {
+        const getCachedOwnerName = () => {
           try {
-            if (enabled) localStorage.setItem(OWNER_CHROME_STORAGE_KEY, '1');
-            else localStorage.removeItem(OWNER_CHROME_STORAGE_KEY);
+            return (localStorage.getItem(OWNER_NAME_STORAGE_KEY) || '').trim();
+          } catch (_) {
+            return '';
+          }
+        };
+        const setCachedOwnerChrome = (enabled, displayName = null) => {
+          try {
+            if (enabled) {
+              localStorage.setItem(OWNER_CHROME_STORAGE_KEY, '1');
+              if (typeof displayName === 'string' && displayName.trim()) {
+                localStorage.setItem(OWNER_NAME_STORAGE_KEY, displayName.trim());
+              }
+            } else {
+              localStorage.removeItem(OWNER_CHROME_STORAGE_KEY);
+              localStorage.removeItem(OWNER_NAME_STORAGE_KEY);
+            }
           } catch (_) {}
         };
         if (mode === 'site' || mode === 'share') {
@@ -277,6 +308,84 @@
           const siteIndexEl = document.getElementById('site-index');
           const siteIssuesEl = document.getElementById('site-issues');
           const styleEl = document.getElementById('user-classes-style');
+          const ownerIndexClassesStyleEl = document.getElementById('owner-index-classes-style');
+          const ownerUpcomingEl = document.getElementById('owner-index-upcoming');
+          const ownerArchivesEl = document.getElementById('owner-index-archives');
+          const ownerAccountEl = document.getElementById('owner-index-account');
+          const ownerSystemEl = document.getElementById('owner-index-system');
+
+          // Precise reload scroll restoration for Index / Book / Share views
+          const siteScrollStorageKey = `altcomics-loc-site:${
+            mode === 'share'
+              ? `share:${requestedShareId}`
+              : requestedBookSlug
+                ? `book:${requestedBookSlug}`
+                : 'index'
+          }`;
+          let siteScrollTargetY = null;
+          let siteScrollUserInteracted = false;
+          let siteScrollSaveTimer = 0;
+          try {
+            const rawSavedLoc = localStorage.getItem(siteScrollStorageKey);
+            if (rawSavedLoc) {
+              const parsedLoc = JSON.parse(rawSavedLoc);
+              if (
+                parsedLoc &&
+                typeof parsedLoc.scrollY === 'number' &&
+                Number.isFinite(parsedLoc.scrollY) &&
+                parsedLoc.scrollY > 0
+              ) {
+                siteScrollTargetY = parsedLoc.scrollY;
+              }
+            }
+          } catch (_) {}
+
+          const saveSiteScrollNow = () => {
+            if (siteScrollSaveTimer) {
+              clearTimeout(siteScrollSaveTimer);
+              siteScrollSaveTimer = 0;
+            }
+            if (siteScrollTargetY !== null && !siteScrollUserInteracted && window.scrollY === 0) {
+              return;
+            }
+            try {
+              localStorage.setItem(
+                siteScrollStorageKey,
+                JSON.stringify({ scrollY: Math.max(0, Math.round(window.scrollY || 0)), ts: Date.now() })
+              );
+            } catch (_) {}
+          };
+
+          const restoreSiteScrollIfPending = () => {
+            if (siteScrollUserInteracted || siteScrollTargetY === null) return;
+            const target = siteScrollTargetY;
+            requestAnimationFrame(() => {
+              if (siteScrollUserInteracted || siteScrollTargetY === null) return;
+              window.scrollTo({ top: target, behavior: 'instant' });
+            });
+          };
+
+          const cancelSiteScrollRestore = () => {
+            if (!siteScrollUserInteracted) {
+              siteScrollUserInteracted = true;
+              siteScrollTargetY = null;
+            }
+          };
+
+          window.addEventListener('wheel', cancelSiteScrollRestore, { passive: true });
+          window.addEventListener('touchstart', cancelSiteScrollRestore, { passive: true });
+          window.addEventListener('pointerdown', cancelSiteScrollRestore, { passive: true });
+          window.addEventListener('keydown', cancelSiteScrollRestore, { passive: true });
+          window.addEventListener(
+            'scroll',
+            () => {
+              if (siteScrollSaveTimer) clearTimeout(siteScrollSaveTimer);
+              siteScrollSaveTimer = setTimeout(saveSiteScrollNow, 180);
+            },
+            { passive: true }
+          );
+          window.addEventListener('pagehide', saveSiteScrollNow);
+          window.addEventListener('beforeunload', saveSiteScrollNow);
 
           const siteInstallBtn = document.getElementById('site-install-btn');
           if (siteInstallBtn && window.BookApp && window.BookApp.pwa) {
@@ -613,8 +722,1136 @@
             }
           };
 
+          // Owner Index dashboard (upcoming release cover, archive covers, account footer)
+          let ownerIndexStorage = null;
+          let ownerIndexScriptsPromise = null;
+          let ownerIndexWorkspaceCache = null;
+          let ownerIndexRenderSig = '';
+          let ownerIndexActive = false;
+          let ownerIndexDisplayName = getCachedOwnerName();
+          let activeCountdownSlug = '';
+
+          const loadScriptOnce = (src) =>
+            new Promise((resolve, reject) => {
+              const existing = document.querySelector(`script[src="${src}"]`);
+              if (existing && existing.dataset.loaded === '1') {
+                resolve();
+                return;
+              }
+              const s = document.createElement('script');
+              s.src = src;
+              s.onload = () => {
+                s.dataset.loaded = '1';
+                resolve();
+              };
+              s.onerror = () => reject(new Error(`Unable to load ${src}`));
+              document.body.appendChild(s);
+            });
+
+          const ensureOwnerIndexDeps = () => {
+            if (window.BookApp && window.BookApp.EditorStorage && window.BookApp.editorUtils) {
+              return Promise.resolve();
+            }
+            if (ownerIndexScriptsPromise) return ownerIndexScriptsPromise;
+            ownerIndexScriptsPromise = Promise.all([
+              window.BookApp && window.BookApp.EditorStorage ? Promise.resolve() : loadScriptOnce('./db.js'),
+              window.BookApp && window.BookApp.editorUtils
+                ? Promise.resolve()
+                : loadScriptOnce('./editor/utils.js'),
+            ]).catch((err) => {
+              ownerIndexScriptsPromise = null;
+              throw err;
+            });
+            return ownerIndexScriptsPromise;
+          };
+
+          const getOwnerIndexStorage = () => {
+            if (!ownerIndexStorage && window.BookApp && typeof window.BookApp.EditorStorage === 'function') {
+              ownerIndexStorage = new window.BookApp.EditorStorage();
+              if (typeof ownerIndexStorage.setImageTier === 'function') {
+                ownerIndexStorage.setImageTier('thumb');
+              }
+            }
+            return ownerIndexStorage;
+          };
+
+          const isOwnerIndexBookArchived = (bookEl) => {
+            if (!bookEl || !bookEl.classList || bookEl.classList.contains('pending-new-book')) return false;
+            const st = (bookEl.dataset && bookEl.dataset.bookStatus) || '';
+            if (
+              bookEl.classList.contains('published') ||
+              bookEl.classList.contains('private') ||
+              st === 'published' ||
+              st === 'private'
+            ) {
+              return true;
+            }
+            if (
+              bookEl.dataset &&
+              (bookEl.dataset.bookEverLive === '1' || bookEl.dataset.bookPermanent === '1')
+            ) {
+              return true;
+            }
+            return false;
+          };
+
+          const getOwnerIndexBookTargetKey = (bookEl, fallbackIdx) => {
+            if (!bookEl || !bookEl.dataset) return `book_${fallbackIdx}`;
+            return (
+              (bookEl.dataset.bookId || '').trim() ||
+              (bookEl.dataset.publishSlug || '').trim() ||
+              (bookEl.dataset.bookTitle || '').trim() ||
+              `book_${fallbackIdx}`
+            );
+          };
+
+          const getOwnerIndexBookLabel = (bookEl) => {
+            if (!bookEl || !bookEl.dataset) return '';
+            const title = (bookEl.dataset.bookTitle || '').trim();
+            const slug = (bookEl.dataset.publishSlug || '').trim();
+            return title || slug || '';
+          };
+
+          const isOwnerIndexPageBlank = (pageEl) => {
+            if (!pageEl) return true;
+            if (pageEl.querySelector('img')) return false;
+            const text = (pageEl.textContent || '').replace(/\u200B/g, '').trim();
+            return text.length === 0;
+          };
+
+          const isOwnerIndexBookEmpty = (bookEl) => {
+            if (!bookEl) return true;
+            const pages = Array.from(bookEl.querySelectorAll('.page:not(.ghost)'));
+            if (pages.length === 0) return true;
+            return pages.every((p) => isOwnerIndexPageBlank(p));
+          };
+
+          const pickUpcomingReleaseBook = (editorBooks) => {
+            if (!Array.isArray(editorBooks) || editorBooks.length === 0) return null;
+            const now = Date.now();
+
+            if (activeCountdownSlug) {
+              const slugMatch = editorBooks.find(
+                (b) =>
+                  (b.dataset.publishSlug || '').trim() === activeCountdownSlug ||
+                  (b.dataset.bookTitle || '').trim() === activeCountdownSlug
+              );
+              if (slugMatch) return slugMatch;
+            }
+
+            const staged = editorBooks
+              .map((b, idx) => {
+                const isStaged =
+                  b.dataset.bookStatus === 'staged' || Boolean((b.dataset.timedRelease || '').trim());
+                if (!isStaged) return null;
+                let releaseMs = Date.parse((b.dataset.timedRelease || '').trim());
+                if (!Number.isFinite(releaseMs)) {
+                  const win = parseYYMMDDWindow(b.dataset.publishSlug || b.dataset.bookTitle || '');
+                  if (win) releaseMs = win.releaseMs;
+                }
+                return { book: b, idx, releaseMs };
+              })
+              .filter(Boolean);
+
+            if (staged.length > 0) {
+              const futureStaged = staged
+                .filter((item) => Number.isFinite(item.releaseMs) && item.releaseMs >= now)
+                .sort((a, b) => a.releaseMs - b.releaseMs || a.idx - b.idx);
+              if (futureStaged.length > 0) return futureStaged[0].book;
+              staged.sort((a, b) => {
+                const am = Number.isFinite(a.releaseMs) ? a.releaseMs : Number.MAX_SAFE_INTEGER;
+                const bm = Number.isFinite(b.releaseMs) ? b.releaseMs : Number.MAX_SAFE_INTEGER;
+                return am - bm || a.idx - b.idx;
+              });
+              return staged[0].book;
+            }
+
+            const futureNamed = editorBooks
+              .map((b, idx) => {
+                const win = parseYYMMDDWindow(b.dataset.publishSlug || b.dataset.bookTitle || '');
+                if (!win || win.releaseMs < now) return null;
+                return { book: b, idx, releaseMs: win.releaseMs };
+              })
+              .filter(Boolean)
+              .sort((a, b) => a.releaseMs - b.releaseMs || a.idx - b.idx);
+            if (futureNamed.length > 0) return futureNamed[0].book;
+
+            const firstNonEmpty = editorBooks.find((b) => !isOwnerIndexBookEmpty(b));
+            return firstNonEmpty || editorBooks[0];
+          };
+
+          const compileOwnerIndexClassesCss = (classesHtml) => {
+            if (!ownerIndexClassesStyleEl) return;
+            const rawHtml = typeof classesHtml === 'string' ? classesHtml : '';
+            const utils = window.BookApp && window.BookApp.editorUtils;
+            if (!rawHtml.trim() || !utils || typeof utils.compileUserClassCss !== 'function') {
+              ownerIndexClassesStyleEl.textContent = '';
+              return;
+            }
+            const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+            const rules = [];
+            doc.querySelectorAll('.userclass').forEach((el) => {
+              const cls = (el.getAttribute('data-class-name') || '').trim();
+              const cssText = (el.getAttribute('data-css-text') || el.textContent || '').trim();
+              if (!cls || !cssText) return;
+              const compiled = utils.compileUserClassCss(cls, cssText, {
+                bookScope: '.owner-index-cover-stage',
+              });
+              if (compiled) rules.push(compiled);
+            });
+            const joined = rules.join('\n');
+            ownerIndexClassesStyleEl.textContent = joined;
+            if (
+              joined &&
+              window.BookApp &&
+              window.BookApp.reader &&
+              typeof window.BookApp.reader.syncThresholdSvgFilters === 'function'
+            ) {
+              window.BookApp.reader.syncThresholdSvgFilters(joined);
+            }
+          };
+
+          const buildOwnerIndexCoverCard = (bookEl, { href, extraClass = '', fallbackIdx = 0 }) => {
+            const firstPage = bookEl.querySelector('.page:not(.ghost)');
+            const card = document.createElement('a');
+            card.className = `owner-index-cover-card${extraClass ? ` ${extraClass}` : ''}`;
+            card.href = href;
+
+            const stage = document.createElement('div');
+            stage.className = 'owner-index-cover-stage';
+
+            const bookWrap = document.createElement('div');
+            const bookClasses = Array.from(bookEl.classList).filter(
+              (c) =>
+                c !== 'currentbook' &&
+                c !== 'selected' &&
+                c !== 'preselected' &&
+                c !== 'writeable' &&
+                c !== 'shelf-hidden' &&
+                c !== 'pending-new-book'
+            );
+            bookWrap.className = bookClasses.includes('book') ? bookClasses.join(' ') : ['book', ...bookClasses].join(' ');
+
+            const srcSig = firstPage ? firstPage.closest('.signature') : null;
+            const sigWrap = document.createElement('div');
+            const sigClasses = srcSig
+              ? Array.from(srcSig.classList).filter(
+                  (c) =>
+                    c !== 'currentsignature' &&
+                    c !== 'selected' &&
+                    c !== 'preselected' &&
+                    c !== 'writeable' &&
+                    c !== 'pending-new-sig' &&
+                    c !== 'newsignature'
+                )
+              : ['signature'];
+            sigWrap.className = sigClasses.includes('signature')
+              ? sigClasses.join(' ')
+              : ['signature', ...sigClasses].join(' ');
+
+            let pageNode;
+            if (firstPage) {
+              pageNode = document.importNode(firstPage, true);
+              pageNode.classList.remove('selected', 'preselected', 'writeable', 'currentpage', 'currentspread');
+              pageNode
+                .querySelectorAll('.blank-page-ui, script, iframe, object, embed, style, form')
+                .forEach((n) => n.remove());
+              pageNode.querySelectorAll('*').forEach((el) => {
+                el.classList.remove('selected', 'preselected', 'writeable');
+                if (el.hasAttribute('contenteditable')) el.removeAttribute('contenteditable');
+                if (el.dataset && el.dataset.filenameLabel) delete el.dataset.filenameLabel;
+                for (const attr of Array.from(el.attributes)) {
+                  if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name);
+                }
+              });
+              pageNode.querySelectorAll('img').forEach((img) => {
+                img.draggable = false;
+              });
+            } else {
+              pageNode = document.createElement('div');
+              pageNode.className = 'page';
+            }
+
+            sigWrap.appendChild(pageNode);
+            bookWrap.appendChild(sigWrap);
+            stage.appendChild(bookWrap);
+            card.appendChild(stage);
+
+            const label = getOwnerIndexBookLabel(bookEl);
+            if (label) {
+              const cap = document.createElement('span');
+              cap.className = 'owner-index-cover-caption';
+              cap.textContent = label;
+              card.appendChild(cap);
+              card.title = label;
+            } else {
+              card.setAttribute('aria-label', `Open book ${fallbackIdx + 1}`);
+            }
+
+            return card;
+          };
+
+          const renderOwnerIndexAccountFooter = () => {
+            if (!ownerAccountEl || !isIndexPage || !ownerIndexActive) return;
+            const nameText = ownerIndexDisplayName || 'signed in';
+            ownerAccountEl.replaceChildren();
+
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'owner-index-account-name';
+            nameSpan.textContent = nameText;
+
+            const signOutBtn = document.createElement('button');
+            signOutBtn.type = 'button';
+            signOutBtn.className = 'owner-index-signout-btn';
+            signOutBtn.textContent = 'sign out';
+            signOutBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              setCachedOwnerChrome(false);
+              const cloud = window.BookApp && window.BookApp.cloud;
+              if (!cloud || typeof cloud.signOut !== 'function') {
+                unmountOwnerChrome();
+                return;
+              }
+              signOutBtn.disabled = true;
+              try {
+                await cloud.signOut();
+                unmountOwnerChrome();
+              } catch (_) {
+                signOutBtn.disabled = false;
+              }
+            });
+
+            ownerAccountEl.append(nameSpan, signOutBtn);
+            ownerAccountEl.hidden = false;
+          };
+
+          const renderOwnerIndexCoversFromWorkspace = (workspace, { force = false } = {}) => {
+            if (!isIndexPage || !ownerIndexActive || !ownerUpcomingEl || !ownerArchivesEl) return;
+            const booksHtml = workspace && typeof workspace.booksHtml === 'string' ? workspace.booksHtml : '';
+            const classesHtml = workspace && typeof workspace.classesHtml === 'string' ? workspace.classesHtml : '';
+            const sig = `${activeCountdownSlug}|${booksHtml.length}|${classesHtml.length}|${booksHtml.slice(0, 120)}|${booksHtml.slice(-120)}`;
+            if (!force && sig === ownerIndexRenderSig) return;
+            ownerIndexRenderSig = sig;
+            ownerIndexWorkspaceCache = { booksHtml, classesHtml };
+
+            compileOwnerIndexClassesCss(classesHtml);
+
+            const doc = new DOMParser().parseFromString(booksHtml || '', 'text/html');
+            const allBooks = Array.from(doc.body.children).filter(
+              (el) => el.classList && el.classList.contains('book') && !el.classList.contains('pending-new-book')
+            );
+            const archivedBooks = [];
+            const editorBooks = [];
+            for (const b of allBooks) {
+              if (isOwnerIndexBookArchived(b)) archivedBooks.push(b);
+              else editorBooks.push(b);
+            }
+
+            const upcomingBook = pickUpcomingReleaseBook(editorBooks);
+            ownerUpcomingEl.replaceChildren();
+            if (upcomingBook) {
+              const targetKey = getOwnerIndexBookTargetKey(upcomingBook, 0);
+              const card = buildOwnerIndexCoverCard(upcomingBook, {
+                href: `./?edit&target=${encodeURIComponent(targetKey)}`,
+                extraClass: 'owner-index-upcoming-card',
+                fallbackIdx: 0,
+              });
+              ownerUpcomingEl.appendChild(card);
+              ownerUpcomingEl.hidden = false;
+            } else {
+              ownerUpcomingEl.hidden = true;
+            }
+
+            ownerArchivesEl.replaceChildren();
+            if (archivedBooks.length > 0) {
+              const grid = document.createElement('div');
+              grid.className = 'owner-index-cover-grid';
+              archivedBooks.forEach((b, idx) => {
+                const targetKey = getOwnerIndexBookTargetKey(b, idx);
+                const card = buildOwnerIndexCoverCard(b, {
+                  href: `./?archives&target=${encodeURIComponent(targetKey)}`,
+                  extraClass: 'owner-index-archive-card',
+                  fallbackIdx: idx,
+                });
+                grid.appendChild(card);
+              });
+              ownerArchivesEl.appendChild(grid);
+              ownerArchivesEl.hidden = false;
+            } else {
+              ownerArchivesEl.hidden = true;
+            }
+
+            const hydrateTarget = (root) => {
+              if (!root || root.hidden) return;
+              const storage = getOwnerIndexStorage();
+              if (storage && typeof storage.hydrateImages === 'function') {
+                storage.hydrateImages(root);
+              }
+              if (
+                window.BookApp &&
+                window.BookApp.reader &&
+                typeof window.BookApp.reader.applyPublishedImageUrls === 'function'
+              ) {
+                window.BookApp.reader.applyPublishedImageUrls(root);
+              }
+            };
+            hydrateTarget(ownerUpcomingEl);
+            hydrateTarget(ownerArchivesEl);
+            restoreSiteScrollIfPending();
+          };
+
+          let ownerSystemNodes = null;
+          let ownerSystemBackupsBusy = false;
+          let ownerSystemSharesBusy = false;
+          let ownerSystemLoadedShares = [];
+          let ownerSystemRemoteLoaded = false;
+
+          const formatSystemTimestamp = (ms) => {
+            if (!ms) return 'just now';
+            try {
+              return new Intl.DateTimeFormat(undefined, {
+                month: 'short',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit',
+              }).format(new Date(ms));
+            } catch (_) {
+              return new Date(ms).toLocaleString();
+            }
+          };
+
+          const formatSystemBackupReason = (reason) => {
+            if (reason === 'manual') return 'manual';
+            if (reason === 'pre-restore') return 'before restore';
+            if (reason === 'pre-sync') return 'before sync';
+            return 'auto';
+          };
+
+          const parseSystemShareId = (raw) => {
+            const trimmed = String(raw || '').trim();
+            if (!trimmed) return null;
+            try {
+              const parsed = new URL(trimmed, window.location.origin);
+              const param = parsed.searchParams.get('share');
+              if (param && param.trim()) return param.trim();
+            } catch (_) {}
+            const match = trimmed.match(/[?&]share=([a-zA-Z0-9_\-]+)/);
+            if (match && match[1]) return match[1];
+            if (/^[a-zA-Z0-9_\-]{12,128}$/.test(trimmed)) return trimmed;
+            return null;
+          };
+
+          const countSystemSharedPages = (bookHtml) => {
+            if (typeof bookHtml !== 'string' || !bookHtml) return 0;
+            const matches = bookHtml.match(/<div\b[^>]*\bclass="[^"]*\bpage\b/gi);
+            return matches ? matches.length : 0;
+          };
+
+          const getOwnerSystemOriginalsMap = () => {
+            const refMap = new Map();
+            const html = ownerIndexWorkspaceCache && ownerIndexWorkspaceCache.booksHtml;
+            if (!html) return refMap;
+            try {
+              const doc = new DOMParser().parseFromString(html, 'text/html');
+              doc.body.querySelectorAll('.book[data-book-originals]').forEach((bookEl) => {
+                const shareId = parseSystemShareId(bookEl.dataset.bookOriginals || '');
+                if (!shareId) return;
+                const label = (getOwnerIndexBookLabel(bookEl) || bookEl.dataset.bookName || '').trim();
+                if (!refMap.has(shareId)) refMap.set(shareId, []);
+                if (label && !refMap.get(shareId).includes(label)) {
+                  refMap.get(shareId).push(label);
+                }
+              });
+            } catch (_) {}
+            return refMap;
+          };
+
+          const loadOwnerSystemWorkspacePayload = async () => {
+            const cloud = window.BookApp && window.BookApp.cloud;
+            const colorScheme =
+              document.documentElement.dataset.theme === 'dark' ||
+              (document.querySelector('meta[name="color-scheme"]') &&
+                document.querySelector('meta[name="color-scheme"]').content === 'dark')
+                ? 'dark'
+                : 'light';
+            if (cloud && typeof cloud.loadWorkspace === 'function') {
+              try {
+                const res = await cloud.loadWorkspace();
+                if (res && res.exists && res.data && typeof res.data.booksHtml === 'string') {
+                  ownerIndexWorkspaceCache = {
+                    booksHtml: res.data.booksHtml || '',
+                    classesHtml: typeof res.data.classesHtml === 'string' ? res.data.classesHtml : '',
+                    storageHtml: typeof res.data.storageHtml === 'string' ? res.data.storageHtml : '',
+                    trashHtml: typeof res.data.trashHtml === 'string' ? res.data.trashHtml : '',
+                    colorScheme: res.data.colorScheme || colorScheme,
+                  };
+                  return ownerIndexWorkspaceCache;
+                }
+              } catch (_) {}
+            }
+            if (ownerIndexWorkspaceCache && typeof ownerIndexWorkspaceCache.booksHtml === 'string') {
+              return {
+                booksHtml: ownerIndexWorkspaceCache.booksHtml || '',
+                classesHtml: ownerIndexWorkspaceCache.classesHtml || '',
+                storageHtml: ownerIndexWorkspaceCache.storageHtml || '',
+                trashHtml: ownerIndexWorkspaceCache.trashHtml || '',
+                colorScheme: ownerIndexWorkspaceCache.colorScheme || colorScheme,
+              };
+            }
+            return {
+              booksHtml: '',
+              classesHtml: '',
+              storageHtml: '',
+              trashHtml: '',
+              colorScheme,
+            };
+          };
+
+          const refreshOwnerSystemStats = async () => {
+            if (!ownerSystemNodes || !ownerIndexActive) return;
+            const { statsEl } = ownerSystemNodes;
+            if (!navigator.onLine) {
+              statsEl.textContent = 'offline';
+              return;
+            }
+            try {
+              await ensureOwnerIndexDeps();
+            } catch (_) {
+              return;
+            }
+            const storage = getOwnerIndexStorage();
+            if (!storage || typeof storage.getR2Usage !== 'function') {
+              statsEl.textContent = 'unavailable';
+              return;
+            }
+            statsEl.textContent = 'loading...';
+            try {
+              const data = await storage.getR2Usage();
+              if (!ownerIndexActive || !ownerSystemNodes) return;
+              if (!data) {
+                statsEl.textContent = 'unavailable';
+                return;
+              }
+              const formatGb = (bytes) => {
+                if (typeof bytes !== 'number' || Number.isNaN(bytes)) return '-';
+                return (bytes / 1_000_000_000).toFixed(2);
+              };
+              const limitGb = Math.round((data.storageLimitBytes || 10_000_000_000) / 1_000_000_000);
+              const writesLimit = data.writesLimit || 1_000_000;
+              const readsLimit = data.readsLimit || 10_000_000;
+              statsEl.textContent = [
+                `${formatGb(data.storageBytes)}/${limitGb} GB`,
+                `${typeof data.writes === 'number' ? data.writes : '-'}/${writesLimit} writes`,
+                `${typeof data.reads === 'number' ? data.reads : '-'}/${readsLimit} reads`,
+              ].join('\n');
+              restoreSiteScrollIfPending();
+            } catch (_) {
+              if (ownerSystemNodes) ownerSystemNodes.statsEl.textContent = 'unavailable';
+            }
+          };
+
+          const refreshOwnerSystemShares = async () => {
+            if (!ownerSystemNodes || !ownerIndexActive) return;
+            const { sharesList, sharesStatus, importAllGroupsBtn, importAllBooksBtn } = ownerSystemNodes;
+            const cloud = window.BookApp && window.BookApp.cloud;
+            const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
+            importAllGroupsBtn.disabled = true;
+            importAllBooksBtn.disabled = true;
+            sharesStatus.textContent = '';
+
+            if (!cloud || !user || !user.emailVerified) {
+              sharesList.replaceChildren();
+              const empty = document.createElement('div');
+              empty.className = 'shares-empty';
+              empty.textContent = 'sign in to view saved share links.';
+              sharesList.appendChild(empty);
+              return;
+            }
+
+            sharesList.replaceChildren();
+            const loading = document.createElement('div');
+            loading.className = 'shares-empty';
+            loading.textContent = 'loading share links...';
+            sharesList.appendChild(loading);
+
+            try {
+              const shares = typeof cloud.listShares === 'function' ? await cloud.listShares(100) : [];
+              if (!ownerIndexActive || !ownerSystemNodes) return;
+              ownerSystemLoadedShares = shares || [];
+              sharesList.replaceChildren();
+
+              if (ownerSystemLoadedShares.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'shares-empty';
+                empty.textContent = 'no saved share links found. paste a share url above to import one.';
+                sharesList.appendChild(empty);
+                restoreSiteScrollIfPending();
+                return;
+              }
+
+              importAllGroupsBtn.disabled = false;
+              importAllBooksBtn.disabled = false;
+
+              const originalsRefMap = getOwnerSystemOriginalsMap();
+
+              for (const share of ownerSystemLoadedShares) {
+                const row = document.createElement('div');
+                row.className = 'share-item';
+
+                const linkedBooks = originalsRefMap.get(share.id) || null;
+                const isOriginalsProtected = Boolean(linkedBooks);
+
+                const meta = document.createElement('div');
+                meta.className = 'share-meta';
+
+                const titleEl = document.createElement('div');
+                titleEl.className = 'share-title';
+                titleEl.textContent = share.title || 'Untitled';
+
+                const pageCount = countSystemSharedPages(share.bookHtml);
+                const pLabel = pageCount === 1 ? '1 page' : `${pageCount} pages`;
+                const summaryEl = document.createElement('div');
+                summaryEl.className = 'share-summary';
+                const ts = share.updatedAtMs ? formatSystemTimestamp(share.updatedAtMs) : '';
+                const originalsTag = isOriginalsProtected
+                  ? linkedBooks.length > 0
+                    ? `originals (${linkedBooks.join(', ')})`
+                    : 'originals'
+                  : '';
+                summaryEl.textContent = [pLabel, ts, share.id.slice(0, 8), originalsTag]
+                  .filter(Boolean)
+                  .join(' · ');
+
+                meta.append(titleEl, summaryEl);
+
+                const actions = document.createElement('div');
+                actions.className = 'share-actions';
+
+                const asGroupBtn = document.createElement('button');
+                asGroupBtn.type = 'button';
+                asGroupBtn.textContent = 'as group';
+                asGroupBtn.addEventListener('click', (ev) => {
+                  ev.stopPropagation();
+                  if (ownerSystemSharesBusy) return;
+                  window.location.assign(
+                    `./?edit&importShare=${encodeURIComponent(share.id)}&importMode=group`
+                  );
+                });
+
+                const asBookBtn = document.createElement('button');
+                asBookBtn.type = 'button';
+                asBookBtn.textContent = 'as book';
+                asBookBtn.addEventListener('click', (ev) => {
+                  ev.stopPropagation();
+                  if (ownerSystemSharesBusy) return;
+                  window.location.assign(
+                    `./?edit&importShare=${encodeURIComponent(share.id)}&importMode=book`
+                  );
+                });
+
+                const copyLinkBtn = document.createElement('button');
+                copyLinkBtn.type = 'button';
+                copyLinkBtn.textContent = 'copy link';
+                copyLinkBtn.addEventListener('click', async (ev) => {
+                  ev.stopPropagation();
+                  const url = `${window.location.origin}${window.location.pathname}?share=${share.id}`;
+                  try {
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                      await navigator.clipboard.writeText(url);
+                    }
+                    copyLinkBtn.textContent = 'copied';
+                    setTimeout(() => {
+                      if (copyLinkBtn.isConnected) copyLinkBtn.textContent = 'copy link';
+                    }, 1400);
+                  } catch (_) {}
+                });
+
+                actions.append(asGroupBtn, asBookBtn, copyLinkBtn);
+
+                if (!isOriginalsProtected) {
+                  const delBtn = document.createElement('button');
+                  delBtn.type = 'button';
+                  delBtn.textContent = 'delete';
+                  delBtn.addEventListener('click', async (ev) => {
+                    ev.stopPropagation();
+                    if (ownerSystemSharesBusy || typeof cloud.deleteShare !== 'function') return;
+                    if (getOwnerSystemOriginalsMap().has(share.id)) {
+                      sharesStatus.textContent = 'linked in originals — unlink it from the book first to delete.';
+                      return;
+                    }
+                    sharesStatus.textContent = '';
+                    delBtn.disabled = true;
+                    asGroupBtn.disabled = true;
+                    asBookBtn.disabled = true;
+                    copyLinkBtn.disabled = true;
+                    try {
+                      const ok = await cloud.deleteShare(share.id);
+                      if (!ok) throw new Error('Delete share failed');
+                      ownerSystemLoadedShares = ownerSystemLoadedShares.filter((s) => s.id !== share.id);
+                      row.remove();
+                      if (ownerSystemLoadedShares.length === 0) {
+                        importAllGroupsBtn.disabled = true;
+                        importAllBooksBtn.disabled = true;
+                        const empty = document.createElement('div');
+                        empty.className = 'shares-empty';
+                        empty.textContent = 'no saved share links found. paste a share url above to import one.';
+                        sharesList.appendChild(empty);
+                      }
+                    } catch (err) {
+                      console.error('Failed to delete share:', err);
+                      sharesStatus.textContent = 'unable to delete share link.';
+                      delBtn.disabled = false;
+                      asGroupBtn.disabled = false;
+                      asBookBtn.disabled = false;
+                      copyLinkBtn.disabled = false;
+                    }
+                  });
+                  actions.append(delBtn);
+                }
+
+                row.append(meta, actions);
+                sharesList.appendChild(row);
+              }
+              restoreSiteScrollIfPending();
+            } catch (err) {
+              console.error('Failed to list shares:', err);
+              if (!ownerSystemNodes) return;
+              sharesList.replaceChildren();
+              const msg = document.createElement('div');
+              msg.className = 'shares-empty';
+              msg.textContent = 'unable to list share links. you can still paste a share url above.';
+              sharesList.appendChild(msg);
+            }
+          };
+
+          const restoreOwnerSystemBackup = async (rev, triggerBtn) => {
+            const cloud = window.BookApp && window.BookApp.cloud;
+            if (!rev || !cloud || ownerSystemBackupsBusy) return;
+            const user = typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
+            if (!user || !user.emailVerified) return;
+            ownerSystemBackupsBusy = true;
+            if (ownerSystemNodes) ownerSystemNodes.saveBackupBtn.disabled = true;
+            if (triggerBtn) triggerBtn.disabled = true;
+
+            try {
+              const currentPayload = await loadOwnerSystemWorkspacePayload();
+              if (currentPayload && currentPayload.booksHtml && typeof cloud.saveRevision === 'function') {
+                await cloud
+                  .saveRevision({
+                    ...currentPayload,
+                    reason: 'pre-restore',
+                    force: true,
+                  })
+                  .catch(() => {});
+              }
+
+              const restoredPayload = {
+                booksHtml: rev.booksHtml || '',
+                classesHtml: typeof rev.classesHtml === 'string' ? rev.classesHtml : '',
+                storageHtml: typeof rev.storageHtml === 'string' ? rev.storageHtml : '',
+                trashHtml: typeof rev.trashHtml === 'string' ? rev.trashHtml : '',
+                colorScheme: rev.colorScheme || currentPayload.colorScheme || 'light',
+              };
+
+              await cloud.saveWorkspace(restoredPayload);
+
+              try {
+                await ensureOwnerIndexDeps();
+                const storage = getOwnerIndexStorage();
+                if (storage && typeof storage.saveState === 'function') {
+                  await storage.saveState({
+                    history: [
+                      {
+                        html: restoredPayload.booksHtml,
+                        classesHTML: restoredPayload.classesHtml,
+                        storageHTML: restoredPayload.storageHtml,
+                        trashHTML: restoredPayload.trashHtml,
+                        clipboardId: null,
+                        selectedBookButtonIdx: -1,
+                      },
+                    ],
+                    historyIndex: 0,
+                    colorScheme: restoredPayload.colorScheme,
+                  });
+                }
+              } catch (_) {}
+
+              ownerIndexWorkspaceCache = restoredPayload;
+              renderOwnerIndexCoversFromWorkspace(restoredPayload, { force: true });
+              await refreshOwnerSystemBackups();
+              await refreshOwnerSystemShares();
+            } catch (err) {
+              console.error('Failed to restore backup:', err);
+            } finally {
+              ownerSystemBackupsBusy = false;
+              if (ownerSystemNodes) ownerSystemNodes.saveBackupBtn.disabled = false;
+              if (triggerBtn) triggerBtn.disabled = false;
+            }
+          };
+
+          const refreshOwnerSystemBackups = async () => {
+            if (!ownerSystemNodes || !ownerIndexActive) return;
+            const { backupsList } = ownerSystemNodes;
+            const cloud = window.BookApp && window.BookApp.cloud;
+            const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
+
+            if (!cloud || !user || !user.emailVerified) {
+              backupsList.replaceChildren();
+              const empty = document.createElement('div');
+              empty.className = 'backups-empty';
+              empty.textContent = 'sign in to view cloud backups.';
+              backupsList.appendChild(empty);
+              return;
+            }
+
+            backupsList.replaceChildren();
+            const loading = document.createElement('div');
+            loading.className = 'backups-empty';
+            loading.textContent = 'loading backups...';
+            backupsList.appendChild(loading);
+
+            try {
+              const revisions = typeof cloud.listRevisions === 'function' ? await cloud.listRevisions() : [];
+              if (!ownerIndexActive || !ownerSystemNodes) return;
+              backupsList.replaceChildren();
+              if (!revisions || revisions.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'backups-empty';
+                empty.textContent = 'no backups yet. click "save backup" or edit to create one automatically.';
+                backupsList.appendChild(empty);
+                restoreSiteScrollIfPending();
+                return;
+              }
+
+              for (const rev of revisions) {
+                const row = document.createElement('div');
+                row.className = 'backup-item';
+
+                const meta = document.createElement('div');
+                meta.className = 'backup-meta';
+
+                const timeEl = document.createElement('div');
+                timeEl.className = 'backup-time';
+                timeEl.textContent = formatSystemTimestamp(rev.createdAtMs);
+
+                const summaryEl = document.createElement('div');
+                summaryEl.className = 'backup-summary';
+                const bLabel = rev.bookCount === 1 ? '1 book' : `${rev.bookCount} books`;
+                const iLabel = rev.imageCount === 1 ? '1 image' : `${rev.imageCount} images`;
+                summaryEl.textContent = `${bLabel} · ${iLabel} · ${formatSystemBackupReason(rev.reason)}`;
+
+                meta.append(timeEl, summaryEl);
+
+                const actions = document.createElement('div');
+                actions.className = 'backup-actions';
+
+                const restoreBtn = document.createElement('button');
+                restoreBtn.type = 'button';
+                restoreBtn.textContent = 'restore';
+                restoreBtn.addEventListener('click', (ev) => {
+                  ev.stopPropagation();
+                  restoreOwnerSystemBackup(rev, restoreBtn);
+                });
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.textContent = 'delete';
+                delBtn.addEventListener('click', async (ev) => {
+                  ev.stopPropagation();
+                  if (ownerSystemBackupsBusy) return;
+                  delBtn.disabled = true;
+                  restoreBtn.disabled = true;
+                  try {
+                    await cloud.deleteRevision(rev.id);
+                    row.remove();
+                    if (backupsList.children.length === 0) {
+                      const empty = document.createElement('div');
+                      empty.className = 'backups-empty';
+                      empty.textContent = 'no backups yet.';
+                      backupsList.appendChild(empty);
+                    }
+                  } catch (err) {
+                    console.error('Failed to delete backup:', err);
+                    delBtn.disabled = false;
+                    restoreBtn.disabled = false;
+                  }
+                });
+
+                actions.append(restoreBtn, delBtn);
+                row.append(meta, actions);
+                backupsList.appendChild(row);
+              }
+              restoreSiteScrollIfPending();
+            } catch (err) {
+              console.error('Failed to list backups:', err);
+              if (!ownerSystemNodes) return;
+              backupsList.replaceChildren();
+              const msg = document.createElement('div');
+              msg.className = 'backups-empty';
+              msg.textContent = 'unable to load backups.';
+              backupsList.appendChild(msg);
+            }
+          };
+
+          const ensureOwnerIndexSystemMounted = ({ loadRemote = false } = {}) => {
+            if (!ownerSystemEl || !isIndexPage || !ownerIndexActive) return;
+
+            if (!ownerSystemNodes) {
+              ownerSystemEl.replaceChildren();
+
+              const statsSection = document.createElement('section');
+              statsSection.className = 'system-section';
+              const statsTitle = document.createElement('div');
+              statsTitle.className = 'system-section-title';
+              statsTitle.textContent = 'stats';
+              const statsEl = document.createElement('div');
+              statsEl.className = 'system-stats';
+              statsEl.textContent = 'loading...';
+              statsSection.append(statsTitle, statsEl);
+
+              const sharesSection = document.createElement('section');
+              sharesSection.className = 'system-section';
+              const sharesHeader = document.createElement('div');
+              sharesHeader.className = 'shares-header';
+              const sharesTitle = document.createElement('div');
+              sharesTitle.className = 'system-section-title';
+              sharesTitle.textContent = 'shares';
+              const sharesHeaderActions = document.createElement('div');
+              sharesHeaderActions.className = 'shares-header-actions';
+              const importAllGroupsBtn = document.createElement('button');
+              importAllGroupsBtn.type = 'button';
+              importAllGroupsBtn.textContent = 'import all as groups';
+              importAllGroupsBtn.disabled = true;
+              const importAllBooksBtn = document.createElement('button');
+              importAllBooksBtn.type = 'button';
+              importAllBooksBtn.textContent = 'import all as books';
+              importAllBooksBtn.disabled = true;
+              sharesHeaderActions.append(importAllGroupsBtn, importAllBooksBtn);
+              sharesHeader.append(sharesTitle, sharesHeaderActions);
+
+              const sharesUrlForm = document.createElement('form');
+              sharesUrlForm.className = 'shares-url-form';
+              const sharesUrlInput = document.createElement('input');
+              sharesUrlInput.type = 'text';
+              sharesUrlInput.className = 'shares-url-input';
+              sharesUrlInput.placeholder = 'paste share link or id...';
+              sharesUrlInput.autocomplete = 'off';
+              sharesUrlInput.spellcheck = false;
+              const importUrlAsGroupBtn = document.createElement('button');
+              importUrlAsGroupBtn.type = 'button';
+              importUrlAsGroupBtn.textContent = 'as group';
+              const importUrlAsBookBtn = document.createElement('button');
+              importUrlAsBookBtn.type = 'button';
+              importUrlAsBookBtn.textContent = 'as book';
+              sharesUrlForm.append(sharesUrlInput, importUrlAsGroupBtn, importUrlAsBookBtn);
+
+              const sharesStatus = document.createElement('div');
+              sharesStatus.className = 'shares-status';
+              const sharesList = document.createElement('div');
+              sharesList.className = 'shares-list';
+              sharesSection.append(sharesHeader, sharesUrlForm, sharesStatus, sharesList);
+
+              const backupsSection = document.createElement('section');
+              backupsSection.className = 'system-section';
+              const backupsHeader = document.createElement('div');
+              backupsHeader.className = 'backups-header';
+              const backupsTitle = document.createElement('div');
+              backupsTitle.className = 'system-section-title';
+              backupsTitle.textContent = 'backups';
+              const backupsHeaderActions = document.createElement('div');
+              backupsHeaderActions.className = 'backups-header-actions';
+              const saveBackupBtn = document.createElement('button');
+              saveBackupBtn.type = 'button';
+              saveBackupBtn.textContent = 'save backup';
+              backupsHeaderActions.append(saveBackupBtn);
+              backupsHeader.append(backupsTitle, backupsHeaderActions);
+              const backupsList = document.createElement('div');
+              backupsList.className = 'backups-list';
+              backupsSection.append(backupsHeader, backupsList);
+
+              ownerSystemEl.append(statsSection, sharesSection, backupsSection);
+              ownerSystemEl.hidden = false;
+
+              const triggerUrlImport = (targetMode) => {
+                const shareId = parseSystemShareId(sharesUrlInput.value);
+                if (!shareId) {
+                  sharesStatus.textContent = 'paste a valid ?share=... url or share id.';
+                  return;
+                }
+                window.location.assign(
+                  `./?edit&importShare=${encodeURIComponent(shareId)}&importMode=${encodeURIComponent(targetMode)}`
+                );
+              };
+
+              importUrlAsGroupBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                triggerUrlImport('group');
+              });
+              importUrlAsBookBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                triggerUrlImport('book');
+              });
+              sharesUrlForm.addEventListener('submit', (e) => {
+                e.preventDefault();
+                triggerUrlImport('group');
+              });
+              importAllGroupsBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (importAllGroupsBtn.disabled) return;
+                window.location.assign('./?edit&importAllShares=group');
+              });
+              importAllBooksBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (importAllBooksBtn.disabled) return;
+                window.location.assign('./?edit&importAllShares=book');
+              });
+
+              saveBackupBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const cloud = window.BookApp && window.BookApp.cloud;
+                const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
+                if (!cloud || !user || !user.emailVerified || ownerSystemBackupsBusy || !navigator.onLine) return;
+                ownerSystemBackupsBusy = true;
+                saveBackupBtn.disabled = true;
+                const prevLabel = saveBackupBtn.textContent;
+                saveBackupBtn.textContent = 'saving...';
+                try {
+                  const payload = await loadOwnerSystemWorkspacePayload();
+                  await cloud.saveRevision({
+                    ...payload,
+                    reason: 'manual',
+                    force: true,
+                  });
+                  await refreshOwnerSystemBackups();
+                } catch (err) {
+                  console.error('Failed to save backup:', err);
+                } finally {
+                  ownerSystemBackupsBusy = false;
+                  saveBackupBtn.disabled = false;
+                  saveBackupBtn.textContent = prevLabel;
+                }
+              });
+
+              ownerSystemNodes = {
+                statsEl,
+                sharesList,
+                sharesStatus,
+                importAllGroupsBtn,
+                importAllBooksBtn,
+                backupsList,
+                saveBackupBtn,
+              };
+            } else {
+              ownerSystemEl.hidden = false;
+            }
+
+            if (loadRemote && !ownerSystemRemoteLoaded) {
+              ownerSystemRemoteLoaded = true;
+              void refreshOwnerSystemStats();
+              void refreshOwnerSystemShares();
+              void refreshOwnerSystemBackups();
+            }
+          };
+
+          const hydrateOwnerIndexFromLocalAndCloud = async ({ includeCloud = false } = {}) => {
+            if (!isIndexPage || !ownerIndexActive) return;
+            try {
+              await ensureOwnerIndexDeps();
+            } catch (_) {
+              return;
+            }
+            if (!ownerIndexActive) return;
+
+            const storage = getOwnerIndexStorage();
+            if (storage && typeof storage.loadState === 'function') {
+              try {
+                const saved = await storage.loadState();
+                if (!ownerIndexActive) return;
+                if (saved && Array.isArray(saved.history) && saved.history.length > 0) {
+                  const idx =
+                    typeof saved.historyIndex === 'number'
+                      ? Math.max(0, Math.min(saved.historyIndex, saved.history.length - 1))
+                      : saved.history.length - 1;
+                  const snap = saved.history[idx];
+                  if (snap && typeof snap.html === 'string' && snap.html.trim()) {
+                    const localWorkspace = {
+                      booksHtml: snap.html,
+                      classesHtml: typeof snap.classesHTML === 'string' ? snap.classesHTML : '',
+                      storageHtml: typeof snap.storageHTML === 'string' ? snap.storageHTML : '',
+                      trashHtml: typeof snap.trashHTML === 'string' ? snap.trashHTML : '',
+                      colorScheme: saved.colorScheme || 'light',
+                    };
+                    renderOwnerIndexCoversFromWorkspace(localWorkspace);
+                    ownerIndexWorkspaceCache = localWorkspace;
+                  }
+                }
+              } catch (_) {}
+            }
+
+            if (!includeCloud || !ownerIndexActive) return;
+            const cloud = window.BookApp && window.BookApp.cloud;
+            if (!cloud || typeof cloud.loadWorkspace !== 'function') return;
+            try {
+              const res = await cloud.loadWorkspace();
+              if (!ownerIndexActive) return;
+              if (res && res.exists && res.data && typeof res.data.booksHtml === 'string' && res.data.booksHtml.trim()) {
+                const cloudWorkspace = {
+                  booksHtml: res.data.booksHtml,
+                  classesHtml: typeof res.data.classesHtml === 'string' ? res.data.classesHtml : '',
+                  storageHtml: typeof res.data.storageHtml === 'string' ? res.data.storageHtml : '',
+                  trashHtml: typeof res.data.trashHtml === 'string' ? res.data.trashHtml : '',
+                  colorScheme: res.data.colorScheme || 'light',
+                };
+                renderOwnerIndexCoversFromWorkspace(cloudWorkspace);
+                ownerIndexWorkspaceCache = cloudWorkspace;
+                if (ownerSystemNodes && ownerSystemRemoteLoaded) {
+                  void refreshOwnerSystemShares();
+                }
+              }
+            } catch (_) {}
+          };
+
+          const mountOwnerIndexDashboard = ({ includeCloud = false } = {}) => {
+            if (mode !== 'site' || !isIndexPage) return;
+            ownerIndexActive = true;
+            document.body.classList.add('owner-index-dashboard');
+            renderOwnerIndexAccountFooter();
+            ensureOwnerIndexSystemMounted({ loadRemote: includeCloud });
+            void hydrateOwnerIndexFromLocalAndCloud({ includeCloud });
+          };
+
+          const unmountOwnerIndexDashboard = () => {
+            ownerIndexActive = false;
+            ownerIndexRenderSig = '';
+            ownerIndexWorkspaceCache = null;
+            ownerSystemNodes = null;
+            ownerSystemRemoteLoaded = false;
+            ownerSystemLoadedShares = [];
+            document.body.classList.remove('owner-index-dashboard');
+            if (ownerUpcomingEl) {
+              ownerUpcomingEl.hidden = true;
+              ownerUpcomingEl.replaceChildren();
+            }
+            if (ownerArchivesEl) {
+              ownerArchivesEl.hidden = true;
+              ownerArchivesEl.replaceChildren();
+            }
+            if (ownerAccountEl) {
+              ownerAccountEl.hidden = true;
+              ownerAccountEl.replaceChildren();
+            }
+            if (ownerSystemEl) {
+              ownerSystemEl.hidden = true;
+              ownerSystemEl.replaceChildren();
+            }
+            if (ownerIndexClassesStyleEl) {
+              ownerIndexClassesStyleEl.textContent = '';
+            }
+          };
+
           const unmountOwnerChrome = () => {
             document.body.classList.remove('owner-chrome');
+            unmountOwnerIndexDashboard();
             if (!ownerChromeNodes) return;
             if (typeof ownerChromeNodes.cleanup === 'function') {
               ownerChromeNodes.cleanup();
@@ -669,8 +1906,8 @@
             };
 
             const indexLink = makeMenuLink('indexlink', 'index', isDevHost ? './?home' : './', isIndexPage);
-            const archivesLink = makeMenuLink('archivesbutton', 'archives', './?archives', false);
             const editorLink = makeMenuLink('editorbutton', 'editor', './?edit', false);
+            const archivesLink = makeMenuLink('archivesbutton', 'archive', './?archives', false);
             const installBtn = document.createElement('button');
             installBtn.type = 'button';
             installBtn.className = 'installapp';
@@ -679,7 +1916,6 @@
             if (window.BookApp && window.BookApp.pwa) {
               window.BookApp.pwa.wireButton(installBtn);
             }
-            const systemLink = makeMenuLink('systembutton', 'system', './?edit&system=1', false);
 
             const authBtn = document.createElement('button');
             authBtn.type = 'button';
@@ -703,7 +1939,7 @@
               }
             });
 
-            topLevelButtons.append(indexLink, archivesLink, editorLink, installBtn, systemLink, authBtn);
+            topLevelButtons.append(indexLink, editorLink, archivesLink, installBtn, authBtn);
             menuWrap.append(menuToggleBtn, topLevelButtons);
             topLevel.appendChild(menuWrap);
             topLeftRow.appendChild(topLevel);
@@ -883,32 +2119,46 @@
               },
             };
             syncOwnerChromeActions();
+            if (isIndexPage) {
+              mountOwnerIndexDashboard({ includeCloud: false });
+            }
           };
 
           const verifyOwnerChrome = async (user) => {
             if (mode !== 'site') return;
             const seq = ++ownerChromeCheckSeq;
             if (!user || !user.emailVerified) {
+              ownerIndexDisplayName = '';
               setCachedOwnerChrome(false);
               unmountOwnerChrome();
               return;
             }
+            const resolvedName = (user.displayName || user.email || '').trim();
             const cloud = window.BookApp && window.BookApp.cloud;
             if (!cloud || typeof cloud.verifyEditAccess !== 'function') return;
             try {
               const access = await cloud.verifyEditAccess();
               if (seq !== ownerChromeCheckSeq) return;
               if (access && access.allowed) {
-                setCachedOwnerChrome(true);
+                if (resolvedName) ownerIndexDisplayName = resolvedName;
+                setCachedOwnerChrome(true, ownerIndexDisplayName);
                 mountOwnerChrome();
+                if (isIndexPage) {
+                  mountOwnerIndexDashboard({ includeCloud: true });
+                }
               } else {
+                ownerIndexDisplayName = '';
                 setCachedOwnerChrome(false);
                 unmountOwnerChrome();
               }
             } catch (_) {
               if (seq === ownerChromeCheckSeq && isIndexOwner) {
-                setCachedOwnerChrome(true);
+                if (resolvedName) ownerIndexDisplayName = resolvedName;
+                setCachedOwnerChrome(true, ownerIndexDisplayName);
                 mountOwnerChrome();
+                if (isIndexPage) {
+                  mountOwnerIndexDashboard({ includeCloud: true });
+                }
               }
             }
           };
@@ -1276,6 +2526,7 @@
               window.BookApp.reader.attachZoomHighResLoader(booksEl);
             }
             syncOwnerChromeActions();
+            restoreSiteScrollIfPending();
           };
 
           const startCountdownTick = (targetMs, onFinish, { prefer24h = false } = {}) => {
@@ -1398,6 +2649,7 @@
               siteIssuesEl.appendChild(a);
             }
             siteIndexEl.hidden = false;
+            restoreSiteScrollIfPending();
           };
 
           let requestedBookLoadGen = 0;
@@ -1539,6 +2791,7 @@
               }
 
               if (data.mode === 'book' && typeof data.bookHtml === 'string' && data.bookHtml.trim()) {
+                activeCountdownSlug = '';
                 renderBookPayload(data);
                 syncBookCountdown(data, {
                   onStart: () => void loadSiteIndex(),
@@ -1548,6 +2801,8 @@
               }
 
               if (data.mode === 'countdown') {
+                const prevCountdownSlug = activeCountdownSlug;
+                activeCountdownSlug = typeof data.slug === 'string' ? data.slug.trim() : '';
                 const title = data.title || data.slug || 'altcomics';
                 document.title = 'altcomics';
                 currentCountdownNotice = {
@@ -1556,6 +2811,9 @@
                   timedNoticeHtml: typeof data.timedNoticeHtml === 'string' ? data.timedNoticeHtml : '',
                 };
                 renderCountdownNoticeView();
+                if (ownerIndexActive && ownerIndexWorkspaceCache && prevCountdownSlug !== activeCountdownSlug) {
+                  renderOwnerIndexCoversFromWorkspace(ownerIndexWorkspaceCache, { force: true });
+                }
                 const releaseMs = Date.parse(data.releaseAt || '');
                 if (Number.isFinite(releaseMs) && Date.now() < releaseMs) {
                   startCountdownTick(releaseMs, () => void loadSiteIndex());
@@ -1565,6 +2823,7 @@
                 return;
               }
 
+              activeCountdownSlug = '';
               currentCountdownNotice = null;
               hideNoticeControls();
               await renderClassicIndex(data.issues || [], data.hiddenSlugs || []);
@@ -1687,7 +2946,19 @@
           return;
         }
 
-        for (const id of ['timed-countdown', 'timed-notice', 'timed-notice-controls', 'timed-books', 'site-index']) {
+        for (const id of [
+          'owner-index-upcoming',
+          'site-public-view',
+          'owner-index-archives',
+          'owner-index-account',
+          'owner-index-system',
+          'owner-index-classes-style',
+          'timed-countdown',
+          'timed-notice',
+          'timed-notice-controls',
+          'timed-books',
+          'site-index',
+        ]) {
           const node = document.getElementById(id);
           if (node) node.remove();
         }
@@ -1811,7 +3082,7 @@
             const access = await cloud.verifyEditAccess();
             if (editorLoaded || seq !== authCheckSeq) return;
             if (access && access.allowed) {
-              setCachedOwnerChrome(true);
+              setCachedOwnerChrome(true, (user.displayName || user.email || '').trim());
               launchEditor();
               return;
             }

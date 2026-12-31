@@ -323,6 +323,48 @@ test('editorUtils: margin/position class detection, extraction, and formatting',
   const compiledThreshold = utils.compileUserClassCss('threshold', utils.buildThresholdCss(64));
   assert.match(compiledThreshold, /--threshold:\s*64;/);
   assert.match(compiledThreshold, /filter:\s*url\(#svg-threshold-64\);/);
+
+  // object-position / object-fit classes (bare, img, spread, page)
+  assert.equal(utils.isMarginPositionClassCss('object-position: top;'), false);
+  const compiledObjPosBare = utils.compileUserClassCss('ucls_obj1', 'object-position: left top;');
+  assert.match(compiledObjPosBare, /object-position:\s*left top;/);
+  assert.match(compiledObjPosBare, /--img-pos-center:\s*initial;/);
+  assert.match(compiledObjPosBare, /:where\(\.page\)\.ucls_obj1\.ucls_obj1\.ucls_obj1 > :where\(:is\(img,/);
+  const compiledObjPosCenter = utils.compileUserClassCss('ucls_obj_c', 'object-position: center;');
+  assert.match(compiledObjPosCenter, /--img-pos-center:\s*var\(--_sp-on,\s*\);/);
+  const compiledObjPosCenterTop = utils.compileUserClassCss('ucls_obj_ct', 'object-position: top center !important;');
+  assert.match(compiledObjPosCenterTop, /--img-pos-center:\s*var\(--_sp-on,\s*\)\s*!important;/);
+  const compiledObjPosTopOnly = utils.compileUserClassCss('ucls_obj_t', 'object-position: top;');
+  assert.match(compiledObjPosTopOnly, /--img-pos-center:\s*initial;/);
+  const compiledObjFitContain = utils.compileUserClassCss('ucls_fit1', 'object-fit: contain;');
+  assert.match(compiledObjFitContain, /--img-fit-contain:\s*var\(--_sp-on,\s*\);/);
+  const compiledObjFitCover = utils.compileUserClassCss('ucls_fit2', 'object-fit: cover;');
+  assert.match(compiledObjFitCover, /--img-fit-contain:\s*initial;/);
+  const compiledObjPosSpread = utils.compileUserClassCss(
+    'ucls_obj2',
+    'spread { object-position: 20% 80%; object-fit: contain; }'
+  );
+  assert.match(compiledObjPosSpread, /:where\(\.page\)\.ucls_obj2\.ucls_obj2\.ucls_obj2 > :where\(img:not\(\.not-ucls_obj2\)\)/);
+  assert.match(compiledObjPosSpread, /object-position:\s*20% 80%;/);
+  assert.match(compiledObjPosSpread, /object-fit:\s*contain;/);
+  assert.match(compiledObjPosSpread, /--img-fit-contain:\s*var\(--_sp-on,\s*\);/);
+  assert.match(compiledObjPosSpread, /--img-pos-center:\s*initial;/);
+
+  // Spread image margin custom properties (symmetric, mirrored, and single-side)
+  const compiledSymMargin = utils.compileUserClassCss('ucls_m1', 'margin: 10% 5%;');
+  assert.match(compiledSymMargin, /--img-margin-top:\s*calc\(10% \* 8\.5 \/ 11\);/);
+  assert.match(compiledSymMargin, /--img-margin-right:\s*5%;/);
+  assert.match(compiledSymMargin, /--img-margin-bottom:\s*calc\(10% \* 8\.5 \/ 11\);/);
+  assert.match(compiledSymMargin, /--img-margin-left:\s*5%;/);
+
+  const compiledMirroredMargin = utils.compileUserClassCss('ucls_m2', 'm: 1em 10% 0 2%;');
+  assert.match(compiledMirroredMargin, /--img-margin-top:\s*1em;/);
+  assert.match(compiledMirroredMargin, /--img-margin-right:\s*10%;/);
+  assert.match(compiledMirroredMargin, /--img-margin-bottom:\s*0px;/);
+  assert.match(compiledMirroredMargin, /--img-margin-left:\s*2%;/);
+  // Left-page mirrored rule swaps right (inner) and left (outer)
+  assert.match(compiledMirroredMargin, /--img-margin-right:\s*2%;/);
+  assert.match(compiledMirroredMargin, /--img-margin-left:\s*10%;/);
 });
 
 test('editorUtils: flexible image URL parsing in any format', () => {
