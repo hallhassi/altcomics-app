@@ -2477,7 +2477,8 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   font-size: 13px;
 }
 
-.system-stats-body {
+.system-stats-body,
+.system-traffic-body {
   padding: 10px 12px;
   outline: 1px solid rgba(128, 128, 128, 0.45);
   background: Canvas;
@@ -2488,14 +2489,99 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
   overflow-x: auto;
 }
 
-.system-stats-body:empty {
+.system-stats-body:empty,
+.system-traffic-body:empty {
   display: none;
+}
+
+.system-traffic-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  white-space: normal;
+}
+
+.system-traffic-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.system-traffic-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.system-traffic-label {
+  width: 46px;
+  flex: 0 0 46px;
+  opacity: 0.65;
+}
+
+.system-traffic-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.system-traffic-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 44px;
+  padding-top: 4px;
+}
+
+.system-traffic-bar-col {
+  flex: 1 1 0;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  padding: 0;
+  margin: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+  min-height: 0;
+}
+
+.system-traffic-bar-fill {
+  display: block;
+  width: 100%;
+  background: currentColor;
+  opacity: 0.6;
+  transition: opacity 0.12s ease;
+}
+
+.system-traffic-bar-col.is-zero .system-traffic-bar-fill {
+  opacity: 0.16;
+}
+
+.system-traffic-bar-col.is-today .system-traffic-bar-fill,
+.system-traffic-bar-col:hover .system-traffic-bar-fill,
+.system-traffic-bar-col:focus-visible .system-traffic-bar-fill,
+.system-traffic-bar-col.is-active .system-traffic-bar-fill {
+  opacity: 1;
+}
+
+.system-traffic-caption {
+  font-size: 11px;
+  opacity: 0.65;
+  line-height: 1.4;
+}
+
+.system-traffic-empty {
+  opacity: 0.65;
 }
 
 .system-header [role="button"],
 .system-header button,
 .system-stats [role="button"],
 .system-stats button,
+.system-traffic-header [role="button"],
+.system-traffic-header button,
 .backups-header [role="button"],
 .backups-header button,
 .backup-item [role="button"],
@@ -2518,6 +2604,7 @@ body.mode-spread .book.currentbook > .signature > .page[data-spread-pos="left"]:
 
 .system-header button:disabled,
 .system-stats button:disabled,
+.system-traffic-header button:disabled,
 .backups-header button:disabled,
 .backup-item button:disabled,
 .shares-header button:disabled,

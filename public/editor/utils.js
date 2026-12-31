@@ -2572,5 +2572,55 @@
     buildMarginClassCss,
     stripTransientClasses,
     formatStorageGb,
+    normalizeBookOriginals,
+    resolveOriginalsHref,
   };
+
+  function normalizeBookOriginals(rawVal) {
+    const val = String(rawVal || '')
+      .replace(/[\r\n\u2028\u2029]+/g, ' ')
+      .trim()
+      .slice(0, 300);
+    if (!val) return '';
+    try {
+      const baseOrigin =
+        typeof window !== 'undefined' && window.location && window.location.origin
+          ? window.location.origin
+          : 'https://example.invalid';
+      const parsed = new URL(val, baseOrigin);
+      const shareParam = (parsed.searchParams.get('share') || '').trim();
+      if (/^[a-zA-Z0-9_-]{6,128}$/.test(shareParam)) {
+        return `?share=${shareParam}`;
+      }
+    } catch (_) {}
+    const match = val.match(/(?:^|[?&])share=([a-zA-Z0-9_-]{6,128})(?:$|[&#])/);
+    if (match && match[1]) {
+      return `?share=${match[1]}`;
+    }
+    if (/^[a-zA-Z0-9_-]{12,128}$/.test(val)) {
+      return `?share=${val}`;
+    }
+    return val;
+  }
+
+  function resolveOriginalsHref(rawVal, locationLike) {
+    const val = normalizeBookOriginals(rawVal);
+    if (!val) return '';
+    const loc = locationLike || (typeof window !== 'undefined' ? window.location : null);
+    const origin = loc && loc.origin ? loc.origin : '';
+    const pathname = loc && typeof loc.pathname === 'string' ? loc.pathname : '/';
+    if (/^\?share=[a-zA-Z0-9_-]{6,128}$/.test(val)) {
+      return origin ? `${origin}${pathname}${val}` : val;
+    }
+    if (/^\/[a-zA-Z0-9_-]{1,64}(?:\?.*)?$/.test(val)) {
+      return origin ? `${origin}${val}` : val;
+    }
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.href;
+      }
+    } catch (_) {}
+    return '';
+  }
 })();

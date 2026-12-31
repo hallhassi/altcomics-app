@@ -224,6 +224,39 @@
         }
       },
       "required": ["ownerId", "booksHtml", "classesHtml", "colorScheme", "bookCount", "imageCount", "createdAt"]
+    },
+    "IndexTrafficDay": {
+      "title": "IndexTrafficDay",
+      "description": "Privacy-preserving daily aggregate traffic counters (page views and unique daily visitors) for the public index page.",
+      "type": "object",
+      "properties": {
+        "day": {
+          "type": "string",
+          "description": "UTC calendar date key in YYYY-MM-DD format matching the document ID.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "views": {
+          "type": "integer",
+          "description": "Total recorded index page views for this UTC day."
+        },
+        "uniques": {
+          "type": "integer",
+          "description": "Estimated unique daily browser visitors on the index page for this UTC day."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this daily traffic bucket was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest recorded visit for this UTC day."
+        }
+      },
+      "required": ["day", "views", "uniques", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -246,6 +279,10 @@
     "/shares/{shareId}": {
       "schema": { "$ref": "#/entities/SharedBook" },
       "description": "Read-only shareable book snapshots fetched individually by unguessable shareId."
+    },
+    "/indexTraffic/{dayId}": {
+      "schema": { "$ref": "#/entities/IndexTrafficDay" },
+      "description": "Privacy-preserving daily aggregate traffic counters for the public index page (append/increment-by-1 only; owner-only reads and deletes)."
     }
   }
 }

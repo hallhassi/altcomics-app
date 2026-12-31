@@ -29,6 +29,10 @@
   const SPLIT_VERSION = 2;
   const SECTION_IDS = ['storage', 'trash', 'classes'];
   const VALID_REVISION_REASONS = new Set(['auto', 'manual', 'pre-restore', 'pre-sync']);
+  const OWNER_EMAIL = 'blaise.larmee@gmail.com';
+  const DAY_ID_PATTERN = /^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
+  const INDEX_VISIT_SESSION_KEY = 'altcomics_index_visit_day_v1';
+  const INDEX_UNIQUE_STORAGE_KEY = 'altcomics_index_unique_day_v1';
 
   const OperationType = {
     CREATE: 'create',
@@ -1229,6 +1233,179 @@
     }
   }
 
+  function formatUtcDayKey(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const yyyy = String(d.getUTCFullYear()).padStart(4, '0');
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function isValidDayId(id) {
+    return typeof id === 'string' && id.length === 10 && DAY_ID_PATTERN.test(id);
+  }
+
+  function isOwnerAccount(user) {
+    return Boolean(
+      user &&
+        user.emailVerified &&
+        typeof user.email === 'string' &&
+        user.email.trim().toLowerCase() === OWNER_EMAIL
+    );
+  }
+
+  let indexVisitInFlight = null;
+
+  async function recordIndexVisit() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { recorded: false, skipped: 'offline' };
+    }
+    if (indexVisitInFlight) return indexVisitInFlight;
+
+    indexVisitInFlight = (async () => {
+      try {
+        await ensureInitialized();
+        const user = auth ? auth.currentUser : null;
+        if (isOwnerAccount(user)) {
+          return { recorded: false, skipped: 'owner' };
+        }
+
+        const todayKey = formatUtcDayKey(new Date());
+        if (!isValidDayId(todayKey)) {
+          return { recorded: false, skipped: 'invalid-day' };
+        }
+
+        try {
+          if (sessionStorage.getItem(INDEX_VISIT_SESSION_KEY) === todayKey) {
+            return { recorded: false, skipped: 'session' };
+          }
+        } catch (_) {}
+
+        let isNewUnique = true;
+        try {
+          if (localStorage.getItem(INDEX_UNIQUE_STORAGE_KEY) === todayKey) {
+            isNewUnique = false;
+          }
+        } catch (_) {}
+
+        const ref = sdk.fsMod.doc(db, 'indexTraffic', todayKey);
+        const buildUpdatePayload = () => {
+          const payload = {
+            views: sdk.fsMod.increment(1),
+            updatedAt: sdk.fsMod.serverTimestamp(),
+          };
+          if (isNewUnique) {
+            payload.uniques = sdk.fsMod.increment(1);
+          }
+          return payload;
+        };
+
+        try {
+          await sdk.fsMod.updateDoc(ref, buildUpdatePayload());
+        } catch (updateErr) {
+          const code = updateErr && typeof updateErr.code === 'string' ? updateErr.code : '';
+          const msg = updateErr instanceof Error ? updateErr.message : String(updateErr || '');
+          const isMissing = code === 'not-found' || /No document to update/i.test(msg);
+          if (!isMissing) throw updateErr;
+
+          try {
+            await sdk.fsMod.setDoc(ref, {
+              day: todayKey,
+              views: 1,
+              uniques: isNewUnique ? 1 : 0,
+              createdAt: sdk.fsMod.serverTimestamp(),
+              updatedAt: sdk.fsMod.serverTimestamp(),
+            });
+          } catch (createErr) {
+            // Handle concurrent first-visitor race on a new UTC day by retrying update once
+            await sdk.fsMod.updateDoc(ref, buildUpdatePayload());
+          }
+        }
+
+        try {
+          sessionStorage.setItem(INDEX_VISIT_SESSION_KEY, todayKey);
+        } catch (_) {}
+        if (isNewUnique) {
+          try {
+            localStorage.setItem(INDEX_UNIQUE_STORAGE_KEY, todayKey);
+          } catch (_) {}
+        }
+        return { recorded: true, day: todayKey, isNewUnique };
+      } catch (err) {
+        console.warn('Index traffic tracking skipped:', err);
+        return { recorded: false, skipped: 'error' };
+      } finally {
+        indexVisitInFlight = null;
+      }
+    })();
+
+    return indexVisitInFlight;
+  }
+
+  async function getIndexTraffic(days = 30) {
+    await ensureInitialized();
+    const user = auth ? auth.currentUser : null;
+    if (!isOwnerAccount(user)) return null;
+
+    const safeDays = clampInt(days, 1, 90);
+    const now = new Date();
+    const todayUtcMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const dayKeys = [];
+    for (let i = safeDays - 1; i >= 0; i--) {
+      dayKeys.push(formatUtcDayKey(new Date(todayUtcMs - i * 86400000)));
+    }
+    const startDayKey = dayKeys[0];
+    const todayKey = dayKeys[dayKeys.length - 1];
+    const path = 'indexTraffic';
+
+    try {
+      const colRef = sdk.fsMod.collection(db, path);
+      const q = sdk.fsMod.query(
+        colRef,
+        sdk.fsMod.where('day', '>=', startDayKey),
+        sdk.fsMod.orderBy('day', 'desc'),
+        sdk.fsMod.limit(safeDays)
+      );
+      const snap = await sdk.fsMod.getDocs(q);
+      const byDay = new Map();
+      snap.docs.forEach((docSnap) => {
+        const data = docSnap.data() || {};
+        const key = typeof data.day === 'string' && isValidDayId(data.day) ? data.day : docSnap.id;
+        if (!isValidDayId(key)) return;
+        const views = clampInt(data.views, 0, 10000000);
+        const uniques = clampInt(data.uniques, 0, views);
+        byDay.set(key, { day: key, views, uniques });
+      });
+
+      const fullSeries = dayKeys.map((key) => byDay.get(key) || { day: key, views: 0, uniques: 0 });
+      const sumRange = (slice) =>
+        slice.reduce(
+          (acc, row) => {
+            acc.views += row.views;
+            acc.uniques += row.uniques;
+            return acc;
+          },
+          { views: 0, uniques: 0 }
+        );
+
+      const todayRow = fullSeries[fullSeries.length - 1] || { day: todayKey, views: 0, uniques: 0 };
+      const last7 = sumRange(fullSeries.slice(-7));
+      const last30 = sumRange(fullSeries.slice(-30));
+      const recent14 = fullSeries.slice(-14);
+
+      return {
+        todayKey,
+        today: { views: todayRow.views, uniques: todayRow.uniques },
+        last7,
+        last30,
+        recent14,
+        days: fullSeries,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  }
+
   window.BookApp = window.BookApp || {};
   window.BookApp.cloud = {
     OperationType,
@@ -1249,5 +1426,7 @@
     loadShare,
     listShares,
     deleteShare,
+    recordIndexVisit,
+    getIndexTraffic,
   };
 })();

@@ -519,3 +519,51 @@ test('pdf.js: CSS filter parsing, canvas length scaling, threshold split, and pi
   assert.equal(grayData.data[1], grayData.data[2]);
   assert.equal(grayData.data[0], 54);
 });
+
+test('editorUtils: originals share links normalize away base URL and resolve to current origin', () => {
+  const u = loadEditorUtils();
+  assert.ok(u && typeof u.normalizeBookOriginals === 'function');
+  assert.ok(typeof u.resolveOriginalsHref === 'function');
+
+  // Dev preview URL -> origin-independent ?share=<id>
+  assert.equal(
+    u.normalizeBookOriginals('https://ais-dev-example.us-west2.run.app/editor.html?share=abcDEF123456'),
+    '?share=abcDEF123456'
+  );
+  // Custom domain URL -> origin-independent ?share=<id>
+  assert.equal(
+    u.normalizeBookOriginals('https://custom.altcomics.org/?share=abcDEF123456&extra=1'),
+    '?share=abcDEF123456'
+  );
+  // Raw share ID -> ?share=<id>
+  assert.equal(u.normalizeBookOriginals('abcDEF1234567890'), '?share=abcDEF1234567890');
+  // Non-share external URL -> preserved as-is
+  assert.equal(
+    u.normalizeBookOriginals('https://archive.org/details/mybook'),
+    'https://archive.org/details/mybook'
+  );
+
+  // Resolving an old dev-preview URL opens on the CURRENT origin
+  assert.equal(
+    u.resolveOriginalsHref('https://ais-dev-example.us-west2.run.app/?share=abcDEF123456', {
+      origin: 'https://custom.altcomics.org',
+      pathname: '/editor.html',
+    }),
+    'https://custom.altcomics.org/editor.html?share=abcDEF123456'
+  );
+  // Switching origins resolves the same saved ?share=<id> to the new origin
+  assert.equal(
+    u.resolveOriginalsHref('?share=abcDEF123456', {
+      origin: 'https://ais-dev-other.us-west2.run.app',
+      pathname: '/',
+    }),
+    'https://ais-dev-other.us-west2.run.app/?share=abcDEF123456'
+  );
+  // Non-share external URL still opens directly
+  assert.equal(
+    u.resolveOriginalsHref('https://archive.org/details/mybook'),
+    'https://archive.org/details/mybook'
+  );
+});
+
+

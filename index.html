@@ -210,9 +210,7 @@
         const isDevHost = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
         const isShare = params.has('share');
         const isArchives = !isShare && params.has('archives');
-        const isEdit =
-          !isShare &&
-          (params.has('edit') || isArchives || (isDevHost && !params.has('home') && !params.has('book')));
+        const isEdit = !isShare && (params.has('edit') || isArchives);
         const mode = isShare ? 'share' : isEdit ? 'edit' : 'site';
         window.__ALTCOMICS_MODE__ = mode;
         if (mode === 'edit') {
@@ -223,7 +221,7 @@
               : 'editor';
           window.__ALTCOMICS_TARGET_BOOK__ = (params.get('target') || '').trim();
           window.__ALTCOMICS_IMPORT_SHARE__ = (params.get('importShare') || '').trim();
-          window.__ALTCOMICS_IMPORT_MODE__ = (params.get('importMode') || 'group').trim();
+          window.__ALTCOMICS_IMPORT_MODE__ = (params.get('importMode') || 'book').trim();
           window.__ALTCOMICS_IMPORT_ALL_SHARES__ = (params.get('importAllShares') || '').trim();
         }
         if (mode !== 'site') {
@@ -1250,13 +1248,191 @@
             }
           };
 
-          const refreshOwnerSystemShares = async () => {
+          let ownerSystemTrafficBusy = false;
+
+          const formatOwnerTrafficDayLabel = (dayKey, todayKey) => {
+            if (dayKey === todayKey) return 'today';
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
+            if (!m) return String(dayKey || '');
+            try {
+              const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+              return new Intl.DateTimeFormat(undefined, {
+                month: 'short',
+                day: 'numeric',
+                timeZone: 'UTC',
+              }).format(dt);
+            } catch (_) {
+              return dayKey;
+            }
+          };
+
+          const formatOwnerTrafficCounts = (views, uniques) => {
+            const vLabel = views === 1 ? '1 view' : `${views} views`;
+            const uLabel = uniques === 1 ? '1 visitor' : `${uniques} visitors`;
+            return `${vLabel} · ${uLabel}`;
+          };
+
+          const renderOwnerTrafficCard = (containerEl, data) => {
+            if (!containerEl) return;
+            containerEl.replaceChildren();
+            if (!data) {
+              const msg = document.createElement('div');
+              msg.className = 'system-traffic-empty';
+              msg.textContent = 'unavailable';
+              containerEl.appendChild(msg);
+              return;
+            }
+
+            const summary = document.createElement('div');
+            summary.className = 'system-traffic-summary';
+            const rows = [
+              ['today', data.today || { views: 0, uniques: 0 }],
+              ['7d', data.last7 || { views: 0, uniques: 0 }],
+              ['30d', data.last30 || { views: 0, uniques: 0 }],
+            ];
+            for (const [label, counts] of rows) {
+              const rowEl = document.createElement('div');
+              rowEl.className = 'system-traffic-row';
+              const labelEl = document.createElement('span');
+              labelEl.className = 'system-traffic-label';
+              labelEl.textContent = label;
+              const valEl = document.createElement('span');
+              valEl.className = 'system-traffic-value';
+              valEl.textContent = formatOwnerTrafficCounts(counts.views || 0, counts.uniques || 0);
+              rowEl.append(labelEl, valEl);
+              summary.appendChild(rowEl);
+            }
+            containerEl.appendChild(summary);
+
+            const series = Array.isArray(data.recent14) ? data.recent14 : [];
+            if (series.length > 0) {
+              const maxViews = Math.max(1, ...series.map((d) => Number(d.views || 0)));
+              const barsEl = document.createElement('div');
+              barsEl.className = 'system-traffic-bars';
+              barsEl.setAttribute('role', 'group');
+              barsEl.setAttribute('aria-label', 'Index views over the last 14 days');
+
+              const startLabel = formatOwnerTrafficDayLabel(series[0].day, data.todayKey);
+              const hasAnyViews =
+                (data.last30 && data.last30.views > 0) || series.some((d) => d.views > 0);
+              const defaultCaption = hasAnyViews
+                ? `${startLabel} – today · owner visits excluded`
+                : 'no index visits recorded yet · owner visits excluded';
+
+              const captionEl = document.createElement('div');
+              captionEl.className = 'system-traffic-caption';
+              captionEl.textContent = defaultCaption;
+
+              let pinnedCol = null;
+              let pinnedText = '';
+
+              const setCaption = (text) => {
+                captionEl.textContent = text || pinnedText || defaultCaption;
+              };
+
+              for (const item of series) {
+                const views = Number(item.views || 0);
+                const uniques = Number(item.uniques || 0);
+                const dayLabel = formatOwnerTrafficDayLabel(item.day, data.todayKey);
+                const detailText = `${dayLabel}: ${formatOwnerTrafficCounts(views, uniques)}`;
+
+                const colBtn = document.createElement('button');
+                colBtn.type = 'button';
+                colBtn.className = 'system-traffic-bar-col';
+                if (views <= 0) colBtn.classList.add('is-zero');
+                if (item.day === data.todayKey) colBtn.classList.add('is-today');
+                colBtn.title = detailText;
+                colBtn.setAttribute('aria-label', detailText);
+
+                const fillEl = document.createElement('span');
+                fillEl.className = 'system-traffic-bar-fill';
+                fillEl.style.height =
+                  views <= 0 ? '2px' : `${Math.max(14, Math.round((views / maxViews) * 100))}%`;
+
+                colBtn.appendChild(fillEl);
+                colBtn.addEventListener('mouseenter', () => setCaption(detailText));
+                colBtn.addEventListener('focus', () => setCaption(detailText));
+                colBtn.addEventListener('mouseleave', () => setCaption(''));
+                colBtn.addEventListener('blur', () => setCaption(''));
+                colBtn.addEventListener('click', (ev) => {
+                  ev.stopPropagation();
+                  if (pinnedCol === colBtn) {
+                    pinnedCol.classList.remove('is-active');
+                    pinnedCol = null;
+                    pinnedText = '';
+                    setCaption('');
+                  } else {
+                    if (pinnedCol) pinnedCol.classList.remove('is-active');
+                    pinnedCol = colBtn;
+                    pinnedCol.classList.add('is-active');
+                    pinnedText = detailText;
+                    setCaption(detailText);
+                  }
+                });
+                barsEl.appendChild(colBtn);
+              }
+
+              containerEl.append(barsEl, captionEl);
+            }
+          };
+
+          const refreshOwnerSystemTraffic = async () => {
             if (!ownerSystemNodes || !ownerIndexActive) return;
-            const { sharesList, sharesStatus, importAllGroupsBtn, importAllBooksBtn } = ownerSystemNodes;
+            const { trafficBodyEl, trafficRefreshBtn } = ownerSystemNodes;
+            if (!trafficBodyEl) return;
+            if (!navigator.onLine) {
+              trafficBodyEl.replaceChildren();
+              const msg = document.createElement('div');
+              msg.className = 'system-traffic-empty';
+              msg.textContent = 'offline';
+              trafficBodyEl.appendChild(msg);
+              return;
+            }
             const cloud = window.BookApp && window.BookApp.cloud;
             const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
-            importAllGroupsBtn.disabled = true;
-            importAllBooksBtn.disabled = true;
+            if (!cloud || !user || !user.emailVerified || typeof cloud.getIndexTraffic !== 'function') {
+              trafficBodyEl.replaceChildren();
+              const msg = document.createElement('div');
+              msg.className = 'system-traffic-empty';
+              msg.textContent = 'sign in to view index traffic.';
+              trafficBodyEl.appendChild(msg);
+              return;
+            }
+            if (ownerSystemTrafficBusy) return;
+            ownerSystemTrafficBusy = true;
+            if (trafficRefreshBtn) trafficRefreshBtn.disabled = true;
+            trafficBodyEl.replaceChildren();
+            const loading = document.createElement('div');
+            loading.className = 'system-traffic-empty';
+            loading.textContent = 'loading...';
+            trafficBodyEl.appendChild(loading);
+
+            try {
+              const data = await cloud.getIndexTraffic(30);
+              if (!ownerIndexActive || !ownerSystemNodes) return;
+              renderOwnerTrafficCard(trafficBodyEl, data);
+              restoreSiteScrollIfPending();
+            } catch (err) {
+              console.error('Failed to load index traffic:', err);
+              if (!ownerSystemNodes) return;
+              trafficBodyEl.replaceChildren();
+              const msg = document.createElement('div');
+              msg.className = 'system-traffic-empty';
+              msg.textContent = 'unable to load traffic.';
+              trafficBodyEl.appendChild(msg);
+            } finally {
+              ownerSystemTrafficBusy = false;
+              if (ownerSystemNodes && ownerSystemNodes.trafficRefreshBtn) {
+                ownerSystemNodes.trafficRefreshBtn.disabled = false;
+              }
+            }
+          };
+
+          const refreshOwnerSystemShares = async () => {
+            if (!ownerSystemNodes || !ownerIndexActive) return;
+            const { sharesList, sharesStatus } = ownerSystemNodes;
+            const cloud = window.BookApp && window.BookApp.cloud;
+            const user = cloud && typeof cloud.getCurrentUser === 'function' ? cloud.getCurrentUser() : null;
             sharesStatus.textContent = '';
 
             if (!cloud || !user || !user.emailVerified) {
@@ -1283,14 +1459,11 @@
               if (ownerSystemLoadedShares.length === 0) {
                 const empty = document.createElement('div');
                 empty.className = 'shares-empty';
-                empty.textContent = 'no saved share links found. paste a share url above to import one.';
+                empty.textContent = 'no saved share links found. paste a share url above to restore one.';
                 sharesList.appendChild(empty);
                 restoreSiteScrollIfPending();
                 return;
               }
-
-              importAllGroupsBtn.disabled = false;
-              importAllBooksBtn.disabled = false;
 
               const originalsRefMap = getOwnerSystemOriginalsMap();
 
@@ -1327,21 +1500,10 @@
                 const actions = document.createElement('div');
                 actions.className = 'share-actions';
 
-                const asGroupBtn = document.createElement('button');
-                asGroupBtn.type = 'button';
-                asGroupBtn.textContent = 'as group';
-                asGroupBtn.addEventListener('click', (ev) => {
-                  ev.stopPropagation();
-                  if (ownerSystemSharesBusy) return;
-                  window.location.assign(
-                    `./?edit&importShare=${encodeURIComponent(share.id)}&importMode=group`
-                  );
-                });
-
-                const asBookBtn = document.createElement('button');
-                asBookBtn.type = 'button';
-                asBookBtn.textContent = 'as book';
-                asBookBtn.addEventListener('click', (ev) => {
+                const restoreBtn = document.createElement('button');
+                restoreBtn.type = 'button';
+                restoreBtn.textContent = 'restore';
+                restoreBtn.addEventListener('click', (ev) => {
                   ev.stopPropagation();
                   if (ownerSystemSharesBusy) return;
                   window.location.assign(
@@ -1366,7 +1528,7 @@
                   } catch (_) {}
                 });
 
-                actions.append(asGroupBtn, asBookBtn, copyLinkBtn);
+                actions.append(restoreBtn, copyLinkBtn);
 
                 if (!isOriginalsProtected) {
                   const delBtn = document.createElement('button');
@@ -1381,8 +1543,7 @@
                     }
                     sharesStatus.textContent = '';
                     delBtn.disabled = true;
-                    asGroupBtn.disabled = true;
-                    asBookBtn.disabled = true;
+                    restoreBtn.disabled = true;
                     copyLinkBtn.disabled = true;
                     try {
                       const ok = await cloud.deleteShare(share.id);
@@ -1390,19 +1551,16 @@
                       ownerSystemLoadedShares = ownerSystemLoadedShares.filter((s) => s.id !== share.id);
                       row.remove();
                       if (ownerSystemLoadedShares.length === 0) {
-                        importAllGroupsBtn.disabled = true;
-                        importAllBooksBtn.disabled = true;
                         const empty = document.createElement('div');
                         empty.className = 'shares-empty';
-                        empty.textContent = 'no saved share links found. paste a share url above to import one.';
+                        empty.textContent = 'no saved share links found. paste a share url above to restore one.';
                         sharesList.appendChild(empty);
                       }
                     } catch (err) {
                       console.error('Failed to delete share:', err);
                       sharesStatus.textContent = 'unable to delete share link.';
                       delBtn.disabled = false;
-                      asGroupBtn.disabled = false;
-                      asBookBtn.disabled = false;
+                      restoreBtn.disabled = false;
                       copyLinkBtn.disabled = false;
                     }
                   });
@@ -1609,6 +1767,25 @@
               statsEl.textContent = 'loading...';
               statsSection.append(statsTitle, statsEl);
 
+              const trafficSection = document.createElement('section');
+              trafficSection.className = 'system-section system-traffic';
+              const trafficHeader = document.createElement('div');
+              trafficHeader.className = 'system-section-header system-traffic-header';
+              const trafficTitle = document.createElement('div');
+              trafficTitle.className = 'system-section-title';
+              trafficTitle.textContent = 'traffic';
+              const trafficRefreshBtn = document.createElement('button');
+              trafficRefreshBtn.type = 'button';
+              trafficRefreshBtn.textContent = 'refresh';
+              trafficHeader.append(trafficTitle, trafficRefreshBtn);
+              const trafficBodyEl = document.createElement('div');
+              trafficBodyEl.className = 'system-traffic-body';
+              const trafficInitialMsg = document.createElement('div');
+              trafficInitialMsg.className = 'system-traffic-empty';
+              trafficInitialMsg.textContent = 'loading...';
+              trafficBodyEl.appendChild(trafficInitialMsg);
+              trafficSection.append(trafficHeader, trafficBodyEl);
+
               const sharesSection = document.createElement('section');
               sharesSection.className = 'system-section';
               const sharesHeader = document.createElement('div');
@@ -1616,18 +1793,7 @@
               const sharesTitle = document.createElement('div');
               sharesTitle.className = 'system-section-title';
               sharesTitle.textContent = 'shares';
-              const sharesHeaderActions = document.createElement('div');
-              sharesHeaderActions.className = 'shares-header-actions';
-              const importAllGroupsBtn = document.createElement('button');
-              importAllGroupsBtn.type = 'button';
-              importAllGroupsBtn.textContent = 'import all as groups';
-              importAllGroupsBtn.disabled = true;
-              const importAllBooksBtn = document.createElement('button');
-              importAllBooksBtn.type = 'button';
-              importAllBooksBtn.textContent = 'import all as books';
-              importAllBooksBtn.disabled = true;
-              sharesHeaderActions.append(importAllGroupsBtn, importAllBooksBtn);
-              sharesHeader.append(sharesTitle, sharesHeaderActions);
+              sharesHeader.append(sharesTitle);
 
               const sharesUrlForm = document.createElement('form');
               sharesUrlForm.className = 'shares-url-form';
@@ -1637,13 +1803,10 @@
               sharesUrlInput.placeholder = 'paste share link or id...';
               sharesUrlInput.autocomplete = 'off';
               sharesUrlInput.spellcheck = false;
-              const importUrlAsGroupBtn = document.createElement('button');
-              importUrlAsGroupBtn.type = 'button';
-              importUrlAsGroupBtn.textContent = 'as group';
-              const importUrlAsBookBtn = document.createElement('button');
-              importUrlAsBookBtn.type = 'button';
-              importUrlAsBookBtn.textContent = 'as book';
-              sharesUrlForm.append(sharesUrlInput, importUrlAsGroupBtn, importUrlAsBookBtn);
+              const restoreShareUrlBtn = document.createElement('button');
+              restoreShareUrlBtn.type = 'button';
+              restoreShareUrlBtn.textContent = 'restore';
+              sharesUrlForm.append(sharesUrlInput, restoreShareUrlBtn);
 
               const sharesStatus = document.createElement('div');
               sharesStatus.className = 'shares-status';
@@ -1669,41 +1832,32 @@
               backupsList.className = 'backups-list';
               backupsSection.append(backupsHeader, backupsList);
 
-              ownerSystemEl.append(statsSection, sharesSection, backupsSection);
+              ownerSystemEl.append(statsSection, trafficSection, sharesSection, backupsSection);
               ownerSystemEl.hidden = false;
 
-              const triggerUrlImport = (targetMode) => {
+              trafficRefreshBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                void refreshOwnerSystemTraffic();
+              });
+
+              const triggerUrlImport = () => {
                 const shareId = parseSystemShareId(sharesUrlInput.value);
                 if (!shareId) {
                   sharesStatus.textContent = 'paste a valid ?share=... url or share id.';
                   return;
                 }
                 window.location.assign(
-                  `./?edit&importShare=${encodeURIComponent(shareId)}&importMode=${encodeURIComponent(targetMode)}`
+                  `./?edit&importShare=${encodeURIComponent(shareId)}&importMode=book`
                 );
               };
 
-              importUrlAsGroupBtn.addEventListener('click', (e) => {
+              restoreShareUrlBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                triggerUrlImport('group');
-              });
-              importUrlAsBookBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                triggerUrlImport('book');
+                triggerUrlImport();
               });
               sharesUrlForm.addEventListener('submit', (e) => {
                 e.preventDefault();
-                triggerUrlImport('group');
-              });
-              importAllGroupsBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                if (importAllGroupsBtn.disabled) return;
-                window.location.assign('./?edit&importAllShares=group');
-              });
-              importAllBooksBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                if (importAllBooksBtn.disabled) return;
-                window.location.assign('./?edit&importAllShares=book');
+                triggerUrlImport();
               });
 
               saveBackupBtn.addEventListener('click', async (e) => {
@@ -1734,10 +1888,10 @@
 
               ownerSystemNodes = {
                 statsEl,
+                trafficBodyEl,
+                trafficRefreshBtn,
                 sharesList,
                 sharesStatus,
-                importAllGroupsBtn,
-                importAllBooksBtn,
                 backupsList,
                 saveBackupBtn,
               };
@@ -1748,6 +1902,7 @@
             if (loadRemote && !ownerSystemRemoteLoaded) {
               ownerSystemRemoteLoaded = true;
               void refreshOwnerSystemStats();
+              void refreshOwnerSystemTraffic();
               void refreshOwnerSystemShares();
               void refreshOwnerSystemBackups();
             }
@@ -1905,7 +2060,7 @@
               return a;
             };
 
-            const indexLink = makeMenuLink('indexlink', 'index', isDevHost ? './?home' : './', isIndexPage);
+            const indexLink = makeMenuLink('indexlink', 'index', './', isIndexPage);
             const editorLink = makeMenuLink('editorbutton', 'editor', './?edit', false);
             const archivesLink = makeMenuLink('archivesbutton', 'archive', './?archives', false);
             const installBtn = document.createElement('button');
@@ -2908,9 +3063,16 @@
             const cloud = window.BookApp && window.BookApp.cloud;
             if (!cloud || typeof cloud.init !== 'function') return;
             let lastUid = null;
+            let indexVisitTracked = false;
             cloud.init(async (authState) => {
               const user = authState && 'user' in authState ? authState.user : authState;
               const nextUid = user && user.emailVerified ? user.uid : '';
+              if (isIndexPage && !indexVisitTracked) {
+                indexVisitTracked = true;
+                if (typeof cloud.recordIndexVisit === 'function') {
+                  void cloud.recordIndexVisit();
+                }
+              }
               if (nextUid === lastUid) return;
               lastUid = nextUid;
               void verifyOwnerChrome(user);

@@ -7,6 +7,8 @@
       getNotClassName,
       splitCssSelectors,
       stripTransientClasses,
+      normalizeBookOriginals,
+      resolveOriginalsHref,
     } = window.BookApp.editorUtils;
 
     const {
@@ -30,7 +32,8 @@
       normalizeBookMetaLine,
       normalizeBookDescription,
       parseYYMMDDWindow,
-      getCopiedBookHtmlFromPaste,
+      getCopiedBookFromPaste,
+      consumeCutBookForOriginalsPaste,
       getCustomClasses,
       getPublishedClassesCss,
       parseHtmlForLiveDom,
@@ -233,7 +236,7 @@
       return keys;
     }
 
-    const PUBLISHED_SNAPSHOT_SIG_VERSION = 4;
+    const PUBLISHED_SNAPSHOT_SIG_VERSION = 5;
 
     function getBookContentSignature(bookEl) {
       if (!bookEl) return '';
@@ -295,7 +298,7 @@
       if (cleanAuthors) tempBook.dataset.bookAuthors = cleanAuthors;
       const cleanDesc = normalizeBookDescription(snap.description || '');
       if (cleanDesc) tempBook.dataset.bookDescription = cleanDesc;
-      const cleanOriginals = normalizeBookMetaLine(snap.originals || '');
+      const cleanOriginals = normalizeBookOriginals(snap.originals || '');
       if (cleanOriginals) tempBook.dataset.bookOriginals = cleanOriginals;
       tempBook.appendChild(parseHtmlForLiveDom(snap.innerHtml));
       return getBookContentSignature(tempBook);
@@ -392,7 +395,7 @@
           if (cleanDesc) bookEl.dataset.bookDescription = cleanDesc;
           else delete bookEl.dataset.bookDescription;
 
-          const cleanOriginals = normalizeBookMetaLine(snap.originals || '');
+          const cleanOriginals = normalizeBookOriginals(snap.originals || '');
           if (cleanOriginals) bookEl.dataset.bookOriginals = cleanOriginals;
           else delete bookEl.dataset.bookOriginals;
 
@@ -1112,24 +1115,6 @@
     let metaPopoverListenersBound = false;
     let metaPopoverFields = null;
 
-    function resolveOriginalsHref(rawVal) {
-      const val = normalizeBookMetaLine(rawVal);
-      if (!val) return '';
-      if (/^\?share=[a-zA-Z0-9_-]{6,64}$/.test(val)) {
-        return `${window.location.origin}${window.location.pathname}${val}`;
-      }
-      if (/^\/[a-zA-Z0-9_-]{1,64}(?:\?.*)?$/.test(val)) {
-        return `${window.location.origin}${val}`;
-      }
-      try {
-        const parsed = new URL(val);
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          return parsed.href;
-        }
-      } catch (_) {}
-      return '';
-    }
-
     async function publishCopiedBookAsOriginalsShare(copiedHtml) {
       if (!copiedHtml || typeof copiedHtml !== 'string') return null;
       const u = cloud ? cloud.getCurrentUser() : null;
@@ -1160,10 +1145,14 @@
         colorScheme: colorSchemeMeta.content,
       });
       if (!shareId) return null;
-      return `${window.location.origin}${window.location.pathname}?share=${shareId}`;
+      return `?share=${shareId}`;
     }
 
-    function flushMetaPopoverInputs({ recordUndo = true } = {}) {
+    function flushMetaPopoverInputs({
+      recordUndo = true,
+      onBeforeCommit = null,
+      onAfterCommit = null,
+    } = {}) {
       const bookEl = metaPopoverBookEl;
       if (!bookEl || !booksContainer.contains(bookEl) || !metaPopoverFields) return false;
       const { nameInput, authorsInput, descInput, originalsInput, initial } = metaPopoverFields;
@@ -1171,7 +1160,7 @@
       const nextAuthors = authorsInput ? normalizeBookMetaLine(authorsInput.value) : getBookAuthors(bookEl);
       const nextDesc = descInput ? normalizeBookDescription(descInput.value) : getBookDescription(bookEl);
       const nextOriginals = originalsInput && !originalsInput.disabled
-        ? normalizeBookMetaLine(originalsInput.value)
+        ? normalizeBookOriginals(originalsInput.value)
         : getBookOriginals(bookEl);
 
       if (nameInput) nameInput.value = nextName;
@@ -1185,7 +1174,7 @@
         nextDesc !== initial.description ||
         nextOriginals !== initial.originals;
 
-      if (!changed) return false;
+      if (!changed && !onBeforeCommit) return false;
 
       if (recordUndo) {
         // Restore initial values before recordChange so undo cleanly reverts to them
@@ -1208,8 +1197,10 @@
             else delete bookEl.dataset.bookDescription;
             if (nextOriginals) bookEl.dataset.bookOriginals = nextOriginals;
             else delete bookEl.dataset.bookOriginals;
+            if (typeof onBeforeCommit === 'function') onBeforeCommit();
           },
           () => {
+            if (typeof onAfterCommit === 'function') onAfterCommit();
             if (booksContainer.contains(bookEl) && getBookStatus(bookEl) === 'staged') {
               scheduleStagedAutoSync(bookEl);
             }
@@ -1224,6 +1215,8 @@
         else delete bookEl.dataset.bookDescription;
         if (nextOriginals) bookEl.dataset.bookOriginals = nextOriginals;
         else delete bookEl.dataset.bookOriginals;
+        if (typeof onBeforeCommit === 'function') onBeforeCommit();
+        if (typeof onAfterCommit === 'function') onAfterCommit();
         trackPublishedAndStagedBookEdits();
         scheduleSaveToDB();
       }
@@ -1555,7 +1548,7 @@
         else delete bookEl.dataset.bookDescription;
 
         if (!metaPopoverFields.originalsInput.disabled) {
-          const liveOriginals = normalizeBookMetaLine(metaPopoverFields.originalsInput.value);
+          const liveOriginals = normalizeBookOriginals(metaPopoverFields.originalsInput.value);
           if (liveOriginals) bookEl.dataset.bookOriginals = liveOriginals;
           else delete bookEl.dataset.bookOriginals;
           syncOriginalsOpenLink(liveOriginals);
@@ -1665,17 +1658,30 @@
       originalsInput.addEventListener('input', onLiveFieldInput);
       originalsInput.addEventListener('blur', onFieldBlur);
       originalsInput.addEventListener('paste', (e) => {
-        const copiedHtml =
-          typeof getCopiedBookHtmlFromPaste === 'function'
-            ? getCopiedBookHtmlFromPaste(e.clipboardData)
+        const pastedBook =
+          typeof getCopiedBookFromPaste === 'function'
+            ? getCopiedBookFromPaste(e.clipboardData)
             : null;
-        if (!copiedHtml) return;
+        if (!pastedBook || !pastedBook.html) {
+          const pastedText = e.clipboardData ? e.clipboardData.getData('text/plain') || '' : '';
+          const normalized = normalizeBookOriginals(pastedText);
+          if (
+            normalized.startsWith('?share=') &&
+            originalsInput.selectionStart === 0 &&
+            originalsInput.selectionEnd === originalsInput.value.length
+          ) {
+            e.preventDefault();
+            originalsInput.value = normalized;
+            onLiveFieldInput();
+          }
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         const prevVal = originalsInput.value;
         originalsInput.disabled = true;
         originalsInput.value = 'saving...';
-        void publishCopiedBookAsOriginalsShare(copiedHtml)
+        void publishCopiedBookAsOriginalsShare(pastedBook.html)
           .then((shareUrl) => {
             originalsInput.disabled = false;
             if (!shareUrl) {
@@ -1685,19 +1691,51 @@
             originalsInput.value = shareUrl;
             if (booksContainer.contains(bookEl)) {
               syncOriginalsOpenLink(shareUrl);
+              let removedCutBook = false;
+              const consumeCut = () => {
+                if (
+                  pastedBook.isCut &&
+                  pastedBook.clipId &&
+                  typeof consumeCutBookForOriginalsPaste === 'function'
+                ) {
+                  removedCutBook = Boolean(
+                    consumeCutBookForOriginalsPaste(
+                      pastedBook.clipId,
+                      bookEl,
+                      pastedBook.bookItemIndex
+                    )
+                  );
+                }
+              };
+              const afterConsumeCut = () => {
+                if (
+                  removedCutBook &&
+                  metaPopoverEl &&
+                  metaPopoverEl.parentElement &&
+                  metaPopoverBookEl === bookEl
+                ) {
+                  positionBookMetaPopover();
+                }
+              };
               if (
                 metaPopoverBookEl === bookEl &&
                 metaPopoverFields &&
                 metaPopoverFields.originalsInput === originalsInput
               ) {
                 bookEl.dataset.bookOriginals = shareUrl;
-                flushMetaPopoverInputs({ recordUndo: true });
+                flushMetaPopoverInputs({
+                  recordUndo: true,
+                  onBeforeCommit: pastedBook.isCut ? consumeCut : null,
+                  onAfterCommit: pastedBook.isCut ? afterConsumeCut : null,
+                });
               } else {
                 recordChange(
                   () => {
                     bookEl.dataset.bookOriginals = shareUrl;
+                    consumeCut();
                   },
                   () => {
+                    afterConsumeCut();
                     if (booksContainer.contains(bookEl) && getBookStatus(bookEl) === 'staged') {
                       scheduleStagedAutoSync(bookEl);
                     }
@@ -2241,7 +2279,7 @@
       if (rawDesc) {
         pubBook.dataset.bookDescription = rawDesc;
       }
-      const rawOriginals = normalizeBookMetaLine(rawBook.dataset.bookOriginals || '');
+      const rawOriginals = normalizeBookOriginals(rawBook.dataset.bookOriginals || '');
       if (rawOriginals) {
         pubBook.dataset.bookOriginals = rawOriginals;
       }

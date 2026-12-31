@@ -235,9 +235,11 @@
             const extraShareIds = new Set();
             booksContainer.querySelectorAll('.book[data-book-originals]').forEach((b) => {
               const raw = (b.dataset.bookOriginals || '').trim();
-              const m = raw.match(/[?&]share=([a-zA-Z0-9_-]{6,64})/);
-              if (m && m[1] && !inspectedShareIds.has(m[1])) {
-                extraShareIds.add(m[1]);
+              const m = raw.match(/(?:^|[?&])share=([a-zA-Z0-9_-]{6,128})(?:$|[&#])/);
+              const id =
+                (m && m[1]) || (/^[a-zA-Z0-9_-]{12,128}$/.test(raw) ? raw : '');
+              if (id && !inspectedShareIds.has(id)) {
+                extraShareIds.add(id);
               }
             });
             for (const shareId of extraShareIds) {

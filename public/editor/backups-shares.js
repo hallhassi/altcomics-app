@@ -83,20 +83,20 @@
       closeSystemBtn,
       saveBackupNowBtn,
       backupsList,
-      importAllSharesGroupsBtn,
-      importAllSharesBooksBtn,
-      importUrlAsGroupBtn,
-      importUrlAsBookBtn,
       sharesUrlForm,
       sharesUrlInput,
+      restoreShareUrlBtn,
       sharesStatus,
       sharesList,
+      trafficRefreshBtn,
+      systemTrafficBody,
       setButtonIcon,
     } = ui;
 
     let shareBusy = false;
     let backupsBusy = false;
     let sharesBusy = false;
+    let trafficBusy = false;
     let loadedSharesCache = [];
 
     function hasBookExportablePages(bookEl) {
@@ -278,8 +278,178 @@
       setWritable(null);
       setSelected(null);
       refreshR2Usage();
+      renderTrafficAnalytics();
       renderSharesList();
       renderBackupsList();
+    }
+
+    function formatTrafficDayLabel(dayKey, todayKey) {
+      if (dayKey === todayKey) return 'today';
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
+      if (!m) return String(dayKey || '');
+      try {
+        const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+        return new Intl.DateTimeFormat(undefined, {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC',
+        }).format(dt);
+      } catch (_) {
+        return dayKey;
+      }
+    }
+
+    function formatTrafficCounts(views, uniques) {
+      const vLabel = views === 1 ? '1 view' : `${views} views`;
+      const uLabel = uniques === 1 ? '1 visitor' : `${uniques} visitors`;
+      return `${vLabel} · ${uLabel}`;
+    }
+
+    function renderTrafficCard(containerEl, data) {
+      if (!containerEl) return;
+      containerEl.replaceChildren();
+      if (!data) {
+        const msg = document.createElement('div');
+        msg.className = 'system-traffic-empty';
+        msg.textContent = 'unavailable';
+        containerEl.appendChild(msg);
+        return;
+      }
+
+      const summary = document.createElement('div');
+      summary.className = 'system-traffic-summary';
+      const rows = [
+        ['today', data.today || { views: 0, uniques: 0 }],
+        ['7d', data.last7 || { views: 0, uniques: 0 }],
+        ['30d', data.last30 || { views: 0, uniques: 0 }],
+      ];
+      for (const [label, counts] of rows) {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'system-traffic-row';
+        const labelEl = document.createElement('span');
+        labelEl.className = 'system-traffic-label';
+        labelEl.textContent = label;
+        const valEl = document.createElement('span');
+        valEl.className = 'system-traffic-value';
+        valEl.textContent = formatTrafficCounts(counts.views || 0, counts.uniques || 0);
+        rowEl.append(labelEl, valEl);
+        summary.appendChild(rowEl);
+      }
+      containerEl.appendChild(summary);
+
+      const series = Array.isArray(data.recent14) ? data.recent14 : [];
+      if (series.length > 0) {
+        const maxViews = Math.max(1, ...series.map((d) => Number(d.views || 0)));
+        const barsEl = document.createElement('div');
+        barsEl.className = 'system-traffic-bars';
+        barsEl.setAttribute('role', 'group');
+        barsEl.setAttribute('aria-label', 'Index views over the last 14 days');
+
+        const startLabel = formatTrafficDayLabel(series[0].day, data.todayKey);
+        const hasAnyViews = (data.last30 && data.last30.views > 0) || series.some((d) => d.views > 0);
+        const defaultCaption = hasAnyViews
+          ? `${startLabel} – today · owner visits excluded`
+          : 'no index visits recorded yet · owner visits excluded';
+
+        const captionEl = document.createElement('div');
+        captionEl.className = 'system-traffic-caption';
+        captionEl.textContent = defaultCaption;
+
+        let pinnedCol = null;
+        let pinnedText = '';
+
+        const setCaption = (text) => {
+          captionEl.textContent = text || pinnedText || defaultCaption;
+        };
+
+        for (const item of series) {
+          const views = Number(item.views || 0);
+          const uniques = Number(item.uniques || 0);
+          const dayLabel = formatTrafficDayLabel(item.day, data.todayKey);
+          const detailText = `${dayLabel}: ${formatTrafficCounts(views, uniques)}`;
+
+          const colBtn = document.createElement('button');
+          colBtn.type = 'button';
+          colBtn.className = 'system-traffic-bar-col';
+          if (views <= 0) colBtn.classList.add('is-zero');
+          if (item.day === data.todayKey) colBtn.classList.add('is-today');
+          colBtn.title = detailText;
+          colBtn.setAttribute('aria-label', detailText);
+
+          const fillEl = document.createElement('span');
+          fillEl.className = 'system-traffic-bar-fill';
+          fillEl.style.height =
+            views <= 0 ? '2px' : `${Math.max(14, Math.round((views / maxViews) * 100))}%`;
+
+          colBtn.appendChild(fillEl);
+          colBtn.addEventListener('mouseenter', () => setCaption(detailText));
+          colBtn.addEventListener('focus', () => setCaption(detailText));
+          colBtn.addEventListener('mouseleave', () => setCaption(''));
+          colBtn.addEventListener('blur', () => setCaption(''));
+          colBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (pinnedCol === colBtn) {
+              pinnedCol.classList.remove('is-active');
+              pinnedCol = null;
+              pinnedText = '';
+              setCaption('');
+            } else {
+              if (pinnedCol) pinnedCol.classList.remove('is-active');
+              pinnedCol = colBtn;
+              pinnedCol.classList.add('is-active');
+              pinnedText = detailText;
+              setCaption(detailText);
+            }
+          });
+          barsEl.appendChild(colBtn);
+        }
+
+        containerEl.append(barsEl, captionEl);
+      }
+    }
+
+    async function renderTrafficAnalytics() {
+      if (!systemTrafficBody) return;
+      if (getIsOffline()) {
+        systemTrafficBody.replaceChildren();
+        const msg = document.createElement('div');
+        msg.className = 'system-traffic-empty';
+        msg.textContent = 'offline';
+        systemTrafficBody.appendChild(msg);
+        return;
+      }
+      const user = cloud ? cloud.getCurrentUser() : null;
+      if (!cloud || !user || !user.emailVerified || typeof cloud.getIndexTraffic !== 'function') {
+        systemTrafficBody.replaceChildren();
+        const msg = document.createElement('div');
+        msg.className = 'system-traffic-empty';
+        msg.textContent = 'sign in to view index traffic.';
+        systemTrafficBody.appendChild(msg);
+        return;
+      }
+      if (trafficBusy) return;
+      trafficBusy = true;
+      if (trafficRefreshBtn) trafficRefreshBtn.disabled = true;
+      systemTrafficBody.replaceChildren();
+      const loading = document.createElement('div');
+      loading.className = 'system-traffic-empty';
+      loading.textContent = 'loading...';
+      systemTrafficBody.appendChild(loading);
+
+      try {
+        const data = await cloud.getIndexTraffic(30);
+        renderTrafficCard(systemTrafficBody, data);
+      } catch (err) {
+        console.error('Failed to load index traffic:', err);
+        systemTrafficBody.replaceChildren();
+        const msg = document.createElement('div');
+        msg.className = 'system-traffic-empty';
+        msg.textContent = 'unable to load traffic.';
+        systemTrafficBody.appendChild(msg);
+      } finally {
+        trafficBusy = false;
+        if (trafficRefreshBtn) trafficRefreshBtn.disabled = false;
+      }
     }
 
     async function restoreBackupRevision(rev, triggerBtn) {
@@ -663,7 +833,7 @@
       return true;
     }
 
-    async function importShareFromUrlInput(mode = 'group') {
+    async function importShareFromUrlInput(mode = 'book') {
       if (!cloud || sharesBusy) return;
       const shareId = parseShareIdFromInput(sharesUrlInput.value);
       if (!shareId) {
@@ -672,8 +842,7 @@
         return;
       }
       sharesBusy = true;
-      importUrlAsGroupBtn.disabled = true;
-      importUrlAsBookBtn.disabled = true;
+      restoreShareUrlBtn.disabled = true;
       sharesStatus.textContent = 'loading share...';
       try {
         const data = await cloud.loadShare(shareId);
@@ -686,15 +855,14 @@
           sharesUrlInput.value = '';
           sharesStatus.textContent = '';
         } else {
-          sharesStatus.textContent = 'nothing to import from that share.';
+          sharesStatus.textContent = 'nothing to restore from that share.';
         }
       } catch (err) {
         console.error('Failed to import share URL:', err);
         sharesStatus.textContent = 'unable to load share link.';
       } finally {
         sharesBusy = false;
-        importUrlAsGroupBtn.disabled = false;
-        importUrlAsBookBtn.disabled = false;
+        restoreShareUrlBtn.disabled = false;
       }
     }
 
@@ -702,8 +870,6 @@
       if (!cloud) return;
       sharesStatus.textContent = '';
       loadedSharesCache = [];
-      importAllSharesGroupsBtn.disabled = true;
-      importAllSharesBooksBtn.disabled = true;
 
       const user = cloud.getCurrentUser();
       if (!user || !user.emailVerified) {
@@ -729,13 +895,10 @@
         if (loadedSharesCache.length === 0) {
           const empty = document.createElement('div');
           empty.className = 'shares-empty';
-          empty.textContent = 'no saved share links found. paste a share url above to import one.';
+          empty.textContent = 'no saved share links found. paste a share url above to restore one.';
           sharesList.appendChild(empty);
           return;
         }
-
-        importAllSharesGroupsBtn.disabled = false;
-        importAllSharesBooksBtn.disabled = false;
 
         const originalsRefMap = getOriginalsReferencedShareMap();
 
@@ -772,15 +935,8 @@
           const actions = document.createElement('div');
           actions.className = 'share-actions';
 
-          const asGroupBtn = createDivButton('', 'as group');
-          asGroupBtn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            if (sharesBusy) return;
-            importShares([share], 'group');
-          });
-
-          const asBookBtn = createDivButton('', 'as book');
-          asBookBtn.addEventListener('click', (ev) => {
+          const restoreBtn = createDivButton('', 'restore');
+          restoreBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
             if (sharesBusy) return;
             importShares([share], 'book');
@@ -801,7 +957,7 @@
             } catch (_) {}
           });
 
-          actions.append(asGroupBtn, asBookBtn, copyLinkBtn);
+          actions.append(restoreBtn, copyLinkBtn);
 
           if (!isOriginalsProtected) {
             const delBtn = createDivButton('', 'delete');
@@ -814,8 +970,7 @@
               }
               sharesStatus.textContent = '';
               delBtn.disabled = true;
-              asGroupBtn.disabled = true;
-              asBookBtn.disabled = true;
+              restoreBtn.disabled = true;
               copyLinkBtn.disabled = true;
               try {
                 const ok = await cloud.deleteShare(share.id);
@@ -833,19 +988,16 @@
                 }
                 row.remove();
                 if (loadedSharesCache.length === 0) {
-                  importAllSharesGroupsBtn.disabled = true;
-                  importAllSharesBooksBtn.disabled = true;
                   const empty = document.createElement('div');
                   empty.className = 'shares-empty';
-                  empty.textContent = 'no saved share links found. paste a share url above to import one.';
+                  empty.textContent = 'no saved share links found. paste a share url above to restore one.';
                   sharesList.appendChild(empty);
                 }
               } catch (err) {
                 console.error('Failed to delete share:', err);
                 sharesStatus.textContent = 'unable to delete share link.';
                 delBtn.disabled = false;
-                asGroupBtn.disabled = false;
-                asBookBtn.disabled = false;
+                restoreBtn.disabled = false;
                 copyLinkBtn.disabled = false;
               }
             });
@@ -972,7 +1124,7 @@
             title = (
               ownerTitles.length > 1
                 ? ownerTitles.join(' + ')
-                : rawTitle || (ownerTitles[0] ? `${ownerTitles[0]} selection` : 'Shared Selection')
+                : ownerTitles[0] || rawTitle || 'Untitled Book'
             ).slice(0, 120);
             classesCssRoot = bookClone;
           } else {
@@ -980,11 +1132,7 @@
             const bookTitleText = ownerBook ? getBookTitle(ownerBook) : '';
             const firstInput = sourceEl.querySelector(INPUT_SELECTOR);
             const rawTitle = firstInput ? (firstInput.textContent || '').trim() : '';
-            title = (
-              target.kind === 'signature'
-                ? rawTitle || (bookTitleText ? `${bookTitleText} group` : 'Shared Group')
-                : bookTitleText || rawTitle || 'Untitled Book'
-            ).slice(0, 120);
+            title = (bookTitleText || rawTitle || 'Untitled Book').slice(0, 120);
             classesCssRoot = ownerBook || bookClone;
           }
 
@@ -1010,11 +1158,7 @@
           } catch (_) {}
 
           const getShareLabel = (t) =>
-            t && t.kind === 'signature'
-              ? 'Share group'
-              : t && t.kind === 'selection'
-                ? 'Share selection'
-                : 'Share';
+            t && t.kind === 'selection' ? 'Share selection' : 'Share';
 
           setButtonIcon(shareBtn, 'check');
           shareBtn.setAttribute('aria-label', 'Share link copied');
@@ -1028,12 +1172,7 @@
         } catch (err) {
           console.error('Share failed:', err);
           const nextTarget = getShareTarget();
-          const label =
-            nextTarget && nextTarget.kind === 'signature'
-              ? 'Share group'
-              : nextTarget && nextTarget.kind === 'selection'
-                ? 'Share selection'
-                : 'Share';
+          const label = nextTarget && nextTarget.kind === 'selection' ? 'Share selection' : 'Share';
           setButtonIcon(shareBtn, 'share');
           shareBtn.setAttribute('aria-label', label);
           shareBtn.title = label;
@@ -1042,6 +1181,13 @@
           shareBusy = false;
         }
       });
+
+      if (trafficRefreshBtn) {
+        trafficRefreshBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          renderTrafficAnalytics();
+        });
+      }
 
       saveBackupNowBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -1073,31 +1219,14 @@
         closeSystemOverlay();
       });
 
-      importAllSharesGroupsBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (sharesBusy || importAllSharesGroupsBtn.disabled || loadedSharesCache.length === 0) return;
-        importShares(loadedSharesCache, 'group');
-      });
-
-      importAllSharesBooksBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (sharesBusy || importAllSharesBooksBtn.disabled || loadedSharesCache.length === 0) return;
-        importShares(loadedSharesCache, 'book');
-      });
-
-      importUrlAsGroupBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        importShareFromUrlInput('group');
-      });
-
-      importUrlAsBookBtn.addEventListener('click', (e) => {
+      restoreShareUrlBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         importShareFromUrlInput('book');
       });
 
       sharesUrlForm.addEventListener('submit', (e) => {
         e.preventDefault();
-        importShareFromUrlInput('group');
+        importShareFromUrlInput('book');
       });
 
       systemBtn.addEventListener('click', (e) => {

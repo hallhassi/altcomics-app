@@ -55,6 +55,8 @@
     shortenClassCss,
     stripTransientClasses,
     formatStorageGb,
+    normalizeBookOriginals,
+    resolveOriginalsHref,
   } = editorUtils;
 
   const shareParam = new URLSearchParams(window.location.search).get('share');
@@ -92,7 +94,7 @@
   const initialViewMode = !isSharePreview ? window.__ALTCOMICS_INITIAL_VIEW__ || 'editor' : 'editor';
   let pendingTargetBookKey = !isSharePreview ? (window.__ALTCOMICS_TARGET_BOOK__ || '').trim() : '';
   let pendingImportShareId = !isSharePreview ? (window.__ALTCOMICS_IMPORT_SHARE__ || '').trim() : '';
-  let pendingImportMode = !isSharePreview && window.__ALTCOMICS_IMPORT_MODE__ === 'book' ? 'book' : 'group';
+  let pendingImportMode = !isSharePreview && window.__ALTCOMICS_IMPORT_MODE__ === 'group' ? 'group' : 'book';
   let pendingImportAllSharesMode =
     !isSharePreview &&
     (window.__ALTCOMICS_IMPORT_ALL_SHARES__ === 'book' || window.__ALTCOMICS_IMPORT_ALL_SHARES__ === 'group')
@@ -502,7 +504,9 @@
     normalizeBookMetaLine: (raw) => normalizeBookMetaLine(raw),
     normalizeBookDescription: (raw) => normalizeBookDescription(raw),
     parseYYMMDDWindow: (title) => parseYYMMDDWindow(title),
-    getCopiedBookHtmlFromPaste: (dt) => getCopiedBookHtmlFromPaste(dt),
+    getCopiedBookFromPaste: (dt) => getCopiedBookFromPaste(dt),
+    consumeCutBookForOriginalsPaste: (clipId, targetBookEl, bookItemIndex) =>
+      consumeCutBookForOriginalsPaste(clipId, targetBookEl, bookItemIndex),
     getCustomClasses: (el, sys) => getCustomClasses(el, sys),
     getPublishedClassesCss: (b) => getPublishedClassesCss(b),
     parseHtmlForLiveDom: (html) => parseHtmlForLiveDom(html),
@@ -944,11 +948,7 @@
     const exportTarget = !isShareBusy() || !pdfExporting ? getShareTarget() : null;
     if (!isShareBusy()) {
       const shareLabel =
-        exportTarget && exportTarget.kind === 'signature'
-          ? 'Share group'
-          : exportTarget && exportTarget.kind === 'selection'
-            ? 'Share selection'
-            : 'Share';
+        exportTarget && exportTarget.kind === 'selection' ? 'Share selection' : 'Share';
       shareBtn.setAttribute('aria-label', shareLabel);
       shareBtn.title = shareLabel;
     }
@@ -2272,21 +2272,115 @@
 
   function getBookOriginals(bookEl) {
     if (!bookEl || !bookEl.dataset) return '';
-    return normalizeBookMetaLine(bookEl.dataset.bookOriginals);
+    return normalizeBookOriginals(bookEl.dataset.bookOriginals);
   }
 
-  function getCopiedBookHtmlFromPaste(clipboardData) {
+  function getCopiedBookFromPaste(clipboardData) {
     const internalClipId = clipboardData ? clipboardData.getData(CLIPBOARD_MIME) : '';
     const plainText = clipboardData ? (clipboardData.getData('text/plain') || '').trim() : '';
-    const clipId = internalClipId || (!plainText ? currentClipboardId : '');
-    const clip = clipId ? clipboardPool[clipId] : null;
+    const canFallbackToInternal =
+      !plainText || (!leftPageSinceInternalCopy && !resolveOriginalsHref(plainText));
+    const clipId = internalClipId || (canFallbackToInternal ? currentClipboardId : '');
+    const clip = resolveClipboardForPaste(clipId);
     if (!clip) return null;
-    if (clip.type === 'book' && typeof clip.html === 'string') return clip.html;
+    if (clip.type === 'book' && typeof clip.html === 'string') {
+      return { html: clip.html, clipId, isCut: Boolean(clip.isCut), bookItemIndex: 0 };
+    }
     if (clip.type === 'multi' && Array.isArray(clip.items)) {
-      const bookItem = clip.items.find((it) => it && it.type === 'book' && typeof it.html === 'string');
-      if (bookItem) return bookItem.html;
+      const idx = clip.items.findIndex(
+        (it) => it && it.type === 'book' && typeof it.html === 'string'
+      );
+      if (idx >= 0) {
+        return {
+          html: clip.items[idx].html,
+          clipId,
+          isCut: Boolean(clip.isCut),
+          bookItemIndex: idx,
+        };
+      }
     }
     return null;
+  }
+
+  function consumeCutBookForOriginalsPaste(clipId, targetBookEl, bookItemIndex = 0) {
+    if (!clipId) return false;
+    const clip = resolveClipboardForPaste(clipId);
+    if (!clip || !clip.isCut) return false;
+    const pending =
+      pendingCutState && pendingCutState.clipId === clipId ? pendingCutState : null;
+    const protectedNodes = targetBookEl ? [targetBookEl] : [];
+    let removedAny = false;
+    let removedWasCurrent = false;
+    let removedWasSelected = false;
+
+    const inspectBookTargets = (bookEls) => {
+      for (const el of bookEls) {
+        if (!el) continue;
+        if (el.classList && el.classList.contains('currentbook')) removedWasCurrent = true;
+        if (selectedEls.some((s) => s === el || (el.contains && el.contains(s)))) {
+          removedWasSelected = true;
+        }
+      }
+    };
+
+    if (pending && Array.isArray(pending.targets) && pending.targets.length > 0) {
+      if (clip.type === 'multi' && pending.targets.length > 1) {
+        const bookTarget = pending.targets[bookItemIndex];
+        if (
+          bookTarget &&
+          bookTarget !== targetBookEl &&
+          bookTarget.classList &&
+          bookTarget.classList.contains('book') &&
+          booksContainer.contains(bookTarget) &&
+          canDeleteSingleElement(bookTarget)
+        ) {
+          inspectBookTargets([bookTarget]);
+          const remaining = pending.targets.filter(
+            (el) => el && el !== bookTarget && el.isConnected
+          );
+          removedAny = removeCutSourceElements([bookTarget], protectedNodes);
+          if (remaining.length > 0) {
+            setPendingCutState(clipId, remaining);
+          } else {
+            clearPendingCutState();
+            if (currentClipboardId === clipId) setClipboard(null);
+          }
+        }
+      } else {
+        const removableBooks = pending.targets.filter(
+          (el) =>
+            el &&
+            el !== targetBookEl &&
+            el.classList &&
+            el.classList.contains('book') &&
+            booksContainer.contains(el) &&
+            canDeleteSingleElement(el)
+        );
+        if (removableBooks.length > 0) {
+          inspectBookTargets(removableBooks);
+          clearPendingCutState();
+          removedAny = removeCutSourceElements(removableBooks, protectedNodes);
+          if (currentClipboardId === clipId) setClipboard(null);
+        } else {
+          clearPendingCutState();
+          if (currentClipboardId === clipId) setClipboard(null);
+        }
+      }
+    } else {
+      consumeCutClipboard(clipId, clip, protectedNodes);
+    }
+
+    if (removedAny) {
+      if (removedWasSelected) {
+        setSelected(null);
+      }
+      if (removedWasCurrent && targetBookEl && booksContainer.contains(targetBookEl)) {
+        setCurrentBook(targetBookEl);
+      } else if (removedWasCurrent) {
+        ensureCurrentElement();
+      }
+    }
+    return removedAny;
   }
 
   function getBookStatus(bookEl) {
@@ -3163,7 +3257,7 @@
     pendingShareImportRunning = true;
     try {
       let sharesToImport = [];
-      let targetMode = 'group';
+      let targetMode = 'book';
       if (pendingImportShareId) {
         const shareId = pendingImportShareId;
         targetMode = pendingImportMode;

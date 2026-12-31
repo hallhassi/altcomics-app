@@ -31,7 +31,7 @@
 
     const indexLink = document.createElement('a');
     indexLink.className = 'indexlink';
-    indexLink.href = isDevHost ? './?home' : './';
+    indexLink.href = './';
     indexLink.textContent = 'index';
 
     const archivesBtn = createDivButton('archivesbutton', 'archive', { 'aria-pressed': 'false' });
@@ -275,6 +275,23 @@
     statsSectionHeader.append(statsSectionTitle, r2Stats);
     statsSection.append(statsSectionHeader, systemStatsBody);
 
+    const trafficSection = document.createElement('section');
+    trafficSection.className = 'system-section system-traffic';
+
+    const trafficSectionHeader = document.createElement('div');
+    trafficSectionHeader.className = 'system-section-header system-traffic-header';
+
+    const trafficSectionTitle = document.createElement('div');
+    trafficSectionTitle.className = 'system-section-title';
+    trafficSectionTitle.textContent = 'traffic';
+
+    const trafficRefreshBtn = createDivButton('traffic-refresh', 'refresh');
+    const systemTrafficBody = document.createElement('div');
+    systemTrafficBody.className = 'system-traffic-body';
+
+    trafficSectionHeader.append(trafficSectionTitle, trafficRefreshBtn);
+    trafficSection.append(trafficSectionHeader, systemTrafficBody);
+
     const sharesSection = document.createElement('section');
     sharesSection.className = 'system-section system-shares';
 
@@ -285,15 +302,7 @@
     sharesSectionTitle.className = 'system-section-title';
     sharesSectionTitle.textContent = 'shares';
 
-    const sharesHeader = document.createElement('div');
-    sharesHeader.className = 'shares-header';
-
-    const importAllSharesGroupsBtn = createDivButton('', 'import all as groups');
-    importAllSharesGroupsBtn.disabled = true;
-    const importAllSharesBooksBtn = createDivButton('', 'import all as books');
-    importAllSharesBooksBtn.disabled = true;
-    sharesHeader.append(importAllSharesGroupsBtn, importAllSharesBooksBtn);
-    sharesSectionHeader.append(sharesSectionTitle, sharesHeader);
+    sharesSectionHeader.append(sharesSectionTitle);
 
     const sharesUrlForm = document.createElement('form');
     sharesUrlForm.className = 'shares-url-form';
@@ -306,9 +315,8 @@
     sharesUrlInput.autocomplete = 'off';
     sharesUrlInput.setAttribute('aria-label', 'Share link or ID');
 
-    const importUrlAsGroupBtn = createDivButton('', 'import as group');
-    const importUrlAsBookBtn = createDivButton('', 'import as book');
-    sharesUrlForm.append(sharesUrlInput, importUrlAsGroupBtn, importUrlAsBookBtn);
+    const restoreShareUrlBtn = createDivButton('', 'restore');
+    sharesUrlForm.append(sharesUrlInput, restoreShareUrlBtn);
 
     const sharesStatus = document.createElement('div');
     sharesStatus.className = 'shares-status';
@@ -338,7 +346,7 @@
     backupsList.className = 'backups-list';
     backupsSection.append(backupsSectionHeader, backupsList);
 
-    systemContainer.append(systemHeader, statsSection, sharesSection, backupsSection);
+    systemContainer.append(systemHeader, statsSection, trafficSection, sharesSection, backupsSection);
 
     const archiveReaderContainer = document.createElement('div');
     archiveReaderContainer.className = 'archive-reader';
@@ -415,6 +423,8 @@
       classesBody,
       r2Stats,
       systemStatsBody,
+      trafficRefreshBtn,
+      systemTrafficBody,
       topLeftBar,
       topLeftRow,
       topRightRow,
@@ -433,13 +443,9 @@
       backupsHeader,
       saveBackupNowBtn,
       backupsList,
-      sharesHeader,
-      importAllSharesGroupsBtn,
-      importAllSharesBooksBtn,
       sharesUrlForm,
       sharesUrlInput,
-      importUrlAsGroupBtn,
-      importUrlAsBookBtn,
+      restoreShareUrlBtn,
       sharesStatus,
       sharesList,
     };

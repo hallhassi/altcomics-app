@@ -32,6 +32,12 @@ service cloud.firestore {
       return id is string && id.size() >= 12 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidDayId(id) {
+      return id is string
+        && id.size() == 10
+        && id.matches('^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -131,6 +137,18 @@ service cloud.firestore {
         && data.bookHtml is string && data.bookHtml.size() <= 400000
         && data.classesCss is string && data.classesCss.size() <= 50000
         && isValidColorScheme(data.colorScheme)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: IndexTrafficDay (synced with firebase-blueprint.json)
+    function isValidIndexTrafficDay(data, dayId) {
+      return data.keys().hasAll(['day', 'views', 'uniques', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['day', 'views', 'uniques', 'createdAt', 'updatedAt'])
+        && isValidDayId(data.day)
+        && data.day == dayId
+        && data.views is int && data.views >= 1 && data.views <= 10000000
+        && data.uniques is int && data.uniques >= 0 && data.uniques <= data.views
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -332,6 +350,35 @@ service cloud.firestore {
       allow delete: if isAllowedOwner()
         && isValidShareId(shareId)
         && existing().ownerId == request.auth.uid;
+    }
+
+    // Privacy-preserving daily aggregate traffic counters for the public index page
+    match /indexTraffic/{dayId} {
+      allow get: if isAllowedOwner() && isValidDayId(dayId);
+      allow list: if isAllowedOwner() && request.query.limit <= 90;
+
+      allow create: if isValidDayId(dayId)
+        && isValidIndexTrafficDay(incoming(), dayId)
+        && incoming().views == 1
+        && (incoming().uniques == 0 || incoming().uniques == 1)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidDayId(dayId)
+        && isValidIndexTrafficDay(incoming(), dayId)
+        && incoming().day == existing().day
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['views', 'uniques', 'updatedAt'])
+        )
+        && incoming().views == existing().views + 1
+        && (
+          incoming().uniques == existing().uniques
+          || incoming().uniques == existing().uniques + 1
+        );
+
+      allow delete: if isAllowedOwner() && isValidDayId(dayId);
     }
   }
 }
