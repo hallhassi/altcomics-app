@@ -27,6 +27,7 @@
       getVisibleBooks,
       flushBookMetaInputs,
       buildFlattenedBookElement,
+      buildFlattenedBookFromPages,
       parseYYMMDDWindow,
       getBookTitle,
       getBookStatus,
@@ -98,27 +99,113 @@
     let sharesBusy = false;
     let loadedSharesCache = [];
 
+    function hasBookExportablePages(bookEl) {
+      if (!bookEl || !booksContainer.contains(bookEl)) return false;
+      const realSigs = getRealSignatures(bookEl).filter(
+        (s) => !s.classList.contains('pending-new-sig')
+      );
+      if (realSigs.some((s) => getRealPages(s).length > 0)) return true;
+      return Boolean(bookEl.querySelector(':scope > .page:not(.ghost)'));
+    }
+
+    function collectPagesForExportElements(items) {
+      const pages = [];
+      const seen = new Set();
+      const addPage = (p) => {
+        if (
+          p &&
+          p.classList &&
+          p.classList.contains('page') &&
+          !p.classList.contains('ghost') &&
+          booksContainer.contains(p) &&
+          !seen.has(p)
+        ) {
+          seen.add(p);
+          pages.push(p);
+        }
+      };
+      for (const el of items || []) {
+        if (!el || !booksContainer.contains(el)) continue;
+        if (el.classList.contains('book')) {
+          const realSigs = getRealSignatures(el).filter(
+            (s) => !s.classList.contains('pending-new-sig')
+          );
+          if (realSigs.length > 0) {
+            for (const sig of realSigs) {
+              for (const p of getRealPages(sig)) addPage(p);
+            }
+          } else {
+            el.querySelectorAll(':scope > .page:not(.ghost)').forEach(addPage);
+          }
+        } else if (
+          el.classList.contains('signature') &&
+          !el.classList.contains('newsignature') &&
+          !el.classList.contains('pending-new-sig')
+        ) {
+          for (const p of getRealPages(el)) addPage(p);
+        } else if (el.classList.contains('page') && !el.classList.contains('ghost')) {
+          addPage(el);
+        } else if (el.tagName === 'IMG' || (el.matches && el.matches(INPUT_SELECTOR))) {
+          const hostPage = el.closest('.page:not(.ghost)');
+          if (hostPage) addPage(hostPage);
+        }
+      }
+      return pages;
+    }
+
     function getShareTarget() {
       const readerBook =
         typeof getActiveArchiveReaderBook === 'function' ? getActiveArchiveReaderBook() : null;
-      if (readerBook && booksContainer.contains(readerBook)) {
-        const realSigs = getRealSignatures(readerBook).filter(
-          (s) => !s.classList.contains('pending-new-sig')
-        );
-        if (realSigs.length > 0) return { kind: 'book', bookEl: readerBook };
+      if (readerBook && hasBookExportablePages(readerBook)) {
+        return { kind: 'book', bookEl: readerBook };
+      }
+
+      const selectedInBooks = getSelectedElementsInDomOrder().filter((el) => {
+        if (!el || !booksContainer.contains(el)) return false;
+        if (el.classList.contains('book')) return hasBookExportablePages(el);
+        if (
+          el.classList.contains('signature') &&
+          !el.classList.contains('newsignature') &&
+          !el.classList.contains('pending-new-sig')
+        ) {
+          return getRealPages(el).length > 0;
+        }
+        if (el.classList.contains('page') && !el.classList.contains('ghost')) return true;
+        if (
+          (el.tagName === 'IMG' || (el.matches && el.matches(INPUT_SELECTOR))) &&
+          el.closest('.page:not(.ghost)')
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      if (selectedInBooks.length > 0) {
+        if (selectedInBooks.length === 1) {
+          const only = selectedInBooks[0];
+          if (only.classList.contains('book')) {
+            return { kind: 'book', bookEl: only };
+          }
+          if (only.classList.contains('signature')) {
+            return { kind: 'signature', sigEl: only };
+          }
+        }
+        const pages = collectPagesForExportElements(selectedInBooks);
+        if (pages.length > 0) {
+          const ownerBooks = [];
+          const seenBooks = new Set();
+          for (const p of pages) {
+            const b = p.closest('.book');
+            if (b && !seenBooks.has(b)) {
+              seenBooks.add(b);
+              ownerBooks.push(b);
+            }
+          }
+          return { kind: 'selection', pages, items: selectedInBooks, ownerBooks };
+        }
       }
 
       if (isSigMode()) {
-        for (const el of getSelectedElementsInDomOrder()) {
-          if (
-            el.classList.contains('signature') &&
-            !el.classList.contains('newsignature') &&
-            !el.classList.contains('pending-new-sig') &&
-            booksContainer.contains(el)
-          ) {
-            return { kind: 'signature', sigEl: el };
-          }
-        }
         const curBookInLayout = getCurrentBook();
         if (curBookInLayout) {
           const curItem = getCurrentGroupItem(curBookInLayout);
@@ -127,7 +214,8 @@
             curItem.classList.contains('signature') &&
             !curItem.classList.contains('ungrouped') &&
             !curItem.classList.contains('newsignature') &&
-            !curItem.classList.contains('pending-new-sig')
+            !curItem.classList.contains('pending-new-sig') &&
+            getRealPages(curItem).length > 0
           ) {
             return { kind: 'signature', sigEl: curItem };
           }
@@ -136,32 +224,17 @@
             curSig &&
             !curSig.classList.contains('ungrouped') &&
             !curSig.classList.contains('newsignature') &&
-            !curSig.classList.contains('pending-new-sig')
+            !curSig.classList.contains('pending-new-sig') &&
+            getRealPages(curSig).length > 0
           ) {
             return { kind: 'signature', sigEl: curSig };
           }
         }
       }
 
-      for (const el of getSelectedElementsInDomOrder()) {
-        if (
-          el.classList.contains('signature') &&
-          !el.classList.contains('newsignature') &&
-          !el.classList.contains('pending-new-sig') &&
-          booksContainer.contains(el)
-        ) {
-          return { kind: 'signature', sigEl: el };
-        }
-        if (el.classList.contains('book') && booksContainer.contains(el)) {
-          const realSigs = getRealSignatures(el).filter((s) => !s.classList.contains('pending-new-sig'));
-          if (realSigs.length > 0) return { kind: 'book', bookEl: el };
-        }
-      }
-
       const curBook = getCurrentBook();
-      if (curBook) {
-        const realSigs = getRealSignatures(curBook).filter((s) => !s.classList.contains('pending-new-sig'));
-        if (realSigs.length > 0) return { kind: 'book', bookEl: curBook };
+      if (curBook && hasBookExportablePages(curBook)) {
+        return { kind: 'book', bookEl: curBook };
       }
       return null;
     }
@@ -805,8 +878,8 @@
         shareBtn.textContent = '...';
 
         try {
-          let sourceEl;
-          let bookClone;
+          let sourceEl = null;
+          let bookClone = null;
           if (target.kind === 'book') {
             sourceEl = target.bookEl;
             flushBookMetaInputs(sourceEl);
@@ -831,7 +904,7 @@
             if (isPerm) {
               bookClone.dataset.bookPermanent = '1';
             }
-          } else {
+          } else if (target.kind === 'signature') {
             sourceEl = target.sigEl;
             await storage.uploadLocalImagesInRoot(sourceEl);
             bookClone = cloneCleanElement(sourceEl);
@@ -874,28 +947,59 @@
             bookClone.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
               delete el.dataset.filenameLabel;
             });
+          } else {
+            const ownerBooks = target.ownerBooks || [];
+            for (const b of ownerBooks) {
+              flushBookMetaInputs(b);
+            }
+            for (const p of target.pages || []) {
+              await storage.uploadLocalImagesInRoot(p);
+            }
+            bookClone = buildFlattenedBookFromPages(target.pages || [], { forPublish: true });
+            if (!bookClone) return;
           }
 
-          const ownerBook = sourceEl.classList.contains('book') ? sourceEl : sourceEl.closest('.book');
-          const bookTitleText = ownerBook ? getBookTitle(ownerBook) : '';
-          const firstInput = sourceEl.querySelector(INPUT_SELECTOR);
-          const rawTitle = firstInput ? (firstInput.textContent || '').trim() : '';
-          const title = (
-            target.kind === 'signature'
-              ? rawTitle || (bookTitleText ? `${bookTitleText} group` : 'Shared Group')
-              : bookTitleText || rawTitle || 'Untitled Book'
-          ).slice(0, 120);
+          let title;
+          let classesCssRoot;
+          if (target.kind === 'selection') {
+            const ownerBooks = target.ownerBooks || [];
+            const firstInput = (target.pages || []).reduce(
+              (found, p) => found || p.querySelector(INPUT_SELECTOR),
+              null
+            );
+            const rawTitle = firstInput ? (firstInput.textContent || '').trim() : '';
+            const ownerTitles = ownerBooks.map((b) => getBookTitle(b)).filter(Boolean);
+            title = (
+              ownerTitles.length > 1
+                ? ownerTitles.join(' + ')
+                : rawTitle || (ownerTitles[0] ? `${ownerTitles[0]} selection` : 'Shared Selection')
+            ).slice(0, 120);
+            classesCssRoot = bookClone;
+          } else {
+            const ownerBook = sourceEl.classList.contains('book') ? sourceEl : sourceEl.closest('.book');
+            const bookTitleText = ownerBook ? getBookTitle(ownerBook) : '';
+            const firstInput = sourceEl.querySelector(INPUT_SELECTOR);
+            const rawTitle = firstInput ? (firstInput.textContent || '').trim() : '';
+            title = (
+              target.kind === 'signature'
+                ? rawTitle || (bookTitleText ? `${bookTitleText} group` : 'Shared Group')
+                : bookTitleText || rawTitle || 'Untitled Book'
+            ).slice(0, 120);
+            classesCssRoot = ownerBook || bookClone;
+          }
 
           const shareId = await cloud.publishShare({
-            shareId: sourceEl.dataset.shareId || null,
+            shareId: sourceEl ? sourceEl.dataset.shareId || null : null,
             title,
             bookHtml: bookClone.outerHTML,
-            classesCss: getPublishedClassesCss(ownerBook || null),
+            classesCss: getPublishedClassesCss(classesCssRoot),
             colorScheme: colorSchemeMeta.content,
           });
 
-          sourceEl.dataset.shareId = shareId;
-          replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
+          if (sourceEl) {
+            sourceEl.dataset.shareId = shareId;
+            replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
+          }
 
           const shareUrl = `${window.location.origin}${window.location.pathname}?share=${shareId}`;
           shareBtn.title = shareUrl;
@@ -905,21 +1009,34 @@
             }
           } catch (_) {}
 
+          const getShareLabel = (t) =>
+            t && t.kind === 'signature'
+              ? 'Share group'
+              : t && t.kind === 'selection'
+                ? 'Share selection'
+                : 'Share';
+
           setButtonIcon(shareBtn, 'check');
           shareBtn.setAttribute('aria-label', 'Share link copied');
           setTimeout(() => {
             if (shareBusy) return;
-            const nextTarget = getShareTarget();
-            const label = nextTarget && nextTarget.kind === 'signature' ? 'Share group' : 'Share';
+            const label = getShareLabel(getShareTarget());
             setButtonIcon(shareBtn, 'share');
             shareBtn.setAttribute('aria-label', label);
+            shareBtn.title = label;
           }, 1800);
         } catch (err) {
           console.error('Share failed:', err);
           const nextTarget = getShareTarget();
-          const label = nextTarget && nextTarget.kind === 'signature' ? 'Share group' : 'Share';
+          const label =
+            nextTarget && nextTarget.kind === 'signature'
+              ? 'Share group'
+              : nextTarget && nextTarget.kind === 'selection'
+                ? 'Share selection'
+                : 'Share';
           setButtonIcon(shareBtn, 'share');
           shareBtn.setAttribute('aria-label', label);
+          shareBtn.title = label;
         } finally {
           shareBtn.disabled = false;
           shareBusy = false;

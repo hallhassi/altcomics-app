@@ -596,6 +596,7 @@
     getVisibleBooks: () => getVisibleBooks(),
     flushBookMetaInputs: (b) => flushBookMetaInputs(b),
     buildFlattenedBookElement: (b, opts) => buildFlattenedBookElement(b, opts),
+    buildFlattenedBookFromPages: (pages, opts) => buildFlattenedBookFromPages(pages, opts),
     parseYYMMDDWindow: (title) => parseYYMMDDWindow(title),
     getBookTitle: (b) => getBookTitle(b),
     getBookStatus: (b) => getBookStatus(b),
@@ -940,11 +941,26 @@
     const isEditingClass = Boolean(getActiveEditableClass());
     document.body.classList.toggle('editing-class', isEditingClass);
     emptyTrashBtn.disabled = isEmptyTrashBusy() || trashContainer.querySelector(':scope > img') === null;
+    const exportTarget = !isShareBusy() || !pdfExporting ? getShareTarget() : null;
     if (!isShareBusy()) {
-      const shareTarget = getShareTarget();
-      const shareLabel = shareTarget && shareTarget.kind === 'signature' ? 'Share group' : 'Share';
+      const shareLabel =
+        exportTarget && exportTarget.kind === 'signature'
+          ? 'Share group'
+          : exportTarget && exportTarget.kind === 'selection'
+            ? 'Share selection'
+            : 'Share';
       shareBtn.setAttribute('aria-label', shareLabel);
       shareBtn.title = shareLabel;
+    }
+    if (!pdfExporting) {
+      const pdfLabel =
+        exportTarget && exportTarget.kind === 'signature'
+          ? 'Save group to PDF'
+          : exportTarget && exportTarget.kind === 'selection'
+            ? 'Save selection to PDF'
+            : 'Save to PDF';
+      pdfBtn.setAttribute('aria-label', pdfLabel);
+      pdfBtn.title = pdfLabel;
     }
     syncSpreadToggleUI();
   }
@@ -5166,6 +5182,153 @@
     }
   }
 
+  function cloneCleanedPageForExport(p, { stripSignatureMarkers = false } = {}) {
+    const clone = p.cloneNode(true);
+    clone.querySelectorAll('.blank-page-ui').forEach((n) => n.remove());
+    clone.classList.remove(
+      'selected',
+      'preselected',
+      'writeable',
+      'droppable',
+      'moving',
+      'currentspread',
+      'currentpage',
+      'currentsubpage',
+      'class-match-highlight'
+    );
+    clone.removeAttribute('draggable');
+    delete clone.dataset.bookFirst;
+    delete clone.dataset.bookCol;
+    delete clone.dataset.bookForceCol;
+    delete clone.dataset.bookSide;
+    delete clone.dataset.bookEdge;
+    delete clone.dataset.bookCover;
+    delete clone.dataset.spreadPos;
+    if (stripSignatureMarkers) {
+      delete clone.dataset.signatureStart;
+      delete clone.dataset.signatureStartSpread;
+      delete clone.dataset.signatureClass;
+    }
+    stripTransientClasses(clone);
+    migrateLegacyPageNumbers(clone);
+    clone.querySelectorAll('.selected, .writeable, .currentsubpage').forEach((el) => {
+      el.classList.remove('selected', 'writeable', 'currentsubpage');
+    });
+    clone.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
+      el.contentEditable = 'false';
+    });
+    clone.querySelectorAll('img').forEach((img) => {
+      img.draggable = false;
+    });
+    return clone;
+  }
+
+  function prepareExportedBookForPublish(flatBook) {
+    migrateLegacyPageNumbers(flatBook);
+    flatBook.querySelectorAll('img').forEach((img) => {
+      if (img.dataset.r2Url) {
+        const isSpread =
+          img.classList.contains('spread-left') || img.classList.contains('spread-right');
+        img.setAttribute(
+          'src',
+          storage.getPublishedDisplayUrl(img.dataset.r2Url, { spread: isSpread })
+        );
+      } else if (img.dataset.extFull || img.dataset.extThumb) {
+        img.setAttribute('src', img.dataset.extFull || img.dataset.extThumb);
+      }
+      delete img.dataset.imgId;
+      delete img.dataset.r2Key;
+      delete img.dataset.r2RawFallback;
+      delete img.dataset.extThumb;
+      delete img.dataset.extFull;
+      delete img.dataset.extSource;
+      delete img.dataset.extFallbackTried;
+      delete img.dataset.filename;
+      img.removeAttribute('draggable');
+    });
+    flatBook.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
+      delete el.dataset.filenameLabel;
+    });
+  }
+
+  function buildFlattenedBookFromPages(
+    rawPages,
+    { forPublish = false, wrapInSignature = false } = {}
+  ) {
+    const pages = [];
+    const seen = new Set();
+    for (const p of rawPages || []) {
+      if (
+        p &&
+        p.classList &&
+        p.classList.contains('page') &&
+        !p.classList.contains('ghost') &&
+        !seen.has(p)
+      ) {
+        seen.add(p);
+        pages.push(p);
+      }
+    }
+    if (pages.length === 0) return null;
+
+    const ownerBooks = [];
+    const ownerBookSet = new Set();
+    for (const p of pages) {
+      const b = p.closest('.book');
+      if (b && !ownerBookSet.has(b)) {
+        ownerBookSet.add(b);
+        ownerBooks.push(b);
+      }
+    }
+    const singleOwnerBook = ownerBooks.length === 1 ? ownerBooks[0] : null;
+    const bookCustomClasses = singleOwnerBook
+      ? getCustomClasses(singleOwnerBook, BOOK_SYSTEM_CLASSES)
+      : [];
+
+    const builtPages = [];
+    for (const p of pages) {
+      const clone = cloneCleanedPageForExport(p, { stripSignatureMarkers: true });
+      const sigEl = p.closest('.signature');
+      if (
+        sigEl &&
+        !sigEl.classList.contains('newsignature') &&
+        !sigEl.classList.contains('pending-new-sig')
+      ) {
+        const sigCustomClasses = getCustomClasses(sigEl, SIGNATURE_SYSTEM_CLASSES);
+        applySignatureClassesToPage(clone, sigCustomClasses);
+      }
+      if (!singleOwnerBook) {
+        const ownerBook = p.closest('.book');
+        if (ownerBook) {
+          const pageBookCustomClasses = getCustomClasses(ownerBook, BOOK_SYSTEM_CLASSES);
+          applySignatureClassesToPage(clone, pageBookCustomClasses);
+        }
+      }
+      builtPages.push(clone);
+    }
+
+    const flatBook = document.createElement('div');
+    flatBook.className = ['book', 'currentbook', ...bookCustomClasses].join(' ');
+    if (wrapInSignature) {
+      const sigEl = document.createElement('div');
+      sigEl.className = [
+        'signature',
+        ...(hasLeadingSpread(builtPages) ? ['start-spread'] : []),
+      ].join(' ');
+      sigEl.append(...builtPages);
+      flatBook.appendChild(sigEl);
+    } else {
+      flatBook.append(...builtPages);
+    }
+    syncBookPageLayout(flatBook);
+
+    if (forPublish) {
+      prepareExportedBookForPublish(flatBook);
+    }
+
+    return flatBook;
+  }
+
   function buildFlattenedBookElement(
     bookEl,
     { includeSignatureMarkers = false, forPublish = false, flattenGroups = false } = {}
@@ -5177,46 +5340,8 @@
     const builtSigs = [];
     const builtFlatPages = [];
 
-    const cloneCleanedPage = (p) => {
-      const clone = p.cloneNode(true);
-      clone.querySelectorAll('.blank-page-ui').forEach((n) => n.remove());
-      clone.classList.remove(
-        'selected',
-        'preselected',
-        'writeable',
-        'droppable',
-        'moving',
-        'currentspread',
-        'currentpage',
-        'currentsubpage',
-        'class-match-highlight'
-      );
-      clone.removeAttribute('draggable');
-      delete clone.dataset.bookFirst;
-      delete clone.dataset.bookCol;
-      delete clone.dataset.bookForceCol;
-      delete clone.dataset.bookSide;
-      delete clone.dataset.bookEdge;
-      delete clone.dataset.bookCover;
-      delete clone.dataset.spreadPos;
-      if (flattenGroups) {
-        delete clone.dataset.signatureStart;
-        delete clone.dataset.signatureStartSpread;
-        delete clone.dataset.signatureClass;
-      }
-      stripTransientClasses(clone);
-      migrateLegacyPageNumbers(clone);
-      clone.querySelectorAll('.selected, .writeable, .currentsubpage').forEach((el) => {
-        el.classList.remove('selected', 'writeable', 'currentsubpage');
-      });
-      clone.querySelectorAll(INPUT_SELECTOR).forEach((el) => {
-        el.contentEditable = 'false';
-      });
-      clone.querySelectorAll('img').forEach((img) => {
-        img.draggable = false;
-      });
-      return clone;
-    };
+    const cloneCleanedPage = (p) =>
+      cloneCleanedPageForExport(p, { stripSignatureMarkers: flattenGroups });
 
     if (realSigs.length > 0) {
       realSigs.forEach((sigEl) => {
@@ -12357,37 +12482,64 @@
     let pages = [];
     let tempWrapper = null;
 
-    const selectedSig =
-      isBookMode() &&
-      selectedEl &&
-      selectedEl.classList.contains('signature') &&
-      !selectedEl.classList.contains('newsignature') &&
-      !selectedEl.classList.contains('pending-new-sig')
-        ? selectedEl
-        : null;
+    const mountOffscreenPdfPages = (rawPages) => {
+      const chunks = [];
+      for (const p of rawPages) {
+        const ownerBook = p.closest('.book') || null;
+        const last = chunks[chunks.length - 1];
+        if (last && last.ownerBook === ownerBook) {
+          last.pages.push(p);
+        } else {
+          chunks.push({ ownerBook, pages: [p] });
+        }
+      }
+      if (chunks.length === 0) return [];
+      tempWrapper = document.createElement('div');
+      tempWrapper.style.cssText =
+        'position:fixed;left:-99999px;top:0;width:800px;--book-col-width:800px;--layout-page-width:400px;visibility:hidden;pointer-events:none;';
+      for (const chunk of chunks) {
+        const clonedBook = buildFlattenedBookFromPages(chunk.pages, {
+          forPublish: false,
+          wrapInSignature: true,
+        });
+        if (clonedBook) tempWrapper.appendChild(clonedBook);
+      }
+      document.body.appendChild(tempWrapper);
+      return Array.from(tempWrapper.querySelectorAll('.page:not(.ghost)'));
+    };
 
     if (isArchiveReaderOpen() && archiveReaderBooks) {
       pages = Array.from(archiveReaderBooks.querySelectorAll('.page:not(.ghost)'));
-    } else if (selectedSig) {
-      pages = getRealPages(selectedSig);
+    } else if (isSharePreview) {
+      const curBook = getCurrentBook();
+      if (curBook) {
+        pages = Array.from(curBook.querySelectorAll('.page:not(.ghost)'));
+      }
     } else {
-      const selectedBook = getSelectedElementsInDomOrder().find((el) =>
-        el.classList.contains('book')
-      );
-      const bookEl = selectedBook || getCurrentBook();
-      if (!bookEl) return;
+      const target = getShareTarget();
+      if (!target) return;
 
-      if (arePagesInView() && bookEl === getCurrentBook()) {
-        pages = getBookPages(bookEl);
+      let targetPages = [];
+      if (target.kind === 'selection') {
+        targetPages = target.pages || [];
+      } else if (target.kind === 'signature' && target.sigEl) {
+        targetPages = getRealPages(target.sigEl);
+      } else if (target.kind === 'book' && target.bookEl) {
+        targetPages = getBookPages(target.bookEl);
+      }
+
+      if (targetPages.length === 0) return;
+
+      const curBook = getCurrentBook();
+      const allInLiveCurrentBook =
+        arePagesInView() &&
+        Boolean(curBook) &&
+        targetPages.every((p) => curBook.contains(p));
+
+      if (allInLiveCurrentBook) {
+        pages = targetPages;
       } else {
-        const flatBook = buildFlattenedBookElement(bookEl);
-        if (!flatBook) return;
-        tempWrapper = document.createElement('div');
-        tempWrapper.style.cssText =
-          'position:fixed;left:-99999px;top:0;width:800px;visibility:hidden;pointer-events:none;';
-        tempWrapper.appendChild(flatBook);
-        document.body.appendChild(tempWrapper);
-        pages = getRealPages(flatBook);
+        pages = mountOffscreenPdfPages(targetPages);
       }
     }
 

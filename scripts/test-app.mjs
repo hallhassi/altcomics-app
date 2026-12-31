@@ -468,3 +468,54 @@ test('index.html inline scripts and worker/index.js parse without syntax errors'
   assert.ok(workerSrc.includes("url.pathname === '/site-notice'"), 'worker should expose POST /site-notice');
   assert.ok(workerSrc.includes('timedNoticeHtml'), 'worker should return timedNoticeHtml in /site-index');
 });
+
+test('pdf.js: CSS filter parsing, canvas length scaling, threshold split, and pixel fallback', () => {
+  const src = readFile('public/pdf.js');
+  const sandbox = {
+    window: { BookApp: {} },
+    Set,
+    Map,
+    RegExp,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Uint8Array,
+    TextEncoder,
+    console,
+  };
+  vm.runInNewContext(src, sandbox, { filename: 'public/pdf.js' });
+  const f = sandbox.window.BookApp.pdfFilterUtils;
+  assert.ok(f, 'pdfFilterUtils should be exported');
+
+  const parsed = f.parseCssFilterFunctions(
+    'contrast(1.5) blur(3px) drop-shadow(rgba(0, 0, 0, 0.5) 2px 4px 6px)'
+  );
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0].name, 'contrast');
+  assert.equal(parsed[1].name, 'blur');
+  assert.equal(parsed[2].name, 'drop-shadow');
+
+  assert.equal(
+    f.scaleCssFilterForCanvas('grayscale(1) blur(2px) drop-shadow(rgb(0, 0, 0) 2px 4px 6px)', 4, 6),
+    'grayscale(1) blur(10px) drop-shadow(rgb(0, 0, 0) 8px 24px 30px)'
+  );
+
+  const split = f.splitFilterAroundThreshold('contrast(2) url("#svg-threshold-140") invert(1)');
+  assert.equal(split.hasThresholdUrl, true);
+  assert.equal(split.thresholdVal, 140);
+  assert.equal(split.beforeFilter, 'contrast(2)');
+  assert.equal(split.afterFilter, 'invert(1)');
+
+  const imgData = { data: new Uint8ClampedArray([200, 100, 50, 255]) };
+  f.applyPixelFiltersToImageData(imgData, 'invert(1)');
+  assert.deepEqual(Array.from(imgData.data), [55, 155, 205, 255]);
+
+  const grayData = { data: new Uint8ClampedArray([255, 0, 0, 255]) };
+  f.applyPixelFiltersToImageData(grayData, 'grayscale(100%)');
+  assert.equal(grayData.data[0], grayData.data[1]);
+  assert.equal(grayData.data[1], grayData.data[2]);
+  assert.equal(grayData.data[0], 54);
+});

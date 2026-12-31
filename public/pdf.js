@@ -254,13 +254,333 @@
     ctx.restore();
   }
 
+  function parseCssFilterFunctions(filterStr) {
+    const raw = String(filterStr || '').trim();
+    if (!raw || raw.toLowerCase() === 'none') return [];
+    const out = [];
+    let i = 0;
+    const len = raw.length;
+    while (i < len) {
+      while (i < len && /\s/.test(raw[i])) i++;
+      if (i >= len) break;
+      const start = i;
+      while (i < len && /[a-zA-Z0-9_-]/.test(raw[i])) i++;
+      const name = raw.slice(start, i).toLowerCase();
+      if (!name || i >= len || raw[i] !== '(') {
+        while (i < len && !/\s/.test(raw[i])) i++;
+        continue;
+      }
+      const argStart = i + 1;
+      let depth = 1;
+      let quote = '';
+      i++;
+      while (i < len && depth > 0) {
+        const ch = raw[i];
+        if (quote) {
+          if (ch === quote && raw[i - 1] !== '\\') quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(') {
+          depth++;
+        } else if (ch === ')') {
+          depth--;
+          if (depth === 0) break;
+        }
+        i++;
+      }
+      const args = raw.slice(argStart, i).trim();
+      if (i < len && raw[i] === ')') i++;
+      out.push({ name, args, raw: raw.slice(start, i) });
+    }
+    return out;
+  }
+
+  function splitFilterArgTokens(str) {
+    const tokens = [];
+    let cur = '';
+    let depth = 0;
+    let quote = '';
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (quote) {
+        cur += ch;
+        if (ch === quote && str[i - 1] !== '\\') quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+      } else if (ch === '(') {
+        depth++;
+        cur += ch;
+      } else if (ch === ')') {
+        if (depth > 0) depth--;
+        cur += ch;
+      } else if (/\s/.test(ch) && depth === 0) {
+        if (cur) {
+          tokens.push(cur);
+          cur = '';
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) tokens.push(cur);
+    return tokens;
+  }
+
+  function scalePxToken(tok, factor) {
+    const m = String(tok || '').match(/^(-?(?:\d+\.?\d*|\.\d+))px$/i);
+    if (!m) return null;
+    const val = parseFloat(m[1]) * factor;
+    const rounded = Math.round(val * 100) / 100;
+    return `${rounded}px`;
+  }
+
+  function scaleCssFilterForCanvas(filterStr, scaleX = 1, scaleY = 1) {
+    const fns = parseCssFilterFunctions(filterStr);
+    if (!fns.length) return '';
+    const scaleAvg = (scaleX + scaleY) / 2;
+    return fns
+      .map((fn) => {
+        if (fn.name === 'blur') {
+          const scaled = scalePxToken(fn.args, scaleAvg);
+          return scaled ? `blur(${scaled})` : fn.raw;
+        }
+        if (fn.name === 'drop-shadow') {
+          const tokens = splitFilterArgTokens(fn.args);
+          let pxIdx = 0;
+          const scaledTokens = tokens.map((tok) => {
+            const isZero = tok === '0';
+            const scaled = isZero
+              ? '0px'
+              : scalePxToken(tok, pxIdx === 0 ? scaleX : pxIdx === 1 ? scaleY : scaleAvg);
+            if (scaled !== null) {
+              pxIdx++;
+              return scaled;
+            }
+            return tok;
+          });
+          return `drop-shadow(${scaledTokens.join(' ')})`;
+        }
+        return fn.raw;
+      })
+      .join(' ');
+  }
+
+  function splitFilterAroundThreshold(filterStr) {
+    const fns = parseCssFilterFunctions(filterStr);
+    let thresholdIdx = -1;
+    let thresholdVal = null;
+    for (let i = 0; i < fns.length; i++) {
+      if (fns[i].name === 'url') {
+        const m = fns[i].args.match(/svg-threshold-(\d+)/i);
+        if (m) {
+          thresholdIdx = i;
+          thresholdVal = Math.max(0, Math.min(256, parseInt(m[1], 10)));
+          break;
+        }
+      }
+    }
+    if (thresholdIdx === -1) {
+      return {
+        hasThresholdUrl: false,
+        thresholdVal: null,
+        beforeFilter: fns.map((f) => f.raw).join(' '),
+        afterFilter: '',
+      };
+    }
+    return {
+      hasThresholdUrl: true,
+      thresholdVal,
+      beforeFilter: fns.slice(0, thresholdIdx).map((f) => f.raw).join(' '),
+      afterFilter: fns.slice(thresholdIdx + 1).map((f) => f.raw).join(' '),
+    };
+  }
+
+  function parseFilterNumericArg(arg, defaultVal = 1) {
+    const s = String(arg || '').trim().toLowerCase();
+    if (!s) return defaultVal;
+    if (s.endsWith('%')) {
+      const n = parseFloat(s);
+      return Number.isFinite(n) ? n / 100 : defaultVal;
+    }
+    const n = parseFloat(s);
+    return Number.isFinite(n) ? n : defaultVal;
+  }
+
+  function parseFilterAngleDeg(arg) {
+    const s = String(arg || '').trim().toLowerCase();
+    if (!s) return 0;
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return 0;
+    if (s.endsWith('rad')) return (n * 180) / Math.PI;
+    if (s.endsWith('turn')) return n * 360;
+    if (s.endsWith('grad')) return n * 0.9;
+    return n;
+  }
+
+  function isFullInvertFilterOnly(filterStr) {
+    const fns = parseCssFilterFunctions(filterStr);
+    if (fns.length !== 1 || fns[0].name !== 'invert') return false;
+    const amt = parseFilterNumericArg(fns[0].args, 1);
+    return Math.abs(amt - 1) < 0.001;
+  }
+
+  function hasSpatialFilter(filterStr) {
+    return parseCssFilterFunctions(filterStr).some(
+      (fn) => fn.name === 'blur' || fn.name === 'drop-shadow'
+    );
+  }
+
+  function applyPixelFiltersToImageData(imgData, filterStr) {
+    const fns = parseCssFilterFunctions(filterStr);
+    if (!fns.length || !imgData || !imgData.data) return;
+    const data = imgData.data;
+    const clamp255 = (v) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
+
+    for (const fn of fns) {
+      if (fn.name === 'brightness') {
+        const b = Math.max(0, parseFilterNumericArg(fn.args, 1));
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] = clamp255(data[i] * b);
+          data[i + 1] = clamp255(data[i + 1] * b);
+          data[i + 2] = clamp255(data[i + 2] * b);
+        }
+      } else if (fn.name === 'contrast') {
+        const c = Math.max(0, parseFilterNumericArg(fn.args, 1));
+        const offset = 127.5 * (1 - c);
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] = clamp255(data[i] * c + offset);
+          data[i + 1] = clamp255(data[i + 1] * c + offset);
+          data[i + 2] = clamp255(data[i + 2] * c + offset);
+        }
+      } else if (fn.name === 'invert') {
+        const a = Math.max(0, Math.min(1, parseFilterNumericArg(fn.args, 1)));
+        const k = 1 - 2 * a;
+        const off = 255 * a;
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] = clamp255(data[i] * k + off);
+          data[i + 1] = clamp255(data[i + 1] * k + off);
+          data[i + 2] = clamp255(data[i + 2] * k + off);
+        }
+      } else if (fn.name === 'grayscale') {
+        const a = Math.max(0, Math.min(1, parseFilterNumericArg(fn.args, 1)));
+        const inv = 1 - a;
+        const m00 = 0.2126 + 0.7874 * inv;
+        const m01 = 0.7152 - 0.7152 * inv;
+        const m02 = 0.0722 - 0.0722 * inv;
+        const m10 = 0.2126 - 0.2126 * inv;
+        const m11 = 0.7152 + 0.2848 * inv;
+        const m12 = 0.0722 - 0.0722 * inv;
+        const m20 = 0.2126 - 0.2126 * inv;
+        const m21 = 0.7152 - 0.7152 * inv;
+        const m22 = 0.0722 + 0.9278 * inv;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          data[i] = clamp255(r * m00 + g * m01 + b * m02);
+          data[i + 1] = clamp255(r * m10 + g * m11 + b * m12);
+          data[i + 2] = clamp255(r * m20 + g * m21 + b * m22);
+        }
+      } else if (fn.name === 'sepia') {
+        const a = Math.max(0, Math.min(1, parseFilterNumericArg(fn.args, 1)));
+        const inv = 1 - a;
+        const m00 = 0.393 + 0.607 * inv;
+        const m01 = 0.769 - 0.769 * inv;
+        const m02 = 0.189 - 0.189 * inv;
+        const m10 = 0.349 - 0.349 * inv;
+        const m11 = 0.686 + 0.314 * inv;
+        const m12 = 0.168 - 0.168 * inv;
+        const m20 = 0.272 - 0.272 * inv;
+        const m21 = 0.534 - 0.534 * inv;
+        const m22 = 0.131 + 0.869 * inv;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          data[i] = clamp255(r * m00 + g * m01 + b * m02);
+          data[i + 1] = clamp255(r * m10 + g * m11 + b * m12);
+          data[i + 2] = clamp255(r * m20 + g * m21 + b * m22);
+        }
+      } else if (fn.name === 'saturate') {
+        const s = Math.max(0, parseFilterNumericArg(fn.args, 1));
+        const m00 = 0.213 + 0.787 * s;
+        const m01 = 0.715 - 0.715 * s;
+        const m02 = 0.072 - 0.072 * s;
+        const m10 = 0.213 - 0.213 * s;
+        const m11 = 0.715 + 0.285 * s;
+        const m12 = 0.072 - 0.072 * s;
+        const m20 = 0.213 - 0.213 * s;
+        const m21 = 0.715 - 0.715 * s;
+        const m22 = 0.072 + 0.928 * s;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          data[i] = clamp255(r * m00 + g * m01 + b * m02);
+          data[i + 1] = clamp255(r * m10 + g * m11 + b * m12);
+          data[i + 2] = clamp255(r * m20 + g * m21 + b * m22);
+        }
+      } else if (fn.name === 'hue-rotate') {
+        const rad = (parseFilterAngleDeg(fn.args) * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const m00 = 0.213 + cos * 0.787 - sin * 0.213;
+        const m01 = 0.715 - cos * 0.715 - sin * 0.715;
+        const m02 = 0.072 - cos * 0.072 + sin * 0.928;
+        const m10 = 0.213 - cos * 0.213 + sin * 0.143;
+        const m11 = 0.715 + cos * 0.285 + sin * 0.14;
+        const m12 = 0.072 - cos * 0.072 - sin * 0.283;
+        const m20 = 0.213 - cos * 0.213 - sin * 0.787;
+        const m21 = 0.715 - cos * 0.715 + sin * 0.715;
+        const m22 = 0.072 + cos * 0.928 + sin * 0.072;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          data[i] = clamp255(r * m00 + g * m01 + b * m02);
+          data[i + 1] = clamp255(r * m10 + g * m11 + b * m12);
+          data[i + 2] = clamp255(r * m20 + g * m21 + b * m22);
+        }
+      } else if (fn.name === 'opacity') {
+        const a = Math.max(0, Math.min(1, parseFilterNumericArg(fn.args, 1)));
+        for (let i = 3; i < data.length; i += 4) {
+          data[i] = clamp255(data[i] * a);
+        }
+      }
+    }
+  }
+
+  function collectFilterChain(el, probeEl = null) {
+    const readNodeFilter = (node, pNode) => {
+      for (const n of [node, pNode]) {
+        if (!n || n.nodeType !== 1) continue;
+        const f = (getComputedStyle(n).filter || '').trim();
+        if (f && f !== 'none') return f;
+      }
+      return '';
+    };
+    const parts = [];
+    let cur = el;
+    let pCur = probeEl;
+    while (cur && cur.nodeType === 1) {
+      const f = readNodeFilter(cur, pCur);
+      if (f) parts.push(f);
+      if (cur.classList && cur.classList.contains('book')) break;
+      cur = cur.parentElement;
+      pCur = pCur && pCur.parentElement ? pCur.parentElement : null;
+    }
+    return parts.join(' ');
+  }
+
   function resolveThresholdValue(el, probeEl) {
     const readNodeThreshold = (node) => {
       if (!node || node.nodeType !== 1) return null;
       const cs = getComputedStyle(node);
-      const f = cs.filter || '';
+      const f = (cs.filter || '').trim();
       const m = f.match(/svg-threshold-(\d+)/i);
       if (m) return Math.max(0, Math.min(256, parseInt(m[1], 10)));
+      if (f && f !== 'none') return null;
       const rawVar = (cs.getPropertyValue('--threshold') || '').trim();
       if (/^-?\d+$/.test(rawVar)) {
         return Math.max(0, Math.min(256, parseInt(rawVar, 10)));
@@ -300,6 +620,8 @@
     isSpreadLeft,
     isSpreadRight,
     opacity,
+    preFilter = '',
+    invertOutput = false,
   }) {
     const sw = drawable.naturalWidth || drawable.width || 0;
     const sh = drawable.naturalHeight || drawable.height || 0;
@@ -358,6 +680,7 @@
     const stripCtx = stripCanvas.getContext('2d', { willReadFrequently: true });
     stripCtx.imageSmoothingEnabled = true;
     stripCtx.imageSmoothingQuality = 'high';
+    const useNativePreFilter = Boolean(preFilter && typeof stripCtx.filter === 'string');
 
     const cutoff255 = (thresholdVal * 255) / 256;
     const alwaysWhite = thresholdVal <= 0;
@@ -367,7 +690,14 @@
     for (let y0 = 0; y0 < bmpH; y0 += PDF_BITMAP_STRIP_H) {
       const stripH = Math.min(PDF_BITMAP_STRIP_H, bmpH - y0);
       stripCtx.clearRect(0, 0, bmpW, stripH);
-      stripCtx.drawImage(drawable, 0, 0, sw, sh, drawX, drawY - y0, drawW, drawH);
+      if (useNativePreFilter) {
+        stripCtx.save();
+        stripCtx.filter = preFilter;
+        stripCtx.drawImage(drawable, 0, 0, sw, sh, drawX, drawY - y0, drawW, drawH);
+        stripCtx.restore();
+      } else {
+        stripCtx.drawImage(drawable, 0, 0, sw, sh, drawX, drawY - y0, drawW, drawH);
+      }
 
       let imgData;
       try {
@@ -375,6 +705,9 @@
       } catch (_) {
         // Cross-origin tainted image; fall back to standard canvas rendering
         return null;
+      }
+      if (preFilter && !useNativePreFilter) {
+        applyPixelFiltersToImageData(imgData, preFilter);
       }
       const data = imgData.data;
 
@@ -397,14 +730,17 @@
               byteVal |= bit;
             } else {
               maskByteVal |= bit;
+              let isWhite = false;
               if (alwaysWhite) {
-                byteVal |= bit;
+                isWhite = true;
               } else if (!alwaysBlack) {
                 const lum =
                   0.2126 * data[pxOff] + 0.7152 * data[pxOff + 1] + 0.0722 * data[pxOff + 2];
-                if (lum >= cutoff255) {
-                  byteVal |= bit;
-                }
+                isWhite = lum >= cutoff255;
+              }
+              if (invertOutput) isWhite = !isWhite;
+              if (isWhite) {
+                byteVal |= bit;
               }
             }
             pxOff += 4;
@@ -743,6 +1079,43 @@
 
     const probe = createLightModeProbe(pageEl);
 
+    const pageAncestorFilter = collectFilterChain(pageEl, probe.probePage);
+
+    const drawToFilteredScratch = (targetCtx, clipX, clipY, clipW, clipH, filterStr, drawFn) => {
+      const rx1 = Math.max(0, Math.floor(clipX));
+      const ry1 = Math.max(0, Math.floor(clipY));
+      const rx2 = Math.min(PDF_CANVAS_W, Math.ceil(clipX + clipW));
+      const ry2 = Math.min(PDF_CANVAS_H, Math.ceil(clipY + clipH));
+      const rw = rx2 - rx1;
+      const rh = ry2 - ry1;
+      if (rw <= 0 || rh <= 0) return;
+
+      const tmp = document.createElement('canvas');
+      tmp.width = rw;
+      tmp.height = rh;
+      const tCtx = tmp.getContext('2d', { willReadFrequently: true });
+      tCtx.save();
+      tCtx.translate(-rx1, -ry1);
+      drawFn(tCtx);
+      tCtx.restore();
+
+      if (typeof targetCtx.filter === 'string') {
+        targetCtx.save();
+        targetCtx.filter = filterStr;
+        targetCtx.drawImage(tmp, rx1, ry1);
+        targetCtx.restore();
+      } else {
+        try {
+          const imgData = tCtx.getImageData(0, 0, rw, rh);
+          applyPixelFiltersToImageData(imgData, filterStr);
+          tCtx.putImageData(imgData, 0, 0);
+        } catch (_) {}
+        targetCtx.drawImage(tmp, rx1, ry1);
+      }
+      tmp.width = 0;
+      tmp.height = 0;
+    };
+
     const renderChild = async (child, probeChild, clipToPage = false) => {
       const r = child.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
@@ -767,6 +1140,8 @@
 
       const opacityRaw = parseFloat(cs.opacity);
       const opacity = Number.isNaN(opacityRaw) ? 1 : Math.max(0, Math.min(1, opacityRaw));
+      const fullFilterRaw = collectFilterChain(child, probeChild);
+      const scaledFullFilter = scaleCssFilterForCanvas(fullFilterRaw, scaleX, scaleY);
 
       if (
         lightStyle.backgroundColor &&
@@ -781,8 +1156,19 @@
           targetCtx.clip();
         }
         targetCtx.globalAlpha = opacity;
-        targetCtx.fillStyle = lightStyle.backgroundColor;
-        targetCtx.fillRect(boxX, boxY, boxW, boxH);
+        if (scaledFullFilter && typeof targetCtx.filter === 'string') {
+          targetCtx.filter = scaledFullFilter;
+          targetCtx.fillStyle = lightStyle.backgroundColor;
+          targetCtx.fillRect(boxX, boxY, boxW, boxH);
+        } else if (scaledFullFilter) {
+          drawToFilteredScratch(targetCtx, boxX, boxY, boxW, boxH, scaledFullFilter, (tCtx) => {
+            tCtx.fillStyle = lightStyle.backgroundColor;
+            tCtx.fillRect(boxX, boxY, boxW, boxH);
+          });
+        } else {
+          targetCtx.fillStyle = lightStyle.backgroundColor;
+          targetCtx.fillRect(boxX, boxY, boxW, boxH);
+        }
         targetCtx.restore();
         canvasDirty = true;
       }
@@ -799,9 +1185,19 @@
         const isSpreadRight = child.classList.contains('spread-right');
         const fit = cs.objectFit || 'cover';
         const objectPos = cs.objectPosition || '50% 50%';
-        const thresholdVal = resolveThresholdValue(child, probeChild);
+        const filterSplit = splitFilterAroundThreshold(fullFilterRaw);
+        const thresholdVal = filterSplit.hasThresholdUrl
+          ? filterSplit.thresholdVal
+          : !fullFilterRaw
+            ? resolveThresholdValue(child, probeChild)
+            : null;
+        const canUse1200Threshold =
+          thresholdVal !== null &&
+          Number.isFinite(thresholdVal) &&
+          !hasSpatialFilter(filterSplit.beforeFilter) &&
+          (!filterSplit.afterFilter || isFullInvertFilterOnly(filterSplit.afterFilter));
 
-        if (thresholdVal !== null && Number.isFinite(thresholdVal)) {
+        if (canUse1200Threshold) {
           const contentXPt = (r.left - pageRect.left + padL) * cssToPtX;
           const contentYPtTop = (r.top - pageRect.top + padT) * cssToPtY;
           const contentWPt = Math.max(0.1, (r.width - padL - padR) * cssToPtX);
@@ -821,6 +1217,8 @@
             isSpreadLeft,
             isSpreadRight,
             opacity,
+            preFilter: filterSplit.beforeFilter,
+            invertOutput: isFullInvertFilterOnly(filterSplit.afterFilter),
           });
           if (bitmapLayer) {
             await flushCanvas();
@@ -837,37 +1235,62 @@
           targetCtx.clip();
         }
         targetCtx.globalAlpha = opacity;
-        if (isSpreadLeft || isSpreadRight) {
-          const halfW = contentW / 2;
-          const halfX = isSpreadRight ? contentX + halfW : contentX;
-          targetCtx.beginPath();
-          targetCtx.rect(halfX, contentY, halfW, contentH);
-          targetCtx.clip();
-          drawImageFitted(
+        const drawImgContent = (drawCtx) => {
+          if (isSpreadLeft || isSpreadRight) {
+            const halfW = contentW / 2;
+            const halfX = isSpreadRight ? contentX + halfW : contentX;
+            drawCtx.save();
+            drawCtx.beginPath();
+            drawCtx.rect(halfX, contentY, halfW, contentH);
+            drawCtx.clip();
+            drawImageFitted(
+              drawCtx,
+              drawable,
+              contentX,
+              contentY,
+              contentW,
+              contentH,
+              fit,
+              objectPos,
+              scaleX,
+              scaleY
+            );
+            drawCtx.restore();
+          } else {
+            drawImageFitted(
+              drawCtx,
+              drawable,
+              contentX,
+              contentY,
+              contentW,
+              contentH,
+              fit,
+              objectPos,
+              scaleX,
+              scaleY
+            );
+          }
+        };
+        const filterHasDropShadow = parseCssFilterFunctions(scaledFullFilter).some(
+          (fn) => fn.name === 'drop-shadow'
+        );
+        if (scaledFullFilter && (filterHasDropShadow || typeof targetCtx.filter !== 'string')) {
+          const clipX = isSpreadRight ? contentX + contentW / 2 : contentX;
+          const clipW = isSpreadLeft || isSpreadRight ? contentW / 2 : contentW;
+          drawToFilteredScratch(
             targetCtx,
-            drawable,
-            contentX,
+            clipX,
             contentY,
-            contentW,
+            clipW,
             contentH,
-            fit,
-            objectPos,
-            scaleX,
-            scaleY
+            scaledFullFilter,
+            drawImgContent
           );
         } else {
-          drawImageFitted(
-            targetCtx,
-            drawable,
-            contentX,
-            contentY,
-            contentW,
-            contentH,
-            fit,
-            objectPos,
-            scaleX,
-            scaleY
-          );
+          if (scaledFullFilter) {
+            targetCtx.filter = scaledFullFilter;
+          }
+          drawImgContent(targetCtx);
         }
         targetCtx.restore();
         canvasDirty = true;
@@ -887,9 +1310,32 @@
           const lineHeight = Number.isNaN(lineHeightRaw)
             ? fontSize * 1.25
             : lineHeightRaw * scaleAvg;
-          targetCtx.font = `${cs.fontStyle || 'normal'} ${cs.fontWeight || '400'} ${fontSize}px ${cs.fontFamily || 'sans-serif'}`;
-          targetCtx.fillStyle = lightStyle.color || '#000000';
-          drawWrappedText(targetCtx, text, contentX, contentY, contentW, lineHeight, cs.textAlign);
+          const fontSpec = `${cs.fontStyle || 'normal'} ${cs.fontWeight || '400'} ${fontSize}px ${cs.fontFamily || 'sans-serif'}`;
+          const fillSpec = lightStyle.color || '#000000';
+          if (scaledFullFilter && typeof targetCtx.filter === 'string') {
+            targetCtx.filter = scaledFullFilter;
+            targetCtx.font = fontSpec;
+            targetCtx.fillStyle = fillSpec;
+            drawWrappedText(targetCtx, text, contentX, contentY, contentW, lineHeight, cs.textAlign);
+          } else if (scaledFullFilter) {
+            drawToFilteredScratch(
+              targetCtx,
+              contentX,
+              contentY,
+              contentW,
+              contentH,
+              scaledFullFilter,
+              (tCtx) => {
+                tCtx.font = fontSpec;
+                tCtx.fillStyle = fillSpec;
+                drawWrappedText(tCtx, text, contentX, contentY, contentW, lineHeight, cs.textAlign);
+              }
+            );
+          } else {
+            targetCtx.font = fontSpec;
+            targetCtx.fillStyle = fillSpec;
+            drawWrappedText(targetCtx, text, contentX, contentY, contentW, lineHeight, cs.textAlign);
+          }
           targetCtx.restore();
           canvasDirty = true;
         }
@@ -908,10 +1354,40 @@
       }
 
       const pageBg = getComputedStyle(probe.probePage).backgroundColor;
-      if (hasCustomBackground(pageBg)) {
+      const pageBgFilter = scaleCssFilterForCanvas(
+        splitFilterAroundThreshold(pageAncestorFilter).beforeFilter +
+          (splitFilterAroundThreshold(pageAncestorFilter).afterFilter
+            ? ' ' + splitFilterAroundThreshold(pageAncestorFilter).afterFilter
+            : ''),
+        scaleX,
+        scaleY
+      );
+      if (hasCustomBackground(pageBg) || pageBgFilter) {
         const targetCtx = ensureCanvas();
-        targetCtx.fillStyle = pageBg;
-        targetCtx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+        const fillCol = hasCustomBackground(pageBg) ? pageBg : '#ffffff';
+        targetCtx.save();
+        if (pageBgFilter && typeof targetCtx.filter === 'string') {
+          targetCtx.filter = pageBgFilter;
+          targetCtx.fillStyle = fillCol;
+          targetCtx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+        } else if (pageBgFilter) {
+          drawToFilteredScratch(
+            targetCtx,
+            0,
+            0,
+            PDF_CANVAS_W,
+            PDF_CANVAS_H,
+            pageBgFilter,
+            (tCtx) => {
+              tCtx.fillStyle = fillCol;
+              tCtx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+            }
+          );
+        } else {
+          targetCtx.fillStyle = fillCol;
+          targetCtx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
+        }
+        targetCtx.restore();
         canvasDirty = true;
       }
 
@@ -939,7 +1415,18 @@
           Number.isFinite(leftPx) && pageRect.width > 0
             ? Math.max(0, Math.min(1, leftPx / pageRect.width))
             : 0.5;
+        const afterOwnFilter = (afterCs.filter || '').trim();
+        const afterFilterRaw = [
+          afterOwnFilter && afterOwnFilter !== 'none' ? afterOwnFilter : '',
+          pageAncestorFilter,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const scaledAfterFilter = scaleCssFilterForCanvas(afterFilterRaw, scaleX, scaleY);
         targetCtx.save();
+        if (scaledAfterFilter && typeof targetCtx.filter === 'string') {
+          targetCtx.filter = scaledAfterFilter;
+        }
         targetCtx.font = `${afterCs.fontStyle || 'normal'} ${afterCs.fontWeight || '400'} ${fontSize}px ${afterCs.fontFamily || 'sans-serif'}`;
         targetCtx.fillStyle = probeAfterCs.color || '#000000';
         targetCtx.textAlign = 'left';
@@ -1242,4 +1729,10 @@
 
   window.BookApp = window.BookApp || {};
   window.BookApp.exportPagesToPdf = exportPagesToPdf;
+  window.BookApp.pdfFilterUtils = {
+    parseCssFilterFunctions,
+    scaleCssFilterForCanvas,
+    splitFilterAroundThreshold,
+    applyPixelFiltersToImageData,
+  };
 })();
