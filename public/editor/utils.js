@@ -2574,7 +2574,36 @@
     formatStorageGb,
     normalizeBookOriginals,
     resolveOriginalsHref,
+    dedupeBookTitle,
   };
+
+  function dedupeBookTitle(rawTitle, existingTitles = []) {
+    const clean = String(rawTitle || '')
+      .replace(/[\r\n\u2028\u2029]+/g, ' ')
+      .trim()
+      .slice(0, 200);
+    if (!clean) return '';
+    const used = new Set();
+    if (existingTitles) {
+      for (const item of existingTitles) {
+        const norm = String(item || '')
+          .replace(/[\r\n\u2028\u2029]+/g, ' ')
+          .trim()
+          .toLowerCase();
+        if (norm) used.add(norm);
+      }
+    }
+    if (!used.has(clean.toLowerCase())) return clean;
+    const suffixMatch = /^(.*?)\s+(\d+)$/.exec(clean);
+    const base = suffixMatch && suffixMatch[1].trim() ? suffixMatch[1].trim() : clean;
+    let n = suffixMatch && suffixMatch[2] ? Math.max(2, parseInt(suffixMatch[2], 10) + 1) : 2;
+    let candidate = `${base} ${n}`;
+    while (used.has(candidate.toLowerCase())) {
+      n += 1;
+      candidate = `${base} ${n}`;
+    }
+    return candidate.slice(0, 200);
+  }
 
   function normalizeBookOriginals(rawVal) {
     const val = String(rawVal || '')

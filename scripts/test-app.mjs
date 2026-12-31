@@ -566,4 +566,18 @@ test('editorUtils: originals share links normalize away base URL and resolve to 
   );
 });
 
+test('editorUtils: dedupeBookTitle increments duplicate book titles cleanly', () => {
+  const u = loadEditorUtils();
+  assert.ok(u && typeof u.dedupeBookTitle === 'function');
+
+  assert.equal(u.dedupeBookTitle('', ['Alpha']), '');
+  assert.equal(u.dedupeBookTitle('Alpha', []), 'Alpha');
+  assert.equal(u.dedupeBookTitle('Alpha', ['Beta']), 'Alpha');
+  assert.equal(u.dedupeBookTitle('Alpha', ['Alpha']), 'Alpha 2');
+  assert.equal(u.dedupeBookTitle('alpha', ['Alpha']), 'alpha 2');
+  assert.equal(u.dedupeBookTitle('Alpha', ['Alpha', 'Alpha 2']), 'Alpha 3');
+  assert.equal(u.dedupeBookTitle('Alpha 2', ['Alpha', 'Alpha 2']), 'Alpha 3');
+  assert.equal(u.dedupeBookTitle('Alpha 2', ['Alpha', 'Alpha 2', 'Alpha 3']), 'Alpha 4');
+});
+
 

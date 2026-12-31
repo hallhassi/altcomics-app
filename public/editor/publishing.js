@@ -61,7 +61,12 @@
       replaceCurrentSnapshot,
       scheduleSaveToDB,
       isArchivedBook,
+      isStagedBook,
+      isLiveBook,
+      openBookInShelf,
       reimportArchivedBookToEditor,
+      ensureUniqueBookName,
+      onBookMetaChanged,
     } = ctx;
 
     const { booksContainer, colorSchemeMeta } = ui;
@@ -112,7 +117,29 @@
           continue;
         }
 
+        if (
+          b.dataset.explicitUnpublished === '1' &&
+          !b.classList.contains('published') &&
+          !b.classList.contains('private') &&
+          b.dataset.bookStatus !== 'published' &&
+          b.dataset.bookStatus !== 'private'
+        ) {
+          if (
+            b.dataset.bookStatus ||
+            b.dataset.timedRelease ||
+            b.dataset.timedExpires ||
+            b.dataset.bookCountdown
+          ) {
+            setBookStatus(b, 'unpublished');
+            changed = true;
+          }
+          continue;
+        }
+
         const status = getBookStatus(b);
+        if (status === 'unpublished') {
+          continue;
+        }
         const isPermanent = b.dataset.bookPermanent === '1';
         const win = parseYYMMDDWindow(getBookTitle(b));
         if (win) {
@@ -199,8 +226,97 @@
     const bookBusySet = new WeakSet();
     const bookLastSyncedSig = new WeakMap();
     const stagedAutoSyncTimers = new WeakMap();
+    const metaAutoSyncTimers = new WeakMap();
+    let upcomingDraftsSyncTimer = null;
+    let lastSyncedUpcomingDraftsSig = '';
+    let upcomingDraftsBootSynced = false;
     const PUBLISHED_SNAPSHOTS_KEY = 'altcomics:published-snapshots:v1';
     let publishedSnapshotsCache = null;
+
+    function normalizeUpcomingDraftsList(list) {
+      if (!Array.isArray(list)) return [];
+      const bySlug = new Map();
+      const nowMs = Date.now();
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const slug = String(item.slug || '').trim();
+        const releaseMs = Date.parse(item.releaseAt || '');
+        const expiresMs = Date.parse(item.expiresAt || '');
+        if (!slug || !Number.isFinite(releaseMs) || !Number.isFinite(expiresMs) || expiresMs <= releaseMs) {
+          continue;
+        }
+        if (releaseMs <= nowMs) continue;
+        const key = slug.toLowerCase();
+        if (!bySlug.has(key)) {
+          bySlug.set(key, {
+            slug,
+            releaseAt: new Date(releaseMs).toISOString(),
+            expiresAt: new Date(expiresMs).toISOString(),
+          });
+        }
+      }
+      return Array.from(bySlug.values()).sort(
+        (a, b) => Date.parse(a.releaseAt) - Date.parse(b.releaseAt)
+      );
+    }
+
+    function collectUpcomingDraftDates() {
+      const nowMs = Date.now();
+      const drafts = [];
+      for (const b of getBooks()) {
+        if (!b || b.classList.contains('pending-new-book')) continue;
+        if (b.dataset.explicitPrivate === '1' || b.dataset.bookEverLive === '1' || b.dataset.bookPermanent === '1') {
+          continue;
+        }
+        if (getBookStatus(b) !== 'unpublished') continue;
+        const win = parseYYMMDDWindow(getBookTitle(b));
+        if (!win || win.releaseMs <= nowMs) continue;
+        drafts.push({
+          slug: win.slug,
+          releaseAt: win.releaseIso,
+          expiresAt: win.expiresIso,
+        });
+      }
+      return normalizeUpcomingDraftsList(drafts);
+    }
+
+    function scheduleUpcomingDraftDatesSync({ immediate = false } = {}) {
+      if (isSharePreview || getIsOffline()) return;
+      const u = cloud ? cloud.getCurrentUser() : null;
+      if (!u || !u.emailVerified) return;
+      if (!storage || typeof storage.syncUpcomingDrafts !== 'function') return;
+
+      const drafts = collectUpcomingDraftDates();
+      const sig = JSON.stringify(drafts);
+      if (upcomingDraftsBootSynced && sig === lastSyncedUpcomingDraftsSig) return;
+
+      const run = () => {
+        upcomingDraftsSyncTimer = null;
+        if (isSharePreview || getIsOffline()) return;
+        const curUser = cloud ? cloud.getCurrentUser() : null;
+        if (!curUser || !curUser.emailVerified) return;
+        const latestDrafts = collectUpcomingDraftDates();
+        const latestSig = JSON.stringify(latestDrafts);
+        if (upcomingDraftsBootSynced && latestSig === lastSyncedUpcomingDraftsSig) return;
+        void storage
+          .syncUpcomingDrafts(latestDrafts)
+          .then(() => {
+            lastSyncedUpcomingDraftsSig = latestSig;
+            upcomingDraftsBootSynced = true;
+          })
+          .catch(() => {});
+      };
+
+      if (upcomingDraftsSyncTimer !== null) {
+        clearTimeout(upcomingDraftsSyncTimer);
+        upcomingDraftsSyncTimer = null;
+      }
+      if (immediate) {
+        run();
+      } else {
+        upcomingDraftsSyncTimer = setTimeout(run, 500);
+      }
+    }
 
     function getPublishedSnapshotsStore() {
       if (publishedSnapshotsCache) return publishedSnapshotsCache;
@@ -236,7 +352,7 @@
       return keys;
     }
 
-    const PUBLISHED_SNAPSHOT_SIG_VERSION = 5;
+    const PUBLISHED_SNAPSHOT_SIG_VERSION = 7;
 
     function getBookContentSignature(bookEl) {
       if (!bookEl) return '';
@@ -281,7 +397,7 @@
         delete el.dataset.filenameLabel;
       });
       const bookCustomClasses = getCustomClasses(clone, getBookSystemClasses()).sort().join(' ');
-      return `${getBookTitle(bookEl)}||${getBookName(bookEl)}||${getBookAuthors(bookEl)}||${getBookDescription(bookEl)}||${getBookOriginals(bookEl)}||${bookCustomClasses}||${clone.innerHTML}||${getPublishedClassesCss(bookEl)}`;
+      return `${getBookTitle(bookEl)}||${bookCustomClasses}||${clone.innerHTML}||${getPublishedClassesCss(bookEl)}`;
     }
 
     function computeNormalizedSnapshotSignature(snap) {
@@ -298,8 +414,6 @@
       if (cleanAuthors) tempBook.dataset.bookAuthors = cleanAuthors;
       const cleanDesc = normalizeBookDescription(snap.description || '');
       if (cleanDesc) tempBook.dataset.bookDescription = cleanDesc;
-      const cleanOriginals = normalizeBookOriginals(snap.originals || '');
-      if (cleanOriginals) tempBook.dataset.bookOriginals = cleanOriginals;
       tempBook.appendChild(parseHtmlForLiveDom(snap.innerHtml));
       return getBookContentSignature(tempBook);
     }
@@ -394,10 +508,6 @@
           const cleanDesc = normalizeBookDescription(snap.description || '');
           if (cleanDesc) bookEl.dataset.bookDescription = cleanDesc;
           else delete bookEl.dataset.bookDescription;
-
-          const cleanOriginals = normalizeBookOriginals(snap.originals || '');
-          if (cleanOriginals) bookEl.dataset.bookOriginals = cleanOriginals;
-          else delete bookEl.dataset.bookOriginals;
 
           const bookSystemClasses = getBookSystemClasses();
           const preservedSystemClasses = Array.from(bookEl.classList).filter((c) =>
@@ -544,6 +654,15 @@
       let metaDirty = false;
       for (const b of getBooks()) {
         const st = getBookStatus(b);
+        const archived = typeof isArchivedBook === 'function' && isArchivedBook(b);
+        if (archived) {
+          if (b.dataset.publishedDirty === '1') {
+            delete b.dataset.publishedDirty;
+            metaDirty = true;
+          }
+          bookLastSyncedSig.set(b, getBookContentSignature(b));
+          continue;
+        }
         if (st === 'published') {
           const savedSnap = getPublishedBookSnapshot(b);
           const curSig = getBookContentSignature(b);
@@ -803,10 +922,21 @@
 
     async function pushBookStateToWorker(
       bookEl,
-      { status, countdown, permanent, releaseAt = null, expiresAt = null, previousSlug = null, silent = false } = {}
+      {
+        status,
+        countdown,
+        permanent,
+        releaseAt = null,
+        expiresAt = null,
+        previousSlug = null,
+        silent = false,
+        skipFlushMeta = false,
+      } = {}
     ) {
       if (!bookEl || !booksContainer.contains(bookEl)) return null;
-      flushBookMetaInputs(bookEl);
+      if (!skipFlushMeta) {
+        flushBookMetaInputs(bookEl);
+      }
       if (getIsOffline()) {
         if (!silent) syncAllBookMetaUI();
         return null;
@@ -938,12 +1068,55 @@
       stagedAutoSyncTimers.set(bookEl, timer);
     }
 
+    function scheduleMetaAutoSync(bookEl) {
+      if (!bookEl || !booksContainer.contains(bookEl)) return;
+      const curStatus = getBookStatus(bookEl);
+      if (curStatus === 'staged') {
+        scheduleStagedAutoSync(bookEl);
+        return;
+      }
+      if (curStatus !== 'published') return;
+      if (bookEl.dataset.publishedDirty === '1') return;
+      const prevTimer = metaAutoSyncTimers.get(bookEl);
+      if (prevTimer) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        metaAutoSyncTimers.delete(bookEl);
+        if (!booksContainer.contains(bookEl)) return;
+        if (getBookStatus(bookEl) !== 'published' || bookEl.dataset.publishedDirty === '1') return;
+        if (getIsOffline()) return;
+        const user = cloud ? cloud.getCurrentUser() : null;
+        if (!user || !user.emailVerified) return;
+        const inActive24h = isBookInActiveTimedWindow(bookEl);
+        const isPermanent = bookEl.dataset.bookPermanent === '1' || !inActive24h;
+        void pushBookStateToWorker(bookEl, {
+          status: 'published',
+          countdown: inActive24h,
+          permanent: inActive24h ? false : isPermanent,
+          releaseAt: inActive24h ? bookEl.dataset.timedRelease || null : null,
+          expiresAt: inActive24h ? bookEl.dataset.timedExpires || null : null,
+          silent: true,
+          skipFlushMeta: true,
+        });
+      }, 1200);
+      metaAutoSyncTimers.set(bookEl, timer);
+    }
+
     function trackPublishedAndStagedBookEdits() {
       if (isSharePreview || getIsApplyingCloudState()) return;
+      const inArchivesView = document.body.classList.contains('archives-open');
       let metaDirty = false;
       for (const b of getBooks()) {
         const st = getBookStatus(b);
         if (st !== 'staged' && st !== 'published') continue;
+        const archived = typeof isArchivedBook === 'function' && isArchivedBook(b);
+        if (archived) {
+          if (b.dataset.publishedDirty === '1') {
+            delete b.dataset.publishedDirty;
+            metaDirty = true;
+          }
+          bookLastSyncedSig.set(b, getBookContentSignature(b));
+          continue;
+        }
         const sig = getBookContentSignature(b);
         let prev = bookLastSyncedSig.get(b);
         if (prev === undefined) {
@@ -973,7 +1146,7 @@
         if (st === 'staged') {
           bookLastSyncedSig.set(b, sig);
           scheduleStagedAutoSync(b);
-        } else if (st === 'published') {
+        } else if (st === 'published' && !inArchivesView) {
           if (b.dataset.publishedDirty !== '1') {
             b.dataset.publishedDirty = '1';
             metaDirty = true;
@@ -1006,16 +1179,25 @@
           showDuplicateDateFeedback(triggerEl || bookEl.querySelector(':scope > .book-meta > .book-meta-date'));
           return false;
         }
-        if (nextWin.slug === prevDate && prevStatus !== 'unpublished') {
+        if (nextWin.slug === prevDate && (prevStatus !== 'unpublished' || bookEl.dataset.explicitUnpublished === '1')) {
           return true;
         }
 
         const nowMs = Date.now();
+        const stayDraftInEditor = prevStatus === 'unpublished' && nextWin.expiresMs > nowMs;
         recordChange(
           () => {
             bookEl.dataset.bookTitle = nextWin.slug;
-            delete bookEl.dataset.explicitUnpublished;
-            if (nextWin.expiresMs > nowMs) {
+            if (stayDraftInEditor) {
+              delete bookEl.dataset.explicitPrivate;
+              delete bookEl.dataset.bookCountdown;
+              delete bookEl.dataset.bookPermanent;
+              delete bookEl.dataset.timedRelease;
+              delete bookEl.dataset.timedExpires;
+              bookEl.dataset.explicitUnpublished = '1';
+              setBookStatus(bookEl, 'unpublished');
+            } else if (nextWin.expiresMs > nowMs) {
+              delete bookEl.dataset.explicitUnpublished;
               delete bookEl.dataset.explicitPrivate;
               bookEl.dataset.timedRelease = nextWin.releaseIso;
               bookEl.dataset.timedExpires = nextWin.expiresIso;
@@ -1025,6 +1207,7 @@
               if (nextSt === 'published') bookEl.dataset.bookEverLive = '1';
               setBookStatus(bookEl, nextSt);
             } else {
+              delete bookEl.dataset.explicitUnpublished;
               bookEl.dataset.timedRelease = nextWin.releaseIso;
               bookEl.dataset.timedExpires = nextWin.expiresIso;
               delete bookEl.dataset.bookCountdown;
@@ -1037,30 +1220,46 @@
             if (!booksContainer.contains(bookEl)) return;
             const u = cloud ? cloud.getCurrentUser() : null;
             const canSyncWorker = Boolean(!getIsOffline() && u && u.emailVerified);
-            if (nextWin.expiresMs > Date.now()) {
-              scheduleStagedAutoSync(bookEl, prevSlug && prevSlug !== nextWin.slug ? prevSlug : null, {
-                allowLive: true,
-              });
-            } else if (canSyncWorker) {
-              void pushBookStateToWorker(bookEl, {
-                status: 'private',
-                countdown: false,
-                permanent: false,
-                releaseAt: nextWin.releaseIso,
-                expiresAt: nextWin.expiresIso,
-                previousSlug: prevSlug && prevSlug !== nextWin.slug ? prevSlug : null,
-                silent: true,
-              });
+            if (!stayDraftInEditor) {
+              if (nextWin.expiresMs > Date.now()) {
+                scheduleStagedAutoSync(bookEl, prevSlug && prevSlug !== nextWin.slug ? prevSlug : null, {
+                  allowLive: true,
+                });
+              } else if (canSyncWorker) {
+                void pushBookStateToWorker(bookEl, {
+                  status: 'private',
+                  countdown: false,
+                  permanent: false,
+                  releaseAt: nextWin.releaseIso,
+                  expiresAt: nextWin.expiresIso,
+                  previousSlug: prevSlug && prevSlug !== nextWin.slug ? prevSlug : null,
+                  silent: true,
+                });
+              }
             }
             sortBooksByTitleDesc();
             syncTimedBookShelves({ persist: false });
             syncAllBookMetaUI();
+            scheduleUpcomingDraftDatesSync({ immediate: true });
+            if (!stayDraftInEditor && typeof openBookInShelf === 'function') {
+              if (typeof isLiveBook === 'function' && isLiveBook(bookEl)) {
+                closeBookMetaPopover({ commit: false });
+                openBookInShelf('live', bookEl);
+                return;
+              }
+              if (typeof isArchivedBook === 'function' && isArchivedBook(bookEl)) {
+                closeBookMetaPopover({ commit: false });
+                openBookInShelf('archives', bookEl);
+                return;
+              }
+            }
             if (isBookMode()) {
               setCurrentBook(bookEl);
               scrollBookCenteredHorizontalInstant(bookEl);
             }
             if (metaPopoverEl && metaPopoverEl.parentElement && metaPopoverBookEl === bookEl) {
-              metaPopoverAnchorEl = bookEl.querySelector(':scope > .book-meta > .book-meta-date') || metaPopoverAnchorEl;
+              metaPopoverAnchorEl =
+                bookEl.querySelector(':scope > .book-meta > .book-meta-date') || metaPopoverAnchorEl;
               renderBookMetaPopover();
             }
           }
@@ -1070,6 +1269,7 @@
 
       // Clearing date: unpublish back to unpublished state
       if (prevStatus === 'unpublished' && !prevDate && !prevTitle) return true;
+      const wasInStage = document.body.classList.contains('stage-open');
       recordChange(
         () => {
           delete bookEl.dataset.bookTitle;
@@ -1093,6 +1293,12 @@
           sortBooksByTitleDesc();
           syncTimedBookShelves({ persist: false });
           syncAllBookMetaUI();
+          scheduleUpcomingDraftDatesSync({ immediate: true });
+          if (wasInStage && typeof openBookInShelf === 'function') {
+            closeBookMetaPopover({ commit: false });
+            openBookInShelf('editor', bookEl);
+            return;
+          }
           if (isBookMode()) {
             setCurrentBook(bookEl);
             scrollBookCenteredHorizontalInstant(bookEl);
@@ -1101,6 +1307,98 @@
             metaPopoverAnchorEl = bookEl.querySelector(':scope > .book-meta > .book-meta-date') || metaPopoverAnchorEl;
             renderBookMetaPopover();
           }
+        }
+      );
+      return true;
+    }
+
+    function stageBookFromEditor(bookEl) {
+      if (!bookEl || !booksContainer.contains(bookEl)) return false;
+      if (hasBookBeenLive(bookEl) || getBookStatus(bookEl) !== 'unpublished') return false;
+      const dateYYMMDD = getBookDateYYMMDD(bookEl);
+      const win = parseYYMMDDWindow(dateYYMMDD);
+      const nowMs = Date.now();
+      if (!win || win.expiresMs <= nowMs) return false;
+      if (findConflictingBookForDate(bookEl, win.slug)) {
+        showDuplicateDateFeedback(
+          metaPopoverAnchorEl || bookEl.querySelector(':scope > .book-meta > .book-meta-date')
+        );
+        return false;
+      }
+
+      const nextSt = nowMs >= win.releaseMs ? 'published' : 'staged';
+      recordChange(
+        () => {
+          bookEl.dataset.bookTitle = win.slug;
+          delete bookEl.dataset.explicitUnpublished;
+          delete bookEl.dataset.explicitPrivate;
+          delete bookEl.dataset.bookPermanent;
+          bookEl.dataset.timedRelease = win.releaseIso;
+          bookEl.dataset.timedExpires = win.expiresIso;
+          bookEl.dataset.bookCountdown = '1';
+          if (nextSt === 'published') bookEl.dataset.bookEverLive = '1';
+          setBookStatus(bookEl, nextSt);
+        },
+        () => {
+          if (!booksContainer.contains(bookEl)) return;
+          sortBooksByTitleDesc();
+          syncTimedBookShelves({ persist: false });
+          syncAllBookMetaUI();
+          closeBookMetaPopover({ commit: false });
+          const u = cloud ? cloud.getCurrentUser() : null;
+          if (!getIsOffline() && u && u.emailVerified) {
+            void pushBookStateToWorker(bookEl, {
+              status: nextSt,
+              countdown: true,
+              permanent: false,
+              releaseAt: win.releaseIso,
+              expiresAt: win.expiresIso,
+              silent: true,
+            });
+          }
+          if (typeof openBookInShelf === 'function') {
+            openBookInShelf(nextSt === 'published' ? 'live' : 'stage', bookEl);
+          }
+          scheduleUpcomingDraftDatesSync({ immediate: true });
+          replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
+        }
+      );
+      return true;
+    }
+
+    function unstageBookToEditor(bookEl) {
+      if (!bookEl || !booksContainer.contains(bookEl)) return false;
+      if (hasBookBeenLive(bookEl)) return false;
+      const prevSlug =
+        bookEl.dataset.publishSlug || getBookDateYYMMDD(bookEl) || getBookTitle(bookEl) || null;
+      recordChange(
+        () => {
+          delete bookEl.dataset.timedRelease;
+          delete bookEl.dataset.timedExpires;
+          delete bookEl.dataset.bookCountdown;
+          delete bookEl.dataset.bookPermanent;
+          delete bookEl.dataset.explicitPrivate;
+          delete bookEl.dataset.publishSlug;
+          delete bookEl.dataset.publishedDirty;
+          bookEl.dataset.explicitUnpublished = '1';
+          setBookStatus(bookEl, 'unpublished');
+        },
+        () => {
+          if (!booksContainer.contains(bookEl)) return;
+          const u = cloud ? cloud.getCurrentUser() : null;
+          const canSyncWorker = Boolean(!getIsOffline() && u && u.emailVerified);
+          if (canSyncWorker && prevSlug && !isSlugOwnedByAnotherBook(prevSlug, bookEl)) {
+            void storage.unpublishBook(prevSlug).catch(() => {});
+          }
+          sortBooksByTitleDesc();
+          syncTimedBookShelves({ persist: false });
+          syncAllBookMetaUI();
+          closeBookMetaPopover({ commit: false });
+          if (typeof openBookInShelf === 'function') {
+            openBookInShelf('editor', bookEl);
+          }
+          scheduleUpcomingDraftDatesSync({ immediate: true });
+          replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
         }
       );
       return true;
@@ -1156,7 +1454,11 @@
       const bookEl = metaPopoverBookEl;
       if (!bookEl || !booksContainer.contains(bookEl) || !metaPopoverFields) return false;
       const { nameInput, authorsInput, descInput, originalsInput, initial } = metaPopoverFields;
-      const nextName = nameInput ? normalizeBookMetaLine(nameInput.value) : getBookName(bookEl);
+      const rawNextName = nameInput ? normalizeBookMetaLine(nameInput.value) : getBookName(bookEl);
+      const nextName =
+        rawNextName && typeof ensureUniqueBookName === 'function'
+          ? ensureUniqueBookName(rawNextName, bookEl)
+          : rawNextName;
       const nextAuthors = authorsInput ? normalizeBookMetaLine(authorsInput.value) : getBookAuthors(bookEl);
       const nextDesc = descInput ? normalizeBookDescription(descInput.value) : getBookDescription(bookEl);
       const nextOriginals = originalsInput && !originalsInput.disabled
@@ -1201,8 +1503,9 @@
           },
           () => {
             if (typeof onAfterCommit === 'function') onAfterCommit();
-            if (booksContainer.contains(bookEl) && getBookStatus(bookEl) === 'staged') {
-              scheduleStagedAutoSync(bookEl);
+            if (typeof onBookMetaChanged === 'function') onBookMetaChanged(bookEl);
+            if (booksContainer.contains(bookEl)) {
+              scheduleMetaAutoSync(bookEl);
             }
           }
         );
@@ -1217,8 +1520,12 @@
         else delete bookEl.dataset.bookOriginals;
         if (typeof onBeforeCommit === 'function') onBeforeCommit();
         if (typeof onAfterCommit === 'function') onAfterCommit();
+        if (typeof onBookMetaChanged === 'function') onBookMetaChanged(bookEl);
         trackPublishedAndStagedBookEdits();
-        scheduleSaveToDB();
+        replaceCurrentSnapshot({ immediateSave: false, syncCloud: true });
+        if (booksContainer.contains(bookEl)) {
+          scheduleMetaAutoSync(bookEl);
+        }
       }
 
       initial.name = nextName;
@@ -1317,8 +1624,7 @@
       if (!metaPopoverEl || !metaPopoverBookEl) return;
       const bookEl = metaPopoverBookEl;
       const status = getBookStatus(bookEl);
-      const hasListedStatus = status === 'published' || status === 'private' || status === 'staged';
-      const dateYYMMDD = hasListedStatus ? getBookDateYYMMDD(bookEl) : '';
+      const dateYYMMDD = getBookDateYYMMDD(bookEl);
       const dateLocked = hasBookBeenLive(bookEl);
       const inActive24h = isBookInActiveTimedWindow(bookEl);
       const isPermanent = bookEl.dataset.bookPermanent === '1';
@@ -1332,7 +1638,7 @@
         : status === 'published' && inActive24h
           ? 'live'
           : status === 'staged'
-            ? 'scheduled'
+            ? 'staged'
             : status === 'published'
               ? 'public'
               : status === 'private'
@@ -1555,7 +1861,9 @@
         }
 
         trackPublishedAndStagedBookEdits();
-        scheduleSaveToDB();
+        if (typeof onBookMetaChanged === 'function') onBookMetaChanged(bookEl);
+        replaceCurrentSnapshot({ immediateSave: false, syncCloud: true });
+        scheduleMetaAutoSync(bookEl);
       };
 
       const onFieldBlur = () => {
@@ -1648,6 +1956,9 @@
       originalsOpenLink.hidden = true;
       syncOriginalsOpenLink(initial.originals);
 
+      const originalsInputWrap = document.createElement('div');
+      originalsInputWrap.className = 'book-meta-field-input-wrap';
+
       const originalsInput = document.createElement('input');
       originalsInput.type = 'text';
       originalsInput.className = 'book-meta-field-input';
@@ -1655,7 +1966,34 @@
       originalsInput.autocomplete = 'off';
       originalsInput.setAttribute('aria-label', 'Originals link');
       originalsInput.value = initial.originals;
-      originalsInput.addEventListener('input', onLiveFieldInput);
+
+      const originalsCheckEl = document.createElement('span');
+      originalsCheckEl.className = 'book-meta-originals-check';
+      originalsCheckEl.setAttribute('aria-hidden', 'true');
+      originalsCheckEl.hidden = true;
+      const checkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      checkSvg.setAttribute('viewBox', '0 0 24 24');
+      checkSvg.setAttribute('fill', 'none');
+      checkSvg.setAttribute('stroke', 'currentColor');
+      checkSvg.setAttribute('stroke-width', '2.25');
+      checkSvg.setAttribute('stroke-linecap', 'round');
+      checkSvg.setAttribute('stroke-linejoin', 'round');
+      const checkPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      checkPath.setAttribute('d', 'M20 6 9 17l-5-5');
+      checkSvg.appendChild(checkPath);
+      originalsCheckEl.appendChild(checkSvg);
+      originalsInputWrap.append(originalsInput, originalsCheckEl);
+
+      const setOriginalsCheckVisible = (visible) => {
+        const show = Boolean(visible);
+        originalsCheckEl.hidden = !show;
+        originalsInputWrap.classList.toggle('has-check', show);
+      };
+
+      originalsInput.addEventListener('input', () => {
+        setOriginalsCheckVisible(false);
+        onLiveFieldInput();
+      });
       originalsInput.addEventListener('blur', onFieldBlur);
       originalsInput.addEventListener('paste', (e) => {
         const pastedBook =
@@ -1665,22 +2003,51 @@
         if (!pastedBook || !pastedBook.html) {
           const pastedText = e.clipboardData ? e.clipboardData.getData('text/plain') || '' : '';
           const normalized = normalizeBookOriginals(pastedText);
-          if (
-            normalized.startsWith('?share=') &&
-            originalsInput.selectionStart === 0 &&
-            originalsInput.selectionEnd === originalsInput.value.length
-          ) {
+          const isFullReplace =
+            !originalsInput.value ||
+            (originalsInput.selectionStart === 0 &&
+              originalsInput.selectionEnd === originalsInput.value.length);
+          if (normalized && isFullReplace && (normalized.startsWith('?share=') || /^https?:\/\//i.test(normalized))) {
             e.preventDefault();
-            originalsInput.value = normalized;
-            onLiveFieldInput();
+            e.stopPropagation();
+            setOriginalsCheckVisible(false);
+            originalsInput.disabled = true;
+            originalsInput.value = '...';
+            setTimeout(() => {
+              originalsInput.disabled = false;
+              originalsInput.value = normalized;
+              setOriginalsCheckVisible(true);
+              if (booksContainer.contains(bookEl)) {
+                syncOriginalsOpenLink(normalized);
+                if (
+                  metaPopoverBookEl === bookEl &&
+                  metaPopoverFields &&
+                  metaPopoverFields.originalsInput === originalsInput
+                ) {
+                  bookEl.dataset.bookOriginals = normalized;
+                  flushMetaPopoverInputs({ recordUndo: true });
+                } else {
+                  recordChange(
+                    () => {
+                      bookEl.dataset.bookOriginals = normalized;
+                    },
+                    () => {
+                      if (typeof onBookMetaChanged === 'function') onBookMetaChanged(bookEl);
+                      scheduleMetaAutoSync(bookEl);
+                    }
+                  );
+                }
+              }
+            }, 220);
           }
           return;
         }
         e.preventDefault();
         e.stopPropagation();
         const prevVal = originalsInput.value;
+        setOriginalsCheckVisible(false);
         originalsInput.disabled = true;
-        originalsInput.value = 'saving...';
+        originalsInput.value = '...';
         void publishCopiedBookAsOriginalsShare(pastedBook.html)
           .then((shareUrl) => {
             originalsInput.disabled = false;
@@ -1689,6 +2056,7 @@
               return;
             }
             originalsInput.value = shareUrl;
+            setOriginalsCheckVisible(true);
             if (booksContainer.contains(bookEl)) {
               syncOriginalsOpenLink(shareUrl);
               let removedCutBook = false;
@@ -1736,9 +2104,8 @@
                   },
                   () => {
                     afterConsumeCut();
-                    if (booksContainer.contains(bookEl) && getBookStatus(bookEl) === 'staged') {
-                      scheduleStagedAutoSync(bookEl);
-                    }
+                    if (typeof onBookMetaChanged === 'function') onBookMetaChanged(bookEl);
+                    scheduleMetaAutoSync(bookEl);
                   }
                 );
               }
@@ -1748,6 +2115,7 @@
             console.error('Failed to save pasted book for originals:', err);
             originalsInput.disabled = false;
             originalsInput.value = prevVal;
+            setOriginalsCheckVisible(false);
             originalsInput.placeholder = 'sign in to paste book';
             setTimeout(() => {
               if (originalsInput.placeholder === 'sign in to paste book') {
@@ -1757,18 +2125,30 @@
           });
       });
       bindFieldKeys(originalsInput);
-      metaPopoverEl.appendChild(makeLabeledField('originals', originalsInput, originalsOpenLink));
+      metaPopoverEl.appendChild(makeLabeledField('originals', originalsInputWrap, originalsOpenLink));
 
       metaPopoverFields = { nameInput, authorsInput, descInput, originalsInput, initial };
 
-      // 5. Dirty live actions (republish / discard changes) + Archives reimport action
-      const showDirtyLiveActions = status === 'published' && isDirtyLive;
+      // 6. Stage / Unstage / Reimport / Dirty live actions below originals
+      const isBookArchived = typeof isArchivedBook === 'function' && isArchivedBook(bookEl);
+      const isBookStaged = typeof isStagedBook === 'function' && isStagedBook(bookEl);
+      const isBookLive = typeof isLiveBook === 'function' && isLiveBook(bookEl);
+      const inReaderShelf = document.body.classList.contains('archives-open');
+      const showStageAction =
+        status === 'unpublished' && !isBookArchived && !isBookStaged && !isBookLive && !inReaderShelf;
+      const showUnstageAction = isBookStaged && !dateLocked;
+      const showDirtyLiveActions =
+        status === 'published' &&
+        isDirtyLive &&
+        !isBookArchived &&
+        !isBookLive &&
+        !isBookStaged &&
+        !inReaderShelf;
       const showReimportAction =
-        typeof isArchivedBook === 'function' &&
-        isArchivedBook(bookEl) &&
+        isBookArchived &&
         typeof reimportArchivedBookToEditor === 'function';
 
-      if (showDirtyLiveActions || showReimportAction) {
+      if (showStageAction || showUnstageAction || showDirtyLiveActions || showReimportAction) {
         const actionsRow = document.createElement('div');
         actionsRow.className = 'book-meta-popover-actions';
 
@@ -1788,6 +2168,35 @@
           });
           return btn;
         };
+
+        if (showStageAction) {
+          const stageWin = parseYYMMDDWindow(dateYYMMDD);
+          const canStage = Boolean(stageWin && stageWin.expiresMs > Date.now());
+          actionsRow.appendChild(
+            makeActionBtn(
+              'stage',
+              () => {
+                stageBookFromEditor(bookEl);
+              },
+              {
+                disabled: !canStage,
+                titleText: canStage ? 'Move this book to stage' : 'Pick a release date first',
+              }
+            )
+          );
+        }
+
+        if (showUnstageAction) {
+          actionsRow.appendChild(
+            makeActionBtn(
+              'unstage',
+              () => {
+                unstageBookToEditor(bookEl);
+              },
+              { titleText: 'Move this book back to edit' }
+            )
+          );
+        }
 
         if (showDirtyLiveActions) {
           actionsRow.appendChild(
@@ -1878,7 +2287,7 @@
       metaPopoverAnchorEl = anchorEl;
       metaPopoverAnchorEl.setAttribute('aria-expanded', 'true');
 
-      const existingDate = getBookStatus(bookEl) !== 'unpublished' ? getBookDateYYMMDD(bookEl) : '';
+      const existingDate = getBookDateYYMMDD(bookEl);
       const existingWin = parseYYMMDDWindow(existingDate);
       if (existingWin) {
         metaPopoverViewYear = existingWin.year;
@@ -1912,7 +2321,7 @@
       const title = getBookTitle(bookEl);
       const status = getBookStatus(bookEl);
       const hasListedStatus = status === 'published' || status === 'private' || status === 'staged';
-      const dateYYMMDD = hasListedStatus ? getBookDateYYMMDD(bookEl) : '';
+      const dateYYMMDD = getBookDateYYMMDD(bookEl);
       const isBusy = bookBusySet.has(bookEl);
 
       // Keep only the single date (or '...') trigger above the book
@@ -1942,9 +2351,11 @@
         metaEl.appendChild(dateBtn);
       }
 
-      const displayDate = hasListedStatus
-        ? dateYYMMDD || (!isDefaultOrEmptyBookTitle(title) ? title : '...')
-        : '...';
+      const displayDate = dateYYMMDD
+        ? dateYYMMDD
+        : hasListedStatus && !isDefaultOrEmptyBookTitle(title)
+          ? title
+          : '...';
       const hasDateText = displayDate !== '...';
       if (dateBtn.textContent !== displayDate) {
         dateBtn.textContent = displayDate;
@@ -1964,14 +2375,19 @@
         'aria-expanded',
         metaPopoverEl && metaPopoverEl.parentElement && metaPopoverAnchorEl === dateBtn ? 'true' : 'false'
       );
+      if (typeof onBookMetaChanged === 'function') onBookMetaChanged(bookEl);
     }
 
     function syncAllBookMetaUI() {
       if (isSharePreview) return;
-      if (metaPopoverBookEl && (!booksContainer.contains(metaPopoverBookEl) || !isBookMode())) {
+      const allowPopover = isBookMode() || document.body.classList.contains('archive-reader-open');
+      if (metaPopoverBookEl && (!booksContainer.contains(metaPopoverBookEl) || !allowPopover)) {
         closeBookMetaPopover({ commit: true });
       }
       getBooks().forEach((b) => syncBookMetaUI(b));
+      if (upcomingDraftsBootSynced) {
+        scheduleUpcomingDraftDatesSync();
+      }
     }
 
     async function syncRemoteBookStatusesFromWorker() {
@@ -1994,7 +2410,28 @@
           }
         }
 
+        const staleRemoteSlugsToUnpublish = new Set();
+
         const applyRemoteInfoToBook = (b, slug, info) => {
+          if (b.dataset.explicitUnpublished === '1' && info.status === 'staged') {
+            if (
+              b.dataset.bookStatus ||
+              b.dataset.timedRelease ||
+              b.dataset.timedExpires ||
+              b.dataset.bookCountdown ||
+              b.dataset.publishSlug
+            ) {
+              delete b.dataset.publishSlug;
+              setBookStatus(b, 'unpublished');
+              changed = true;
+            }
+            if (!isSlugOwnedByAnotherBook(slug, b)) {
+              staleRemoteSlugsToUnpublish.add(slug);
+            }
+            matchedRemoteSlugs.add(slug.toLowerCase());
+            matchedBooks.add(b);
+            return;
+          }
           if (info.status && getBookStatus(b) !== info.status) {
             setBookStatus(b, info.status);
             changed = true;
@@ -2087,12 +2524,14 @@
           }
         }
 
-        // Automatically sync any book with a current or future YYMMDD title sequentially so manifest updates don't race
+        // Sync explicitly staged or live timed books sequentially so manifest updates don't race
         const nowMs = Date.now();
         const booksToPush = [];
         const queuedPushSlugs = new Set();
         for (const b of localBooks) {
           if (b.dataset.explicitPrivate === '1') continue;
+          const localStatus = getBookStatus(b);
+          if (localStatus !== 'staged' && localStatus !== 'published') continue;
           const slug = getSlugForBook(b);
           if (!slug) continue;
           const lowerSlug = slug.toLowerCase();
@@ -2124,12 +2563,20 @@
 
         syncTimedBookShelves({ persist: false });
         snapshotBookSyncedSignatures();
+        lastSyncedUpcomingDraftsSig = JSON.stringify(
+          normalizeUpcomingDraftsList(res && res.upcomingDrafts)
+        );
+        upcomingDraftsBootSynced = true;
         syncAllBookMetaUI();
+        scheduleUpcomingDraftDatesSync({ immediate: true });
         if (changed) {
-          replaceCurrentSnapshot({ immediateSave: true, syncCloud: true });
+          replaceCurrentSnapshot({ immediateSave: true, syncCloud: true, immediateCloud: true });
         }
-        if (booksToPush.length > 0) {
+        if (staleRemoteSlugsToUnpublish.size > 0 || booksToPush.length > 0) {
           void (async () => {
+            for (const staleSlug of staleRemoteSlugsToUnpublish) {
+              await storage.unpublishBook(staleSlug).catch(() => {});
+            }
             for (const item of booksToPush) {
               if (!booksContainer.contains(item.bookEl)) continue;
               await pushBookStateToWorker(item.bookEl, item.opts).catch(() => {});
@@ -2446,6 +2893,7 @@
       isBookInActiveTimedWindow,
       syncBookMetaUI,
       syncAllBookMetaUI,
+      openBookMetaPopover,
       closeBookMetaPopover,
       syncRemoteBookStatusesFromWorker,
       mergeClassesFromCss,

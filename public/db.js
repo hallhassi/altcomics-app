@@ -568,6 +568,29 @@
       return data;
     }
 
+    async fetchRemoteBookStatuses() {
+      return this.fetchBookStatuses();
+    }
+
+    async syncUpcomingDrafts(drafts) {
+      const token = await this.getWorkerAuthToken();
+      const res = await fetch(`${getWorkerBaseUrl()}/upcoming-drafts`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ drafts: Array.isArray(drafts) ? drafts : [] }),
+      });
+
+      emitNetworkState(true);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error((data && data.error) || `Upcoming drafts sync failed (${res.status})`);
+      }
+      return data;
+    }
+
     async fetchPublishedSite() {
       const token = await this.getWorkerAuthToken();
       const res = await fetch(`${getWorkerBaseUrl()}/published`, {

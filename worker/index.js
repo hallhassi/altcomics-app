@@ -956,12 +956,13 @@ async function readSiteManifestWithEtag(env) {
       const parsed = await obj.json();
       if (parsed && typeof parsed === 'object' && parsed.books && typeof parsed.books === 'object') {
         if (!Array.isArray(parsed.hiddenStaticSlugs)) parsed.hiddenStaticSlugs = [];
+        if (!Array.isArray(parsed.upcomingDrafts)) parsed.upcomingDrafts = [];
         return { manifest: parsed, etag: obj.etag || null };
       }
     }
   } catch {}
 
-  const manifest = { books: {}, hiddenStaticSlugs: [], updatedAt: new Date().toISOString() };
+  const manifest = { books: {}, hiddenStaticSlugs: [], upcomingDrafts: [], updatedAt: new Date().toISOString() };
   try {
     const listed = await env.IMAGES_BUCKET.list({ prefix: PRIVATE_BOOKS_PREFIX, limit: 200 });
     for (const obj of listed.objects || []) {
@@ -1128,8 +1129,8 @@ export default {
           }
         }
 
-        // 2. Otherwise, check upcoming books with countdown enabled (earliest first -> synchronous queue)
-        const countdownQueue = entries
+        // 2. Otherwise, check upcoming books with countdown enabled from both staged books and upcoming ?edit drafts (earliest first)
+        const stagedCountdownQueue = entries
           .map((e) => ({ entry: e, evalRes: evaluateBookAccess(e, nowMs) }))
           .filter(
             ({ entry, evalRes }) =>
@@ -1138,12 +1139,50 @@ export default {
               Number.isFinite(evalRes.releaseMs) &&
               nowMs < evalRes.releaseMs
           )
-          .sort((a, b) => a.evalRes.releaseMs - b.evalRes.releaseMs);
+          .map(({ entry, evalRes }) => ({
+            entry,
+            releaseMs: evalRes.releaseMs,
+            isDraft: false,
+          }));
+
+        const manifestBookSlugsLower = new Set(
+          entries.map((e) => (e && typeof e.slug === 'string' ? e.slug.toLowerCase() : '')).filter(Boolean)
+        );
+        const draftCountdownQueue = (Array.isArray(manifest.upcomingDrafts) ? manifest.upcomingDrafts : [])
+          .map((d) => {
+            if (!d || typeof d !== 'object') return null;
+            const slug = normalizePublishSlug(d.slug);
+            const releaseMs = d.releaseAt ? Date.parse(d.releaseAt) : NaN;
+            const expiresMs = d.expiresAt ? Date.parse(d.expiresAt) : NaN;
+            if (!slug || !Number.isFinite(releaseMs) || !Number.isFinite(expiresMs) || expiresMs <= releaseMs) {
+              return null;
+            }
+            if (nowMs >= releaseMs) return null;
+            if (manifestBookSlugsLower.has(slug.toLowerCase())) return null;
+            return {
+              entry: {
+                slug,
+                title: slug,
+                releaseAt: new Date(releaseMs).toISOString(),
+                expiresAt: new Date(expiresMs).toISOString(),
+                permanent: false,
+              },
+              releaseMs,
+              isDraft: true,
+            };
+          })
+          .filter(Boolean);
+
+        const countdownQueue = [...stagedCountdownQueue, ...draftCountdownQueue].sort(
+          (a, b) => a.releaseMs - b.releaseMs
+        );
+
+        const timedNoticeHtml =
+          typeof manifest.timedNoticeHtml === 'string' ? stripScriptTags(manifest.timedNoticeHtml) : '';
 
         if (countdownQueue.length > 0) {
-          const next = countdownQueue[0].entry;
-          const timedNoticeHtml =
-            typeof manifest.timedNoticeHtml === 'string' ? stripScriptTags(manifest.timedNoticeHtml) : '';
+          const nextItem = countdownQueue[0];
+          const next = nextItem.entry;
           return noStoreJsonResponse(
             {
               mode: 'countdown',
@@ -1154,6 +1193,7 @@ export default {
               expiresAt: next.expiresAt,
               countdown: true,
               permanent: Boolean(next.permanent),
+              isDraftCountdown: Boolean(nextItem.isDraft),
               timedNoticeHtml,
               serverNow: new Date(nowMs).toISOString(),
             },
@@ -1183,8 +1223,10 @@ export default {
         return noStoreJsonResponse(
           {
             mode: 'index',
+            isOwner,
             issues,
             hiddenSlugs: Array.from(hiddenSlugs),
+            timedNoticeHtml,
             serverNow: new Date(nowMs).toISOString(),
           },
           200,
@@ -1807,6 +1849,60 @@ export default {
       }
     }
 
+    // POST /upcoming-drafts -> saves upcoming ?edit draft dates (date metadata only, no book content) for site countdown
+    if (request.method === 'POST' && url.pathname === '/upcoming-drafts') {
+      if (!hasAllowedEmailsConfigured(env)) {
+        return jsonResponse(
+          { error: 'Site management requires ALLOWED_EMAILS to be configured on the Worker' },
+          403,
+          corsHeaders
+        );
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+      const rawDrafts = body && Array.isArray(body.drafts) ? body.drafts : null;
+      if (!rawDrafts) {
+        return jsonResponse({ error: 'Invalid drafts list' }, 400, corsHeaders);
+      }
+      const bySlug = new Map();
+      for (const item of rawDrafts.slice(0, 100)) {
+        if (!item || typeof item !== 'object') continue;
+        const slug = normalizePublishSlug(item.slug);
+        const releaseMs = typeof item.releaseAt === 'string' ? Date.parse(item.releaseAt) : NaN;
+        const expiresMs = typeof item.expiresAt === 'string' ? Date.parse(item.expiresAt) : NaN;
+        if (!slug || !Number.isFinite(releaseMs) || !Number.isFinite(expiresMs) || expiresMs <= releaseMs) {
+          continue;
+        }
+        const key = slug.toLowerCase();
+        if (!bySlug.has(key)) {
+          bySlug.set(key, {
+            slug,
+            releaseAt: new Date(releaseMs).toISOString(),
+            expiresAt: new Date(expiresMs).toISOString(),
+          });
+        }
+      }
+      const sanitizedDrafts = Array.from(bySlug.values()).sort(
+        (a, b) => Date.parse(a.releaseAt) - Date.parse(b.releaseAt)
+      );
+      try {
+        await updateSiteManifest(env, (manifest) => {
+          manifest.upcomingDrafts = sanitizedDrafts;
+        });
+        return noStoreJsonResponse({ ok: true, upcomingDrafts: sanitizedDrafts }, 200, corsHeaders);
+      } catch (err) {
+        return noStoreJsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to save upcoming drafts' },
+          502,
+          corsHeaders
+        );
+      }
+    }
+
     // POST /publish -> commits content/books/<slug>.json and inserts link into content/index.html via GitHub API
     if (request.method === 'POST' && url.pathname === '/publish') {
       if (!hasAllowedEmailsConfigured(env)) {
@@ -2124,6 +2220,7 @@ export default {
           {
             books: manifest.books || {},
             hiddenStaticSlugs: manifest.hiddenStaticSlugs || [],
+            upcomingDrafts: Array.isArray(manifest.upcomingDrafts) ? manifest.upcomingDrafts : [],
             serverNow: new Date().toISOString(),
           },
           200,

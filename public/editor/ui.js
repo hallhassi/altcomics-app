@@ -21,22 +21,6 @@
     topLevel.className = 'toplevel';
     topLevel.tabIndex = -1;
 
-    const menuToggleBtn = createDivButton('menu-toggle', '☰', {
-      'aria-label': 'Menu',
-      'aria-expanded': 'false',
-    });
-
-    const topLevelButtons = document.createElement('div');
-    topLevelButtons.className = 'toplevelbuttons';
-
-    const indexLink = document.createElement('a');
-    indexLink.className = 'indexlink';
-    indexLink.href = './';
-    indexLink.textContent = 'index';
-
-    const archivesBtn = createDivButton('archivesbutton', 'archive', { 'aria-pressed': 'false' });
-    const editorBtn = createDivButton('editorbutton', 'editor', { 'aria-pressed': 'true' });
-
     const sharedIcons = window.BookApp && window.BookApp.icons;
     const createLucideIcon =
       sharedIcons && typeof sharedIcons.createLucideIcon === 'function'
@@ -54,15 +38,60 @@
       btn.replaceChildren(createLucideIcon(iconName));
     }
 
+    const breadcrumbNav = document.createElement('nav');
+    breadcrumbNav.className = 'owner-breadcrumb';
+    breadcrumbNav.setAttribute('aria-label', 'Location');
+
+    const breadcrumbHomeLink = document.createElement('a');
+    breadcrumbHomeLink.className = 'owner-breadcrumb-home';
+    breadcrumbHomeLink.href = './';
+    breadcrumbHomeLink.setAttribute('aria-label', 'Index');
+    breadcrumbHomeLink.title = 'Index';
+    breadcrumbHomeLink.appendChild(createLucideIcon('house'));
+
+    const breadcrumbSep1 = document.createElement('span');
+    breadcrumbSep1.className = 'owner-breadcrumb-sep';
+    breadcrumbSep1.textContent = '/';
+    breadcrumbSep1.setAttribute('aria-hidden', 'true');
+
+    const breadcrumbSectionBtn = createDivButton('owner-breadcrumb-item owner-breadcrumb-section', 'edit');
+
+    const breadcrumbSep2 = document.createElement('span');
+    breadcrumbSep2.className = 'owner-breadcrumb-sep owner-breadcrumb-sep-book';
+    breadcrumbSep2.textContent = '/';
+    breadcrumbSep2.setAttribute('aria-hidden', 'true');
+    breadcrumbSep2.hidden = true;
+
+    const breadcrumbBookLabel = document.createElement('span');
+    breadcrumbBookLabel.className = 'owner-breadcrumb-item owner-breadcrumb-book is-current';
+    breadcrumbBookLabel.hidden = true;
+
+    breadcrumbNav.append(
+      breadcrumbHomeLink,
+      breadcrumbSep1,
+      breadcrumbSectionBtn,
+      breadcrumbSep2,
+      breadcrumbBookLabel
+    );
+
+    // Unmounted compatibility refs (kept so auth sync wiring stays intact)
+    const menuToggleBtn = createDivButton('menu-toggle', '☰', {
+      'aria-label': 'Menu',
+      'aria-expanded': 'false',
+    });
+    const topLevelButtons = document.createElement('div');
+    topLevelButtons.className = 'toplevelbuttons';
+    const indexLink = document.createElement('a');
+    indexLink.className = 'indexlink';
+    indexLink.href = './';
+    indexLink.textContent = 'index';
+    const archivesBtn = createDivButton('archivesbutton', 'archive', { 'aria-pressed': 'false' });
+    const editorBtn = createDivButton('editorbutton', 'editor', { 'aria-pressed': 'true' });
+
     const pdfBtn = createIconButton('top-right-btn icon-square-btn pdf', 'download', {
       'aria-label': 'Save as PDF',
       title: 'Save as PDF',
     });
-    const installAppBtn = createDivButton('installapp', 'install app');
-    installAppBtn.style.display = 'none';
-    if (window.BookApp && window.BookApp.pwa && typeof window.BookApp.pwa.wireButton === 'function') {
-      window.BookApp.pwa.wireButton(installAppBtn);
-    }
     const darkModeBtn = createIconButton('top-right-btn icon-square-btn darkmode', 'moon', {
       'aria-label': 'Switch to dark mode',
       title: 'Dark mode',
@@ -218,15 +247,7 @@
       document.body.classList.add('share-preview');
     } else {
       document.body.classList.add('mode-book');
-      topLevelButtons.append(
-        indexLink,
-        editorBtn,
-        archivesBtn,
-        installAppBtn,
-        authBtn
-      );
-      menuWrap.append(menuToggleBtn, topLevelButtons);
-      topLevel.append(menuWrap);
+      topLevel.append(breadcrumbNav);
       topLeftRow.append(topLevel, locationSwitcher);
       topLeftCol.append(topLeftRow);
       topLeftBar.append(topLeftCol);
@@ -304,26 +325,12 @@
 
     sharesSectionHeader.append(sharesSectionTitle);
 
-    const sharesUrlForm = document.createElement('form');
-    sharesUrlForm.className = 'shares-url-form';
-
-    const sharesUrlInput = document.createElement('input');
-    sharesUrlInput.type = 'text';
-    sharesUrlInput.className = 'shares-url-input';
-    sharesUrlInput.placeholder = 'paste share url or id';
-    sharesUrlInput.spellcheck = false;
-    sharesUrlInput.autocomplete = 'off';
-    sharesUrlInput.setAttribute('aria-label', 'Share link or ID');
-
-    const restoreShareUrlBtn = createDivButton('', 'restore');
-    sharesUrlForm.append(sharesUrlInput, restoreShareUrlBtn);
-
     const sharesStatus = document.createElement('div');
     sharesStatus.className = 'shares-status';
 
     const sharesList = document.createElement('div');
     sharesList.className = 'shares-list';
-    sharesSection.append(sharesSectionHeader, sharesUrlForm, sharesStatus, sharesList);
+    sharesSection.append(sharesSectionHeader, sharesStatus, sharesList);
 
     const backupsSection = document.createElement('section');
     backupsSection.className = 'system-section system-backups';
@@ -351,9 +358,29 @@
     const archiveReaderContainer = document.createElement('div');
     archiveReaderContainer.className = 'archive-reader';
 
+    const archiveReaderTimer = document.createElement('div');
+    archiveReaderTimer.className = 'archive-reader-timer timed-countdown';
+    archiveReaderTimer.setAttribute('aria-live', 'polite');
+    archiveReaderTimer.hidden = true;
+
+    const archiveReaderMeta = document.createElement('header');
+    archiveReaderMeta.className = 'archive-reader-meta';
+    archiveReaderMeta.hidden = true;
+
     const archiveReaderBooks = document.createElement('div');
     archiveReaderBooks.className = 'books archive-reader-books';
-    archiveReaderContainer.appendChild(archiveReaderBooks);
+
+    const archiveReaderDescription = document.createElement('section');
+    archiveReaderDescription.className = 'archive-reader-description';
+    archiveReaderDescription.setAttribute('aria-label', 'Description');
+    archiveReaderDescription.hidden = true;
+
+    archiveReaderContainer.append(
+      archiveReaderTimer,
+      archiveReaderMeta,
+      archiveReaderBooks,
+      archiveReaderDescription
+    );
 
     const archivesEmptyEl = document.createElement('div');
     archivesEmptyEl.className = 'archives-empty';
@@ -387,6 +414,11 @@
       colorSchemeMeta,
       userClassesStyle,
       topLevel,
+      breadcrumbNav,
+      breadcrumbHomeLink,
+      breadcrumbSectionBtn,
+      breadcrumbSep2,
+      breadcrumbBookLabel,
       menuToggleBtn,
       topLevelButtons,
       indexLink,
@@ -433,7 +465,10 @@
       booksContainer,
       archivesEmptyEl,
       archiveReaderContainer,
+      archiveReaderTimer,
+      archiveReaderMeta,
       archiveReaderBooks,
+      archiveReaderDescription,
       storageContainer,
       storageClassView,
       trashContainer,
@@ -443,9 +478,6 @@
       backupsHeader,
       saveBackupNowBtn,
       backupsList,
-      sharesUrlForm,
-      sharesUrlInput,
-      restoreShareUrlBtn,
       sharesStatus,
       sharesList,
     };

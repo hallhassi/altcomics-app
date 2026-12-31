@@ -57,6 +57,7 @@
     formatStorageGb,
     normalizeBookOriginals,
     resolveOriginalsHref,
+    dedupeBookTitle,
   } = editorUtils;
 
   const shareParam = new URLSearchParams(window.location.search).get('share');
@@ -93,6 +94,7 @@
 
   const initialViewMode = !isSharePreview ? window.__ALTCOMICS_INITIAL_VIEW__ || 'editor' : 'editor';
   let pendingTargetBookKey = !isSharePreview ? (window.__ALTCOMICS_TARGET_BOOK__ || '').trim() : '';
+  let pendingTargetView = !isSharePreview ? (window.__ALTCOMICS_TARGET_VIEW__ || '').trim() : '';
   let pendingImportShareId = !isSharePreview ? (window.__ALTCOMICS_IMPORT_SHARE__ || '').trim() : '';
   let pendingImportMode = !isSharePreview && window.__ALTCOMICS_IMPORT_MODE__ === 'group' ? 'group' : 'book';
   let pendingImportAllSharesMode =
@@ -107,11 +109,20 @@
 
   const EDITOR_LOCATION_STORAGE_KEY = 'altcomics-loc-editor';
   const ARCHIVES_LOCATION_STORAGE_KEY = 'altcomics-loc-archives';
+  const STAGE_LOCATION_STORAGE_KEY = 'altcomics-loc-stage';
+  const LIVE_LOCATION_STORAGE_KEY = 'altcomics-loc-live';
 
   function loadSavedLocationMemory(viewName) {
     if (isSharePreview) return null;
     try {
-      const key = viewName === 'archives' ? ARCHIVES_LOCATION_STORAGE_KEY : EDITOR_LOCATION_STORAGE_KEY;
+      const key =
+        viewName === 'live'
+          ? LIVE_LOCATION_STORAGE_KEY
+          : viewName === 'stage'
+            ? STAGE_LOCATION_STORAGE_KEY
+            : viewName === 'archives'
+              ? ARCHIVES_LOCATION_STORAGE_KEY
+              : EDITOR_LOCATION_STORAGE_KEY;
       const raw = localStorage.getItem(key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
@@ -122,29 +133,28 @@
     }
   }
 
-  const initialSavedLocation =
-    !isSharePreview && !pendingTargetBookKey && !pendingImportShareId && !pendingImportAllSharesMode
-      ? loadSavedLocationMemory(initialViewMode)
-      : null;
-
-  if (initialViewMode === 'archives') {
-    document.body.classList.add('archives-open');
-    if (!initialSavedLocation || !initialSavedLocation.archiveReaderOpen) {
-      document.body.classList.add('mode-book');
-    }
-  } else if (initialViewMode === 'system') {
-    document.body.classList.add('system-open');
-  } else if (initialSavedLocation) {
-    if (initialSavedLocation.location === 'storage') {
+  if (!isSharePreview) {
+    if (initialViewMode === 'live') {
+      document.body.classList.add('archives-open', 'live-open', 'archive-reader-open');
+    } else if (initialViewMode === 'stage') {
+      document.body.classList.add('archives-open', 'stage-open', 'archive-reader-open');
+    } else if (initialViewMode === 'archives') {
+      document.body.classList.add('archives-open');
+      if (pendingTargetBookKey) {
+        document.body.classList.add('archive-reader-open');
+      } else {
+        document.body.classList.add('mode-book');
+      }
+    } else if (initialViewMode === 'system') {
+      document.body.classList.add('system-open');
+    } else if (initialViewMode === 'storage') {
       document.body.classList.add('storage-open');
-    } else if (initialSavedLocation.location === 'trash') {
+    } else if (initialViewMode === 'trash') {
       document.body.classList.add('trash-open');
-    } else if (
-      initialSavedLocation.viewMode === 'book' ||
-      initialSavedLocation.viewMode === 'spread' ||
-      initialSavedLocation.viewMode === 'page'
-    ) {
-      document.body.classList.add(`mode-${initialSavedLocation.viewMode}`);
+    } else if (pendingTargetBookKey) {
+      document.body.classList.add(pendingTargetView === 'page' ? 'mode-page' : 'mode-spread');
+    } else {
+      document.body.classList.add('mode-book');
     }
   }
 
@@ -154,8 +164,11 @@
     colorSchemeMeta,
     userClassesStyle,
     topLevel,
-    menuToggleBtn,
-    topLevelButtons,
+    breadcrumbNav,
+    breadcrumbHomeLink,
+    breadcrumbSectionBtn,
+    breadcrumbSep2,
+    breadcrumbBookLabel,
     pdfBtn,
     darkModeBtn,
     shareBtn,
@@ -178,8 +191,6 @@
     storageBtn,
     trashBtn,
     systemBtn,
-    archivesBtn,
-    editorBtn,
     imageFileInput,
     classesBtn,
     spreadBtn,
@@ -192,7 +203,10 @@
     toolsContainer,
     booksContainer,
     archiveReaderContainer,
+    archiveReaderTimer,
+    archiveReaderMeta,
     archiveReaderBooks,
+    archiveReaderDescription,
     archivesEmptyEl,
     storageContainer,
     storageClassView,
@@ -478,6 +492,7 @@
     isBookInActiveTimedWindow,
     syncBookMetaUI,
     syncAllBookMetaUI,
+    openBookMetaPopover,
     closeBookMetaPopover,
     syncRemoteBookStatusesFromWorker,
     mergeClassesFromCss,
@@ -534,7 +549,12 @@
     replaceCurrentSnapshot: (opts) => replaceCurrentSnapshot(opts),
     scheduleSaveToDB: () => scheduleSaveToDB(),
     isArchivedBook: (b) => isArchivedBook(b),
+    isStagedBook: (b) => isStagedBook(b),
+    isLiveBook: (b) => isLiveBook(b),
+    openBookInShelf: (shelfName, bookEl) => openBookInShelf(shelfName, bookEl),
     reimportArchivedBookToEditor: (b) => reimportArchivedBookToEditor(b),
+    ensureUniqueBookName: (rawName, excludeBookEl) => ensureUniqueBookName(rawName, excludeBookEl),
+    onBookMetaChanged: (bookEl) => handleBookMetaChanged(bookEl),
   });
 
   const {
@@ -776,23 +796,9 @@
     }
   }
 
-  function openTopMenu() {
-    if (isSharePreview) return;
-    closeClassesDrawer();
-    topLevel.classList.add('menu-open');
-    menuToggleBtn.setAttribute('aria-expanded', 'true');
-    clampDropdownAboveBottomDock(menuToggleBtn, topLevelButtons, true);
-  }
+  function openTopMenu() {}
 
-  function closeTopMenu() {
-    if (!topLevel.classList.contains('menu-open')) return;
-    const active = document.activeElement;
-    if (active && topLevel.contains(active) && typeof active.blur === 'function') {
-      active.blur();
-    }
-    topLevel.classList.remove('menu-open');
-    menuToggleBtn.setAttribute('aria-expanded', 'false');
-  }
+  function closeTopMenu() {}
 
   function closeClassesDrawer(collapseAll = false) {
     if (!collapseAll) return;
@@ -826,17 +832,6 @@
   }
 
   if (!isSharePreview) {
-    topLevel.addEventListener('mouseenter', (e) => {
-      if (!canDesktopHoverExpand() || isTouchEmulatedMouseEvent(e)) return;
-      if (!topLevel.classList.contains('menu-open')) {
-        drawerHoverOpenedAt.set(topLevel, Date.now());
-      }
-      openTopMenu();
-    });
-    topLevel.addEventListener('mouseleave', () => {
-      if (!canDesktopHoverExpand()) return;
-      closeTopMenu();
-    });
 
     syncResponsiveControlsPlacement();
     if (mobileDockMedia) {
@@ -874,9 +869,6 @@
             height: r.height,
           };
         }
-      }
-      if (topLevel.classList.contains('menu-open')) {
-        clampDropdownAboveBottomDock(menuToggleBtn, topLevelButtons, true);
       }
       clampDropdownAboveBottomDock(classesDrawer, classesBody, false);
     });
@@ -2275,6 +2267,69 @@
     return normalizeBookOriginals(bookEl.dataset.bookOriginals);
   }
 
+  function ensureUniqueBookName(rawName, excludeBookEl = null) {
+    const clean = normalizeBookMetaLine(rawName);
+    if (!clean) return '';
+    const existing = [];
+    for (const b of getBooks()) {
+      if (!b || b === excludeBookEl || b.classList.contains('pending-new-book')) continue;
+      const otherName = getBookName(b);
+      if (otherName) existing.push(otherName);
+    }
+    return dedupeBookTitle(clean, existing);
+  }
+
+  function ensureAllUniqueBookNames() {
+    const used = [];
+    let changed = false;
+    for (const b of getBooks()) {
+      if (!b || b.classList.contains('pending-new-book')) continue;
+      const rawName = getBookName(b);
+      if (!rawName) continue;
+      const unique = dedupeBookTitle(rawName, used);
+      used.push(unique);
+      if (unique !== rawName) {
+        b.dataset.bookName = unique;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function getBookBreadcrumbTitle(bookEl) {
+    if (!bookEl || !booksContainer.contains(bookEl)) return '';
+    const used = [];
+    const books = getBooks().filter((b) => !b.classList.contains('pending-new-book'));
+    for (const b of books) {
+      const explicitName = getBookName(b);
+      const rawTitle = getBookTitle(b);
+      const base =
+        explicitName ||
+        (rawTitle && !isDefaultOrEmptyBookTitle(rawTitle) ? rawTitle : 'untitled');
+      const unique = dedupeBookTitle(base, used);
+      used.push(unique);
+      if (b === bookEl) return unique;
+    }
+    const fallbackName = getBookName(bookEl);
+    const fallbackDate = getBookTitle(bookEl);
+    return fallbackName || (fallbackDate && !isDefaultOrEmptyBookTitle(fallbackDate) ? fallbackDate : 'untitled');
+  }
+
+  function handleBookMetaChanged(bookEl) {
+    if (!bookEl) return;
+    if (isArchiveReaderOpen() && archiveReaderBookEl === bookEl) {
+      renderArchiveReaderMeta(bookEl);
+    }
+    syncBreadcrumbUI();
+  }
+
+  function navigateToIndex() {
+    if (isSharePreview) return;
+    closeBookMetaPopover({ commit: true });
+    saveLocationMemoryNow();
+    window.location.assign('./');
+  }
+
   function getCopiedBookFromPaste(clipboardData) {
     const internalClipId = clipboardData ? clipboardData.getData(CLIPBOARD_MIME) : '';
     const plainText = clipboardData ? (clipboardData.getData('text/plain') || '').trim() : '';
@@ -2387,6 +2442,7 @@
     if (!bookEl) return 'unpublished';
     if (bookEl.classList.contains('private') || bookEl.dataset.bookStatus === 'private') return 'private';
     if (bookEl.classList.contains('published') || bookEl.dataset.bookStatus === 'published') return 'published';
+    if (bookEl.dataset.explicitUnpublished === '1') return 'unpublished';
     if (bookEl.dataset.bookStatus === 'staged' || Boolean(bookEl.dataset.timedRelease)) return 'staged';
     return 'unpublished';
   }
@@ -2400,8 +2456,15 @@
     bookEl.classList.remove('published', 'private');
     if (normalized === 'published') bookEl.classList.add('published');
     else if (normalized === 'private') bookEl.classList.add('private');
-    if (normalized === 'unpublished') delete bookEl.dataset.bookStatus;
-    else bookEl.dataset.bookStatus = normalized;
+    if (normalized === 'unpublished') {
+      delete bookEl.dataset.bookStatus;
+      delete bookEl.dataset.timedRelease;
+      delete bookEl.dataset.timedExpires;
+      delete bookEl.dataset.bookCountdown;
+    } else {
+      delete bookEl.dataset.explicitUnpublished;
+      bookEl.dataset.bookStatus = normalized;
+    }
   }
 
   const DEFAULT_BOOK_TITLE = 'untitled';
@@ -2545,6 +2608,25 @@
     let changed = false;
 
     for (const b of books) {
+      if (
+        b.dataset.explicitUnpublished === '1' &&
+        !b.classList.contains('published') &&
+        !b.classList.contains('private') &&
+        b.dataset.bookStatus !== 'published' &&
+        b.dataset.bookStatus !== 'private'
+      ) {
+        if (
+          b.dataset.bookStatus ||
+          b.dataset.timedRelease ||
+          b.dataset.timedExpires ||
+          b.dataset.bookCountdown
+        ) {
+          setBookStatus(b, 'unpublished');
+          changed = true;
+        }
+        continue;
+      }
+
       const slug = (b.dataset.publishSlug || '').trim();
       const title = getBookTitle(b);
       if (slug === '260918') {
@@ -2558,40 +2640,8 @@
           b.dataset.bookEverLive = '1';
           changed = true;
         }
-      } else if (slug === '261225') {
-        if (title !== '261225') {
-          b.dataset.bookTitle = '261225';
-          changed = true;
-        }
       } else if (slug && !title) {
         b.dataset.bookTitle = slug;
-        changed = true;
-      }
-    }
-
-    const has261225 = books.some((b) => getBookTitle(b) === '261225' || b.dataset.publishSlug === '261225');
-    if (!has261225) {
-      const candidate = books.find(
-        (b) =>
-          !getBookTitle(b) &&
-          b.dataset.publishSlug !== '260918' &&
-          getBookStatus(b) !== 'published'
-      );
-      if (candidate) {
-        candidate.dataset.bookTitle = '261225';
-        candidate.dataset.publishSlug = '261225';
-        changed = true;
-      }
-    }
-
-    const xmasBook = getBooks().find((b) => getBookTitle(b) === '261225');
-    if (xmasBook && xmasBook.dataset.explicitUnpublished !== '1') {
-      const win = parseYYMMDDWindow('261225');
-      if (win && !xmasBook.dataset.timedRelease && getBookStatus(xmasBook) === 'unpublished') {
-        xmasBook.dataset.timedRelease = win.releaseIso;
-        xmasBook.dataset.timedExpires = win.expiresIso;
-        xmasBook.dataset.bookCountdown = '1';
-        setBookStatus(xmasBook, Date.now() >= win.releaseMs && Date.now() < win.expiresMs ? 'published' : 'staged');
         changed = true;
       }
     }
@@ -2688,7 +2738,7 @@
       return { removed: false, removedBook: null };
     }
     firstViewNewBook = null;
-    if (getBooks().filter((b) => !isArchivedBook(b)).length > 1 && isAutoDeletableEmptyBook(candidate)) {
+    if (getBooks().filter((b) => isEditorBook(b)).length > 1 && isAutoDeletableEmptyBook(candidate)) {
       candidate.remove();
       ensureAllBooksValid();
       syncBookButtons();
@@ -2707,7 +2757,7 @@
     }
 
     let books = getBooks();
-    if (books.filter((b) => !isArchivedBook(b)).length === 0) {
+    if (books.filter((b) => isEditorBook(b)).length === 0) {
       booksContainer.prepend(createBook(true));
       books = getBooks();
     }
@@ -2715,7 +2765,7 @@
     // Automatically remove empty books that have no custom title (keep at least 1 editor book,
     // and preserve a brand-new book during its first view of its new page)
     for (const b of books.slice()) {
-      if (getBooks().filter((bookEl) => !isArchivedBook(bookEl)).length <= 1) break;
+      if (getBooks().filter((bookEl) => isEditorBook(bookEl)).length <= 1) break;
       if (isAutoDeletableEmptyBook(b)) {
         b.remove();
       }
@@ -2723,6 +2773,7 @@
 
     getBooks().forEach((b) => ensureTrailingSignature(b));
     ensureInitialBookTitlesAndSchedule();
+    ensureAllUniqueBookNames();
     ensureBookDocIds();
     sortBooksByTitleDesc();
     syncBookShelfVisibility();
@@ -2731,7 +2782,7 @@
 
   function removeBookIfEmpty(bookEl) {
     if (!bookEl || !booksContainer.contains(bookEl)) return false;
-    if (bookEl === firstViewNewBook || getBookStatus(bookEl) !== 'unpublished' || isArchivedBook(bookEl)) {
+    if (bookEl === firstViewNewBook || getBookStatus(bookEl) !== 'unpublished' || !isEditorBook(bookEl)) {
       return false;
     }
     const hasTitle = hasBookTitle(bookEl);
@@ -2746,7 +2797,7 @@
 
     const contentEmpty = noRealSigs || isBookContentEmpty(bookEl);
     if (contentEmpty) {
-      if (getBooks().filter((b) => !isArchivedBook(b)).length > 1) {
+      if (getBooks().filter((b) => isEditorBook(b)).length > 1) {
         bookEl.remove();
         return true;
       }
@@ -3010,31 +3061,173 @@
   }
 
   let archiveReaderBookEl = null;
+  let archiveReaderTimerId = null;
 
-  function isArchivedBook(bookEl) {
+  function getBookWindow(bookEl) {
+    if (!bookEl || !bookEl.dataset) return null;
+    const fromTitle = parseYYMMDDWindow(getBookTitle(bookEl));
+    if (fromTitle) return fromTitle;
+    const fromSlug = parseYYMMDDWindow(bookEl.dataset.publishSlug || '');
+    if (fromSlug) return fromSlug;
+    const releaseMs = Date.parse(bookEl.dataset.timedRelease || '');
+    const expiresMs = Date.parse(bookEl.dataset.timedExpires || '');
+    if (Number.isFinite(releaseMs) && Number.isFinite(expiresMs) && expiresMs > releaseMs) {
+      return { releaseMs, expiresMs };
+    }
+    return null;
+  }
+
+  function getBookShelf(bookEl, now = Date.now()) {
     if (!bookEl || !bookEl.classList || bookEl.classList.contains('pending-new-book')) {
-      return false;
+      return 'editor';
     }
     const st = getBookStatus(bookEl);
-    if (st === 'published' || st === 'private') return true;
-    if (
-      bookEl.dataset &&
-      (bookEl.dataset.bookEverLive === '1' || bookEl.dataset.bookPermanent === '1')
-    ) {
-      return true;
+    const win = getBookWindow(bookEl);
+    const explicitPrivate = bookEl.dataset && bookEl.dataset.explicitPrivate === '1';
+    const isPermanent = bookEl.dataset && bookEl.dataset.bookPermanent === '1';
+    const everLive = bookEl.dataset && bookEl.dataset.bookEverLive === '1';
+    if (!explicitPrivate && win && now >= win.releaseMs && now < win.expiresMs) {
+      if (st === 'published' || st === 'staged') {
+        return 'live';
+      }
     }
-    return false;
+    if (!explicitPrivate && st === 'staged' && (!win || now < win.releaseMs)) {
+      return 'stage';
+    }
+    if (st === 'private' || st === 'published' || everLive || isPermanent || explicitPrivate) {
+      return 'archives';
+    }
+    return 'editor';
+  }
+
+  function isLiveBook(bookEl) {
+    return getBookShelf(bookEl) === 'live';
+  }
+
+  function isStagedBook(bookEl) {
+    return getBookShelf(bookEl) === 'stage';
+  }
+
+  function isArchivedBook(bookEl) {
+    return getBookShelf(bookEl) === 'archives';
+  }
+
+  function isEditorBook(bookEl) {
+    return getBookShelf(bookEl) === 'editor';
+  }
+
+  function isStageMode() {
+    return document.body.classList.contains('stage-open');
+  }
+
+  function isLiveMode() {
+    return document.body.classList.contains('live-open');
   }
 
   function isArchivesMode() {
     return document.body.classList.contains('archives-open');
   }
 
+  function getCurrentShelfMode() {
+    if (isLiveMode()) return 'live';
+    if (isStageMode()) return 'stage';
+    if (isArchivesMode()) return 'archives';
+    return 'editor';
+  }
+
+  function isReaderShelfMode(shelfName = getCurrentShelfMode()) {
+    return shelfName === 'live' || shelfName === 'stage' || shelfName === 'archives';
+  }
+
   function isArchiveReaderOpen() {
     return document.body.classList.contains('archive-reader-open');
   }
 
-  function syncViewUrl(modeName) {
+  function getDefaultBookForShelf(shelfName) {
+    const books = getBooks().filter(
+      (b) => !b.classList.contains('pending-new-book') && getBookShelf(b) === shelfName
+    );
+    if (books.length === 0) return null;
+    if (shelfName === 'stage' || shelfName === 'live') {
+      return books
+        .slice()
+        .sort((a, b) => {
+          const wa = getBookWindow(a);
+          const wb = getBookWindow(b);
+          const ra = wa && Number.isFinite(wa.releaseMs) ? wa.releaseMs : Infinity;
+          const rb = wb && Number.isFinite(wb.releaseMs) ? wb.releaseMs : Infinity;
+          return ra - rb;
+        })[0];
+    }
+    return books[0];
+  }
+
+  function formatReader24hRemaining(ms) {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+    if (totalSec > 86400) {
+      const days = Math.floor(totalSec / 86400);
+      const hours = Math.floor((totalSec % 86400) / 3600);
+      const minutes = Math.floor((totalSec % 3600) / 60);
+      const seconds = totalSec % 60;
+      return `${days}d ${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+    }
+    const hours = Math.floor(totalSec / 3600);
+    const minutes = Math.floor((totalSec % 3600) / 60);
+    const seconds = totalSec % 60;
+    if (hours > 0) return `${hours}h ${pad2(minutes)}m ${pad2(seconds)}s`;
+    if (minutes > 0) return `${minutes}m ${pad2(seconds)}s`;
+    return `${seconds}s`;
+  }
+
+  function stopArchiveReaderTimer() {
+    if (archiveReaderTimerId !== null) {
+      clearInterval(archiveReaderTimerId);
+      archiveReaderTimerId = null;
+    }
+    if (archiveReaderTimer) {
+      archiveReaderTimer.hidden = true;
+      archiveReaderTimer.textContent = '';
+      archiveReaderTimer.classList.remove('is-paused');
+    }
+  }
+
+  function syncArchiveReaderTimer(bookEl) {
+    stopArchiveReaderTimer();
+    if (!archiveReaderTimer || !bookEl || !booksContainer.contains(bookEl)) return;
+    const shelf = getCurrentShelfMode();
+    if (shelf === 'stage') {
+      archiveReaderTimer.textContent = '24h 00m 00s';
+      archiveReaderTimer.classList.add('is-paused');
+      archiveReaderTimer.hidden = false;
+      return;
+    }
+    if (shelf === 'live') {
+      const win = getBookWindow(bookEl);
+      if (!win || !Number.isFinite(win.expiresMs)) return;
+      const tick = () => {
+        if (!isLiveMode() || !isArchiveReaderOpen() || archiveReaderBookEl !== bookEl) {
+          stopArchiveReaderTimer();
+          return;
+        }
+        const rem = win.expiresMs - Date.now();
+        if (rem <= 0) {
+          stopArchiveReaderTimer();
+          if (typeof syncTimedBookShelves === 'function') {
+            syncTimedBookShelves({ persist: true });
+          }
+          return;
+        }
+        archiveReaderTimer.textContent = formatReader24hRemaining(rem);
+      };
+      archiveReaderTimer.classList.remove('is-paused');
+      archiveReaderTimer.hidden = false;
+      tick();
+      archiveReaderTimerId = setInterval(tick, 1000);
+    }
+  }
+
+  function syncViewUrl(modeName, { targetBook = null, view = '' } = {}) {
     if (
       isSharePreview ||
       typeof window === 'undefined' ||
@@ -3047,22 +3240,92 @@
       const url = new URL(window.location.href);
       url.searchParams.delete('edit');
       url.searchParams.delete('archives');
+      url.searchParams.delete('stage');
+      url.searchParams.delete('live');
       url.searchParams.delete('system');
+      url.searchParams.delete('storage');
+      url.searchParams.delete('trash');
       url.searchParams.delete('target');
+      url.searchParams.delete('view');
       url.searchParams.delete('importShare');
       url.searchParams.delete('importMode');
       url.searchParams.delete('importAllShares');
-      if (modeName === 'archives') {
+      const targetKey =
+        typeof targetBook === 'string'
+          ? targetBook.trim()
+          : targetBook
+            ? getBookStableKey(targetBook)
+            : '';
+      if (modeName === 'live') {
+        url.searchParams.set('live', '');
+        if (targetKey) url.searchParams.set('target', targetKey);
+      } else if (modeName === 'stage') {
+        url.searchParams.set('stage', '');
+        if (targetKey) url.searchParams.set('target', targetKey);
+      } else if (modeName === 'archives') {
         url.searchParams.set('archives', '');
+        if (targetKey) url.searchParams.set('target', targetKey);
       } else if (modeName === 'system') {
         url.searchParams.set('edit', '');
         url.searchParams.set('system', '1');
+      } else if (modeName === 'storage') {
+        url.searchParams.set('edit', '');
+        url.searchParams.set('storage', '');
+      } else if (modeName === 'trash') {
+        url.searchParams.set('edit', '');
+        url.searchParams.set('trash', '');
       } else {
         url.searchParams.set('edit', '');
+        if (targetKey) {
+          url.searchParams.set('target', targetKey);
+          if (view === 'page') url.searchParams.set('view', 'page');
+        }
       }
       const cleanSearch = url.search.replace(/=(?=&|$)/g, '');
       window.history.replaceState(null, '', `${url.pathname}${cleanSearch}${url.hash}`);
     } catch (_) {}
+  }
+
+  function syncCurrentViewUrl() {
+    if (
+      isSharePreview ||
+      pendingTargetBookKey ||
+      pendingImportShareId ||
+      pendingImportAllSharesMode ||
+      (typeof getIsApplyingCloudState === 'function' && getIsApplyingCloudState())
+    ) {
+      return;
+    }
+    if (document.body.classList.contains('system-open')) {
+      syncViewUrl('system');
+      return;
+    }
+    const shelf = getCurrentShelfMode();
+    if (isReaderShelfMode(shelf)) {
+      if (isArchiveReaderOpen() && !archiveReaderBookEl) {
+        return;
+      }
+      syncViewUrl(shelf, {
+        targetBook: isArchiveReaderOpen() ? archiveReaderBookEl : null,
+      });
+      return;
+    }
+    if (document.body.classList.contains('storage-open')) {
+      syncViewUrl('storage');
+      return;
+    }
+    if (document.body.classList.contains('trash-open')) {
+      syncViewUrl('trash');
+      return;
+    }
+    if (viewMode === 'spread' || viewMode === 'page') {
+      syncViewUrl('editor', {
+        targetBook: getCurrentBook(),
+        view: viewMode === 'page' ? 'page' : '',
+      });
+      return;
+    }
+    syncViewUrl('editor');
   }
 
   let saveLocationMemoryTimer = null;
@@ -3078,16 +3341,24 @@
       return;
     }
     try {
-      if (isArchivesMode()) {
+      const shelf = getCurrentShelfMode();
+      if (isReaderShelfMode(shelf)) {
         const activeBook = archiveReaderBookEl || getCurrentBook();
         const payload = {
+          shelfMode: shelf,
           archiveReaderOpen: isArchiveReaderOpen(),
           bookKey: getBookStableKey(activeBook),
           scrollX: Math.round(booksContainer.scrollLeft || 0),
           scrollY: Math.round(window.scrollY || 0),
           savedAt: Date.now(),
         };
-        localStorage.setItem(ARCHIVES_LOCATION_STORAGE_KEY, JSON.stringify(payload));
+        const storageKey =
+          shelf === 'live'
+            ? LIVE_LOCATION_STORAGE_KEY
+            : shelf === 'stage'
+              ? STAGE_LOCATION_STORAGE_KEY
+              : ARCHIVES_LOCATION_STORAGE_KEY;
+        localStorage.setItem(storageKey, JSON.stringify(payload));
       } else {
         const curLoc = getCurrentLocation();
         const activeBook = getCurrentBook();
@@ -3095,6 +3366,7 @@
         const pages = activeBook ? getBookPages(activeBook) : [];
         const pageIndex = activePage ? pages.indexOf(activePage) : -1;
         const payload = {
+          shelfMode: 'editor',
           location: curLoc,
           viewMode,
           bookKey: getBookStableKey(activeBook),
@@ -3181,22 +3453,41 @@
     });
   }
 
-  function applySavedViewState(saved, { viewName = null } = {}) {
+  function applySavedViewState(saved, { viewName = null, restoreArchiveReader = false } = {}) {
     if (!saved || typeof saved !== 'object') return false;
-    const mode = viewName || (saved.archivesMode ? 'archives' : 'editor');
+    const mode = viewName || saved.shelfMode || (saved.archivesMode ? 'archives' : 'editor');
+
+    if (mode === 'live' || mode === 'stage') {
+      const matched = saved.bookKey
+        ? findBookByTargetKey(saved.bookKey, { shelf: mode })
+        : null;
+      const resolved = matched || getDefaultBookForShelf(mode);
+      if (resolved && (restoreArchiveReader || saved.archiveReaderOpen !== false)) {
+        setShelfMode(mode, { targetBook: resolved, skipUrlUpdate: true, keepReaderOpen: true });
+        openArchiveReader(resolved);
+        if (matched && typeof saved.scrollY === 'number' && saved.scrollY > 0) {
+          restoreSavedScrollPosition({ scrollY: saved.scrollY });
+        }
+        return true;
+      }
+      setShelfMode(mode, { targetBook: resolved, skipUrlUpdate: true });
+      return Boolean(resolved);
+    }
 
     if (mode === 'archives') {
       const matched = saved.bookKey
-        ? findBookByTargetKey(saved.bookKey, { archivedOnly: true })
+        ? findBookByTargetKey(saved.bookKey, { shelf: 'archives' })
         : null;
-      const fallbackBook = matched || getVisibleBooks()[0] || null;
-      if (saved.archiveReaderOpen && matched) {
-        setArchivesMode(true, { targetBook: matched, skipUrlUpdate: true });
+      if (restoreArchiveReader && saved.archiveReaderOpen && matched) {
+        setShelfMode('archives', { targetBook: matched, skipUrlUpdate: true, keepReaderOpen: true });
         openArchiveReader(matched);
-        restoreSavedScrollPosition({ scrollY: saved.scrollY });
+        if (typeof saved.scrollY === 'number' && saved.scrollY > 0) {
+          restoreSavedScrollPosition({ scrollY: saved.scrollY });
+        }
         return true;
       }
-      setArchivesMode(true, { targetBook: fallbackBook, skipUrlUpdate: true });
+      const fallbackBook = matched || getDefaultBookForShelf('archives');
+      setShelfMode('archives', { targetBook: fallbackBook, skipUrlUpdate: true });
       if (matched || (typeof saved.scrollX === 'number' && saved.scrollX > 0)) {
         restoreSavedScrollPosition({ scrollX: saved.scrollX, scrollY: saved.scrollY });
       }
@@ -3204,7 +3495,7 @@
     }
 
     const matched = saved.bookKey
-      ? findBookByTargetKey(saved.bookKey, { editorOnly: true })
+      ? findBookByTargetKey(saved.bookKey, { shelf: 'editor' })
       : null;
     const targetPages = matched ? getBookPages(matched) : [];
     const targetPage =
@@ -3319,21 +3610,21 @@
       (bookEl.dataset.publishSlug || '').trim() ||
       (bookEl.dataset.bookTitle || '').trim();
     if (direct) return direct;
-    const archived = isArchivedBook(bookEl);
+    const shelf = getBookShelf(bookEl);
     const pool = getBooks().filter(
-      (b) => !b.classList.contains('pending-new-book') && isArchivedBook(b) === archived
+      (b) => !b.classList.contains('pending-new-book') && getBookShelf(b) === shelf
     );
     const idx = pool.indexOf(bookEl);
     return idx >= 0 ? `book_${idx}` : '';
   }
 
-  function findBookByTargetKey(targetKey, { archivedOnly = false, editorOnly = false } = {}) {
+  function findBookByTargetKey(targetKey, { shelf = null, archivedOnly = false, editorOnly = false } = {}) {
     const key = String(targetKey || '').trim();
     if (!key) return null;
+    const targetShelf = shelf || (archivedOnly ? 'archives' : editorOnly ? 'editor' : null);
     const candidates = getBooks().filter((b) => {
       if (b.classList.contains('pending-new-book')) return false;
-      if (archivedOnly && !isArchivedBook(b)) return false;
-      if (editorOnly && isArchivedBook(b)) return false;
+      if (targetShelf && getBookShelf(b) !== targetShelf) return false;
       return true;
     });
     const direct =
@@ -3354,22 +3645,60 @@
 
   function applyPendingTargetBook({ viewName = null } = {}) {
     if (!pendingTargetBookKey) return false;
-    const mode = viewName || (isArchivesMode() ? 'archives' : 'editor');
-    if (mode === 'archives') {
-      const matched = findBookByTargetKey(pendingTargetBookKey, { archivedOnly: true });
+    const mode = viewName || getCurrentShelfMode();
+    if (isReaderShelfMode(mode)) {
+      const matched = findBookByTargetKey(pendingTargetBookKey, { shelf: mode });
       if (!matched) return false;
+      const matchedKey = getBookStableKey(matched);
+      setShelfMode(mode, { targetBook: matched, skipUrlUpdate: true, keepReaderOpen: true });
       pendingTargetBookKey = '';
-      setArchivesMode(true, { targetBook: matched, skipUrlUpdate: true });
+      pendingTargetView = '';
       openArchiveReader(matched);
-      syncViewUrl('archives');
+      syncViewUrl(mode, { targetBook: matched });
+      const savedLoc = loadSavedLocationMemory(mode);
+      if (
+        savedLoc &&
+        savedLoc.archiveReaderOpen &&
+        savedLoc.bookKey === matchedKey &&
+        typeof savedLoc.scrollY === 'number' &&
+        savedLoc.scrollY > 0
+      ) {
+        restoreSavedScrollPosition({ scrollY: savedLoc.scrollY });
+      }
       scheduleSaveLocationMemory();
       return true;
     }
-    const matched = findBookByTargetKey(pendingTargetBookKey, { editorOnly: true });
+    const matched = findBookByTargetKey(pendingTargetBookKey, { shelf: 'editor' });
     if (!matched) return false;
+    const matchedKey = getBookStableKey(matched);
+    const savedLoc = loadSavedLocationMemory('editor');
+    const matchesSavedBook = Boolean(savedLoc && savedLoc.bookKey === matchedKey);
+    const targetMode =
+      pendingTargetView === 'page'
+        ? 'page'
+        : pendingTargetView === 'spread'
+          ? 'spread'
+          : matchesSavedBook && savedLoc.viewMode === 'page'
+            ? 'page'
+            : 'spread';
+    const targetPages = getBookPages(matched);
+    const targetPage =
+      matchesSavedBook &&
+      typeof savedLoc.pageIndex === 'number' &&
+      savedLoc.pageIndex >= 0 &&
+      savedLoc.pageIndex < targetPages.length
+        ? targetPages[savedLoc.pageIndex]
+        : null;
     pendingTargetBookKey = '';
-    setViewMode('spread', { targetBook: matched, skipSaveMemory: true });
-    syncViewUrl('editor');
+    pendingTargetView = '';
+    setViewMode(targetMode, { targetBook: matched, targetPage, skipSaveMemory: true });
+    syncViewUrl('editor', {
+      targetBook: matched,
+      view: targetMode === 'page' ? 'page' : '',
+    });
+    if (matchesSavedBook && typeof savedLoc.scrollY === 'number' && savedLoc.scrollY > 0) {
+      restoreSavedScrollPosition({ scrollY: savedLoc.scrollY });
+    }
     scheduleSaveLocationMemory();
     return true;
   }
@@ -3390,22 +3719,39 @@
     }
 
     if (deferredBoot) {
-      if (applySavedViewState(deferredBoot.saved, { viewName: deferredBoot.viewName })) {
+      if (
+        applySavedViewState(deferredBoot.saved, {
+          viewName: deferredBoot.viewName,
+          restoreArchiveReader: Boolean(deferredBoot.restoreArchiveReader),
+        })
+      ) {
         finish();
         return;
       }
     }
 
-    if (preserved && preserved.archivesMode) {
+    const preservedShelf =
+      preserved && (preserved.shelfMode || (preserved.archivesMode ? 'archives' : 'editor'));
+    if (preserved && isReaderShelfMode(preservedShelf)) {
       syncBookShelfVisibility();
-      applySavedViewState(preserved, { viewName: 'archives' });
+      applySavedViewState(preserved, { viewName: preservedShelf, restoreArchiveReader: true });
       finish();
       return;
     }
-    if (isArchivesMode()) {
+    const currentShelf = getCurrentShelfMode();
+    if (isReaderShelfMode(currentShelf)) {
       syncBookShelfVisibility();
       if (!isArchiveReaderOpen()) {
-        setViewMode('book', { targetBook: getVisibleBooks()[0] || null, skipSaveMemory: true });
+        if (currentShelf === 'stage' || currentShelf === 'live') {
+          const defaultBook = getDefaultBookForShelf(currentShelf);
+          if (defaultBook) {
+            openArchiveReader(defaultBook);
+          } else {
+            setViewMode('book', { targetBook: null, skipSaveMemory: true });
+          }
+        } else {
+          setViewMode('book', { targetBook: getVisibleBooks()[0] || null, skipSaveMemory: true });
+        }
       }
       finish();
       return;
@@ -3429,21 +3775,145 @@
       b.classList.toggle('shelf-hidden', !visible);
       if (visible) visibleCount += 1;
     }
-    const inArchives = isArchivesMode();
-    document.body.classList.toggle('archives-is-empty', inArchives && visibleCount === 0);
-    if (inArchives && isArchiveReaderOpen() && !(typeof getIsApplyingCloudState === 'function' && getIsApplyingCloudState())) {
-      if (
-        !archiveReaderBookEl ||
-        !booksContainer.contains(archiveReaderBookEl) ||
-        !isArchivedBook(archiveReaderBookEl)
-      ) {
+    const shelf = getCurrentShelfMode();
+    const inReaderShelf = isReaderShelfMode(shelf);
+    document.body.classList.toggle('archives-is-empty', inReaderShelf && visibleCount === 0);
+    if (archivesEmptyEl) {
+      archivesEmptyEl.textContent =
+        shelf === 'live'
+          ? 'no live book'
+          : shelf === 'stage'
+            ? 'no staged books'
+            : 'no archived books';
+    }
+    if (
+      inReaderShelf &&
+      isArchiveReaderOpen() &&
+      !(typeof getIsApplyingCloudState === 'function' && getIsApplyingCloudState())
+    ) {
+      if (!archiveReaderBookEl || !booksContainer.contains(archiveReaderBookEl)) {
         closeArchiveReader({ restoreScroll: false });
+      } else {
+        const actualShelf = getBookShelf(archiveReaderBookEl);
+        if (actualShelf !== shelf) {
+          if (shelf === 'stage' && actualShelf === 'live') {
+            openBookInShelf('live', archiveReaderBookEl);
+          } else if (shelf === 'live' && actualShelf === 'archives') {
+            openBookInShelf('archives', archiveReaderBookEl);
+          } else {
+            closeArchiveReader({ restoreScroll: false });
+          }
+        }
+      }
+    }
+  }
+
+  function renderArchiveReaderMeta(bookEl) {
+    if (!archiveReaderMeta) return;
+    if (!bookEl || !booksContainer.contains(bookEl)) {
+      archiveReaderMeta.replaceChildren();
+      archiveReaderMeta.hidden = true;
+      if (archiveReaderDescription) {
+        archiveReaderDescription.textContent = '';
+        archiveReaderDescription.hidden = true;
+      }
+      return;
+    }
+
+    const titleSlug = getBookTitle(bookEl);
+    const status = getBookStatus(bookEl);
+    const hasListedStatus = status === 'published' || status === 'private' || status === 'staged';
+    const win = parseYYMMDDWindow(titleSlug) || parseYYMMDDWindow(bookEl.dataset.publishSlug || '');
+    const dateYYMMDD = win ? win.slug : '';
+    const displayDate = dateYYMMDD
+      ? dateYYMMDD
+      : hasListedStatus && !isDefaultOrEmptyBookTitle(titleSlug)
+        ? titleSlug
+        : !isDefaultOrEmptyBookTitle(titleSlug)
+          ? titleSlug
+          : '...';
+    const nameText = getBookName(bookEl);
+    const authorsText = getBookAuthors(bookEl);
+    const descText = getBookDescription(bookEl);
+    const originalsVal = getBookOriginals(bookEl);
+    const originalsHref = resolveOriginalsHref(originalsVal);
+
+    archiveReaderMeta.replaceChildren();
+
+    const topRow = document.createElement('div');
+    topRow.className = 'archive-reader-meta-top';
+
+    const dateBtn = document.createElement('button');
+    dateBtn.type = 'button';
+    dateBtn.className = 'book-meta-date archive-reader-meta-date';
+    dateBtn.textContent = displayDate;
+    dateBtn.classList.toggle('is-empty', displayDate === '...');
+    dateBtn.setAttribute('aria-haspopup', 'dialog');
+    dateBtn.setAttribute('aria-expanded', 'false');
+    dateBtn.title = 'Click to edit book details';
+    dateBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    dateBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof openBookMetaPopover === 'function') {
+        openBookMetaPopover(bookEl, dateBtn);
+      }
+    });
+    topRow.appendChild(dateBtn);
+    archiveReaderMeta.appendChild(topRow);
+
+    if (nameText) {
+      const titleEl = document.createElement('div');
+      titleEl.className = 'archive-reader-meta-title';
+      titleEl.textContent = nameText;
+      archiveReaderMeta.appendChild(titleEl);
+    }
+
+    if (authorsText) {
+      const authorsEl = document.createElement('div');
+      authorsEl.className = 'archive-reader-meta-authors';
+      authorsEl.textContent = authorsText;
+      archiveReaderMeta.appendChild(authorsEl);
+    }
+
+    if (originalsHref) {
+      const originalsRow = document.createElement('div');
+      originalsRow.className = 'archive-reader-meta-originals';
+      const origLink = document.createElement('a');
+      origLink.href = originalsHref;
+      origLink.target = '_blank';
+      origLink.rel = 'noopener noreferrer';
+      origLink.textContent = 'originals';
+      originalsRow.appendChild(origLink);
+      archiveReaderMeta.appendChild(originalsRow);
+    }
+
+    archiveReaderMeta.hidden = false;
+
+    if (archiveReaderDescription) {
+      if (descText) {
+        archiveReaderDescription.textContent = descText;
+        archiveReaderDescription.hidden = false;
+      } else {
+        archiveReaderDescription.textContent = '';
+        archiveReaderDescription.hidden = true;
       }
     }
   }
 
   function openArchiveReader(bookEl) {
-    if (!bookEl || !booksContainer.contains(bookEl) || !isArchivedBook(bookEl)) return false;
+    const shelf = getCurrentShelfMode();
+    if (
+      !bookEl ||
+      !booksContainer.contains(bookEl) ||
+      !isReaderShelfMode(shelf) ||
+      getBookShelf(bookEl) !== shelf
+    ) {
+      return false;
+    }
     closeTopMenu();
     closeBookMetaPopover({ commit: true });
     setWritable(null);
@@ -3460,7 +3930,7 @@
       archiveReaderBookEl = null;
       return false;
     }
-    flatBook.querySelectorAll('.blank-page-ui').forEach((n) => n.remove());
+    flatBook.querySelectorAll('.blank-page-ui, :scope > .book-description').forEach((n) => n.remove());
     flatBook.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
       delete el.dataset.filenameLabel;
     });
@@ -3470,14 +3940,8 @@
     flatBook.querySelectorAll('img').forEach((img) => {
       img.draggable = false;
     });
-    const bookDesc = getBookDescription(bookEl);
-    if (bookDesc) {
-      const descEl = document.createElement('div');
-      descEl.className = 'book-description';
-      descEl.textContent = bookDesc;
-      flatBook.appendChild(descEl);
-    }
     storage.hydrateImages(flatBook);
+    renderArchiveReaderMeta(bookEl);
     archiveReaderBooks.replaceChildren(flatBook);
     if (window.BookApp && window.BookApp.reader) {
       if (typeof window.BookApp.reader.applyPublishedImageUrls === 'function') {
@@ -3493,23 +3957,35 @@
 
     document.body.classList.remove('mode-book');
     document.body.classList.add('archive-reader-open');
+    syncArchiveReaderTimer(bookEl);
     window.scrollTo({ top: 0, behavior: 'instant' });
     syncViewModeButtons();
     syncSelectionActionsUI();
+    syncCurrentViewUrl();
     scheduleSaveLocationMemory();
     return true;
   }
 
-  function closeArchiveReader({ restoreScroll = true } = {}) {
+  function closeArchiveReader({ restoreScroll = true, skipUrlUpdate = false } = {}) {
+    stopArchiveReaderTimer();
     if (!isArchiveReaderOpen() && !archiveReaderBookEl) return false;
+    closeBookMetaPopover({ commit: true });
     const prevBook = archiveReaderBookEl;
     archiveReaderBookEl = null;
     document.body.classList.remove('archive-reader-open');
     if (viewMode === 'book') {
       document.body.classList.add('mode-book');
     }
+    if (archiveReaderMeta) {
+      archiveReaderMeta.replaceChildren();
+      archiveReaderMeta.hidden = true;
+    }
+    if (archiveReaderDescription) {
+      archiveReaderDescription.textContent = '';
+      archiveReaderDescription.hidden = true;
+    }
     archiveReaderBooks.replaceChildren();
-    syncViewModeButtons();
+    syncViewModeButtons({ skipUrlSync: skipUrlUpdate });
     syncSelectionActionsUI();
     if (
       restoreScroll &&
@@ -3521,15 +3997,24 @@
       scrollBookCenteredHorizontalInstant(prevBook);
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
+    if (!skipUrlUpdate) {
+      syncCurrentViewUrl();
+    }
     scheduleSaveLocationMemory();
     return true;
   }
 
-  function setArchivesMode(open, { targetBook = null, skipUrlUpdate = false } = {}) {
-    const nextOpen = Boolean(open);
+  function setShelfMode(shelfName, { targetBook = null, skipUrlUpdate = false, keepReaderOpen = false } = {}) {
+    const nextShelf =
+      shelfName === 'live' || shelfName === 'stage' || shelfName === 'archives'
+        ? shelfName
+        : 'editor';
+    const nextReaderShelf = nextShelf !== 'editor';
     closeTopMenu();
     closeBookMetaPopover({ commit: true });
-    closeArchiveReader({ restoreScroll: false });
+    if (!keepReaderOpen) {
+      closeArchiveReader({ restoreScroll: false, skipUrlUpdate });
+    }
     closeStorageClassFilter();
     closeClassesDrawer(true);
     clearShiftToggle();
@@ -3540,22 +4025,64 @@
     }
     unloadAllTrays();
     document.body.classList.remove('trash-open', 'storage-open', 'system-open');
-    document.body.classList.toggle('archives-open', nextOpen);
+    document.body.classList.toggle('archives-open', nextReaderShelf);
+    document.body.classList.toggle('stage-open', nextShelf === 'stage');
+    document.body.classList.toggle('live-open', nextShelf === 'live');
     setWritable(null);
     setSelected(null);
     syncBookShelfVisibility();
     syncBlankPageUI();
     if (!skipUrlUpdate) {
-      syncViewUrl(nextOpen ? 'archives' : 'editor');
+      syncViewUrl(nextShelf);
     }
     const resolvedTarget =
       targetBook && booksContainer.contains(targetBook) && isBookVisibleInCurrentView(targetBook)
         ? targetBook
-        : getVisibleBooks()[0] || null;
-    setViewMode('book', { targetBook: resolvedTarget, skipSaveMemory: true });
-    syncViewModeButtons();
+        : getDefaultBookForShelf(nextShelf) || getVisibleBooks()[0] || null;
+    if (keepReaderOpen) {
+      viewMode = 'book';
+      if (resolvedTarget) {
+        setCurrentBook(resolvedTarget);
+      }
+      syncViewModeButtons({ skipUrlSync: true });
+      syncSelectionActionsUI();
+      return;
+    }
+    setViewMode('book', { targetBook: resolvedTarget, skipSaveMemory: true, skipUrlUpdate });
+    syncViewModeButtons({ skipUrlSync: skipUrlUpdate });
     syncSelectionActionsUI();
     scheduleSaveLocationMemory();
+  }
+
+  function setArchivesMode(open, { targetBook = null, skipUrlUpdate = false, keepReaderOpen = false } = {}) {
+    setShelfMode(open ? 'archives' : 'editor', { targetBook, skipUrlUpdate, keepReaderOpen });
+  }
+
+  function openBookInShelf(shelfName, bookEl = null) {
+    const nextShelf =
+      shelfName === 'live' || shelfName === 'stage' || shelfName === 'archives'
+        ? shelfName
+        : 'editor';
+    if (nextShelf === 'editor') {
+      const target =
+        bookEl && booksContainer.contains(bookEl) && isEditorBook(bookEl)
+          ? bookEl
+          : getDefaultBookForShelf('editor');
+      setShelfMode('editor', { targetBook: target });
+      return true;
+    }
+    const resolved =
+      bookEl && booksContainer.contains(bookEl) && getBookShelf(bookEl) === nextShelf
+        ? bookEl
+        : getDefaultBookForShelf(nextShelf);
+    if (resolved) {
+      setShelfMode(nextShelf, { targetBook: resolved, skipUrlUpdate: true, keepReaderOpen: true });
+      openArchiveReader(resolved);
+      syncViewUrl(nextShelf, { targetBook: resolved });
+      return true;
+    }
+    setShelfMode(nextShelf, { targetBook: null });
+    return false;
   }
 
   function reimportArchivedBookToEditor(bookEl) {
@@ -3607,7 +4134,8 @@
     });
 
     const name = getBookName(bookEl);
-    if (name) cleanCopy.dataset.bookName = name;
+    const uniqueName = name ? ensureUniqueBookName(name, null) : '';
+    if (uniqueName) cleanCopy.dataset.bookName = uniqueName;
     else delete cleanCopy.dataset.bookName;
     const authors = getBookAuthors(bookEl);
     if (authors) cleanCopy.dataset.bookAuthors = authors;
@@ -3625,7 +4153,7 @@
     recordChange(
       () => {
         const firstEditorBook = getBooks().find(
-          (b) => !b.classList.contains('pending-new-book') && !isArchivedBook(b)
+          (b) => !b.classList.contains('pending-new-book') && isEditorBook(b)
         );
         if (firstEditorBook && booksContainer.contains(firstEditorBook)) {
           firstEditorBook.before(importedBook);
@@ -3637,7 +4165,7 @@
       },
       () => {
         if (booksContainer.contains(importedBook)) {
-          setArchivesMode(false, { targetBook: importedBook });
+          setShelfMode('editor', { targetBook: importedBook });
         }
       }
     );
@@ -3655,12 +4183,11 @@
   function isBookInShelf(bookEl, shelf = null) {
     if (!bookEl || !booksContainer.contains(bookEl)) return false;
     if (isSharePreview) return true;
-    const targetShelf = shelf || (isArchivesMode() ? 'archives' : 'editor');
+    const targetShelf = shelf || getCurrentShelfMode();
     if (bookEl.classList.contains('pending-new-book')) {
       return targetShelf === 'editor';
     }
-    const archived = isArchivedBook(bookEl);
-    return targetShelf === 'archives' ? archived : !archived;
+    return getBookShelf(bookEl) === targetShelf;
   }
 
   function isBookVisibleInCurrentView(bookEl) {
@@ -3740,24 +4267,77 @@
     return false;
   }
 
-  function syncViewModeButtons() {
+  function syncBreadcrumbUI() {
+    if (isSharePreview || !breadcrumbSectionBtn || !breadcrumbSep2 || !breadcrumbBookLabel) return;
     const isTrash = document.body.classList.contains('trash-open');
     const isStorage = document.body.classList.contains('storage-open');
     const isSystem = document.body.classList.contains('system-open');
-    const inArchives = isArchivesMode();
+    const shelf = getCurrentShelfMode();
+    const inReaderShelf = isReaderShelfMode(shelf);
+    const inArchiveReader = inReaderShelf && isArchiveReaderOpen();
+    const inEditorBook = !inReaderShelf && !isSystem && !isStorage && !isTrash && !isBookMode();
+
+    const sectionLabel =
+      shelf === 'live'
+        ? 'live'
+        : shelf === 'stage'
+          ? 'stage'
+          : shelf === 'archives'
+            ? 'archive'
+            : 'edit';
+    breadcrumbSectionBtn.textContent = sectionLabel;
+
+    let leafLabel = '';
+    let sectionClickable = false;
+
+    if (isSystem) {
+      leafLabel = 'system';
+      sectionClickable = true;
+    } else if (isStorage || isTrash) {
+      leafLabel = '';
+      sectionClickable = true;
+    } else if (inArchiveReader) {
+      leafLabel = getBookBreadcrumbTitle(archiveReaderBookEl);
+      sectionClickable = shelf === 'archives' || getVisibleBooks().length > 1;
+    } else if (inEditorBook) {
+      leafLabel = getBookBreadcrumbTitle(getCurrentBook());
+      sectionClickable = true;
+    }
+
+    breadcrumbSectionBtn.disabled = !sectionClickable;
+    breadcrumbSectionBtn.classList.toggle('is-current', !sectionClickable);
+    if (!sectionClickable) {
+      breadcrumbSectionBtn.setAttribute('aria-current', 'page');
+      breadcrumbSectionBtn.removeAttribute('title');
+    } else {
+      breadcrumbSectionBtn.removeAttribute('aria-current');
+      breadcrumbSectionBtn.title = `Back to ${sectionLabel}`;
+    }
+
+    const showLeaf = Boolean(leafLabel);
+    breadcrumbSep2.hidden = !showLeaf;
+    breadcrumbBookLabel.hidden = !showLeaf;
+    breadcrumbBookLabel.textContent = leafLabel;
+    breadcrumbBookLabel.title = leafLabel;
+    if (showLeaf) {
+      breadcrumbBookLabel.setAttribute('aria-current', 'page');
+    } else {
+      breadcrumbBookLabel.removeAttribute('aria-current');
+    }
+  }
+
+  function syncViewModeButtons({ skipUrlSync = false } = {}) {
+    const isTrash = document.body.classList.contains('trash-open');
+    const isStorage = document.body.classList.contains('storage-open');
+    const isSystem = document.body.classList.contains('system-open');
     storageBtn.setAttribute('aria-pressed', isStorage ? 'true' : 'false');
     trashBtn.setAttribute('aria-pressed', isTrash ? 'true' : 'false');
     systemBtn.setAttribute('aria-pressed', isSystem ? 'true' : 'false');
-    if (archivesBtn) {
-      archivesBtn.setAttribute('aria-pressed', inArchives && !isSystem ? 'true' : 'false');
-    }
-    if (editorBtn) {
-      editorBtn.setAttribute(
-        'aria-pressed',
-        !inArchives && !isSystem && !isStorage && !isTrash ? 'true' : 'false'
-      );
-    }
+    syncBreadcrumbUI();
     syncBottomDockHeight();
+    if (localBootDone && !skipUrlSync) {
+      syncCurrentViewUrl();
+    }
   }
   syncViewModeButtons();
 
@@ -4804,9 +5384,12 @@
     viewMode = nextMode;
     document.body.classList.add(`mode-${viewMode}`);
     document.body.classList.toggle('native-zoomed', false);
-    syncViewModeButtons();
+    syncViewModeButtons({ skipUrlSync: Boolean(opts.skipUrlUpdate) });
     syncOuterPaddingVars();
     syncZoomLowResMode();
+    if (!opts.skipUrlUpdate) {
+      syncCurrentViewUrl();
+    }
     scheduleSaveLocationMemory();
     requestAnimationFrame(() => {
       syncOuterPaddingVars();
@@ -5105,7 +5688,7 @@
         let targetBook = null;
         if (hasPoint) {
           const hit = getBookAndItemAtPoint(clientX, clientY);
-          if (hit && hit.bookEl && isArchivedBook(hit.bookEl)) {
+          if (hit && hit.bookEl && isBookVisibleInCurrentView(hit.bookEl)) {
             targetBook = hit.bookEl;
           }
         }
@@ -5511,6 +6094,10 @@
       flatBook.querySelectorAll(`${INPUT_SELECTOR}[data-filename-label]`).forEach((el) => {
         delete el.dataset.filenameLabel;
       });
+      const bookTitle = getBookTitle(bookEl);
+      if (bookTitle && !isDefaultOrEmptyBookTitle(bookTitle)) {
+        flatBook.dataset.bookTitle = bookTitle;
+      }
       const bookName = getBookName(bookEl);
       if (bookName) {
         flatBook.dataset.bookName = bookName;
@@ -5526,10 +6113,6 @@
       const bookDesc = getBookDescription(bookEl);
       if (bookDesc) {
         flatBook.dataset.bookDescription = bookDesc;
-        const descEl = document.createElement('div');
-        descEl.className = 'book-description';
-        descEl.textContent = bookDesc;
-        flatBook.appendChild(descEl);
       }
     } else {
       storage.hydrateImages(flatBook);
@@ -5587,6 +6170,10 @@
 
     syncClassSelectionUI();
     syncBlankPageUI();
+    syncBreadcrumbUI();
+    if (!isArchivesMode() && (viewMode === 'spread' || viewMode === 'page')) {
+      syncCurrentViewUrl();
+    }
     return targetBook;
   }
 
@@ -6779,6 +7366,7 @@
       const pages = activeBook ? getBookPages(activeBook) : [];
       const pageIndex = activePage ? pages.indexOf(activePage) : -1;
       cloudSyncPreservedView = {
+        shelfMode: getCurrentShelfMode(),
         archivesMode: isArchivesMode(),
         archiveReaderOpen: isArchiveReaderOpen(),
         location: getCurrentLocation(),
@@ -12801,33 +13389,37 @@
     return;
   }
 
-  menuToggleBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (topLevel.classList.contains('menu-open')) {
-      if (wasJustHoverOpened(topLevel)) return;
-      closeTopMenu();
-    } else {
-      openTopMenu();
-    }
-  });
-
-  topLevel.addEventListener('focusout', (e) => {
-    if (e.relatedTarget && !topLevel.contains(e.relatedTarget)) {
-      closeTopMenu();
-    }
-  });
-
-  if (archivesBtn) {
-    archivesBtn.addEventListener('click', (e) => {
+  if (breadcrumbHomeLink) {
+    breadcrumbHomeLink.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
       e.stopPropagation();
-      setArchivesMode(true);
+      closeBookMetaPopover({ commit: true });
+      saveLocationMemoryNow();
     });
   }
 
-  if (editorBtn) {
-    editorBtn.addEventListener('click', (e) => {
+  if (breadcrumbSectionBtn) {
+    breadcrumbSectionBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      setArchivesMode(false);
+      if (breadcrumbSectionBtn.disabled) return;
+      if (document.body.classList.contains('system-open')) {
+        closeSystemOverlay();
+        return;
+      }
+      if (
+        document.body.classList.contains('storage-open') ||
+        document.body.classList.contains('trash-open')
+      ) {
+        closeStorageToSavedView();
+        return;
+      }
+      if (isArchiveReaderOpen()) {
+        closeArchiveReader();
+        return;
+      }
+      if (!isArchivesMode() && !isBookMode()) {
+        setViewMode('book');
+      }
     });
   }
 
@@ -12911,6 +13503,7 @@
           void importR2ImagesIntoStorage({ silent: true });
         }
       }
+      syncCurrentViewUrl();
       scheduleSaveLocationMemory();
       return;
     }
@@ -14887,13 +15480,13 @@
         !pageEl ||
         !curBook ||
         !curBook.contains(pageEl) ||
-        isArchivedBook(curBook) ||
+        !isEditorBook(curBook) ||
         !isBlankPage(pageEl)
       ) {
         uiEl.remove();
       }
     });
-    if (!curBook || curBook.classList.contains('pending-new-book') || isArchivedBook(curBook)) return;
+    if (!curBook || curBook.classList.contains('pending-new-book') || !isEditorBook(curBook)) return;
     const pages = getBookPages(curBook);
     for (const pageEl of pages) {
       if (!isBlankPage(pageEl)) continue;
@@ -15670,8 +16263,7 @@
       if (
         clickedBook &&
         booksContainer.contains(clickedBook) &&
-        isBookVisibleInCurrentView(clickedBook) &&
-        isArchivedBook(clickedBook)
+        isBookVisibleInCurrentView(clickedBook)
       ) {
         e.preventDefault();
         openArchiveReader(clickedBook);
@@ -16093,7 +16685,7 @@
     if (e.target && e.target.closest && e.target.closest('.book-meta, .book-meta-popover, .book-date-picker, .blank-page-ui')) return;
     if (isArchivesMode()) {
       const bookEl = e.target && e.target.closest ? e.target.closest('.book') : null;
-      if (bookEl && booksContainer.contains(bookEl) && isArchivedBook(bookEl)) {
+      if (bookEl && booksContainer.contains(bookEl) && isBookVisibleInCurrentView(bookEl)) {
         e.preventDefault();
         openArchiveReader(bookEl);
       }
@@ -16776,22 +17368,32 @@
     }
 
     if (e.key === 'Escape') {
-      if (topLevel.classList.contains('menu-open')) {
-        closeTopMenu();
-        return;
-      }
       if (locationSwitcher.classList.contains('open')) {
         locationSwitcher.classList.remove('open');
         return;
       }
       if (isArchiveReaderOpen()) {
         e.preventDefault();
-        closeArchiveReader();
+        if ((isStageMode() || isLiveMode()) && getVisibleBooks().length <= 1) {
+          navigateToIndex();
+        } else {
+          closeArchiveReader();
+        }
         return;
       }
       if (mobilePasteCatcher) {
         e.preventDefault();
         closeMobilePasteCatcher();
+        return;
+      }
+      if (isArchivesMode()) {
+        if (document.body.classList.contains('system-open')) {
+          e.preventDefault();
+          closeSystemOverlay();
+          return;
+        }
+        e.preventDefault();
+        navigateToIndex();
         return;
       }
       if (isBookMode() && !isOverlayOpen() && getPendingNewBooks().length > 0) {
@@ -16864,10 +17466,15 @@
         stepViewMode(-1);
         return;
       }
-      if (document.activeElement && document.activeElement !== document.body) {
-        document.activeElement.blur();
+      if (writableEl) {
+        if (document.activeElement && document.activeElement !== document.body) {
+          document.activeElement.blur();
+        }
+        setWritable(null);
+        return;
       }
-      setWritable(null);
+      e.preventDefault();
+      navigateToIndex();
       return;
     }
 
@@ -17105,30 +17712,93 @@
 
     if (!isSharePreview) {
       const initialView = window.__ALTCOMICS_INITIAL_VIEW__ || 'editor';
-      if (initialView === 'archives') {
-        if (!applyPendingTargetBook({ viewName: 'archives' })) {
-          const savedLoc = loadSavedLocationMemory('archives');
-          if (!savedLoc || !applySavedViewState(savedLoc, { viewName: 'archives' })) {
-            if (savedLoc && savedLoc.bookKey) {
-              pendingBootSavedLocation = { viewName: 'archives', saved: savedLoc };
+      if (initialView === 'live' || initialView === 'stage') {
+        if (!applyPendingTargetBook({ viewName: initialView })) {
+          if (pendingTargetBookKey) {
+            document.body.classList.add(
+              'archives-open',
+              initialView === 'live' ? 'live-open' : 'stage-open',
+              'archive-reader-open'
+            );
+            syncBookShelfVisibility();
+            syncViewModeButtons();
+          } else {
+            const savedLoc = loadSavedLocationMemory(initialView);
+            const matchedSaved =
+              savedLoc && savedLoc.bookKey
+                ? findBookByTargetKey(savedLoc.bookKey, { shelf: initialView })
+                : null;
+            const defaultBook = matchedSaved || getDefaultBookForShelf(initialView);
+            if (defaultBook) {
+              setShelfMode(initialView, { targetBook: defaultBook, skipUrlUpdate: true, keepReaderOpen: true });
+              openArchiveReader(defaultBook);
+              syncViewUrl(initialView, { targetBook: defaultBook });
+              if (
+                matchedSaved &&
+                savedLoc &&
+                savedLoc.archiveReaderOpen &&
+                typeof savedLoc.scrollY === 'number' &&
+                savedLoc.scrollY > 0
+              ) {
+                restoreSavedScrollPosition({ scrollY: savedLoc.scrollY });
+              }
+            } else {
+              pendingBootSavedLocation = {
+                viewName: initialView,
+                saved: { shelfMode: initialView, archiveReaderOpen: true, bookKey: (savedLoc && savedLoc.bookKey) || '' },
+                restoreArchiveReader: true,
+              };
+              setShelfMode(initialView, { skipUrlUpdate: true });
             }
-            setArchivesMode(true, { skipUrlUpdate: true });
+          }
+        }
+      } else if (initialView === 'archives') {
+        if (!applyPendingTargetBook({ viewName: 'archives' })) {
+          if (pendingTargetBookKey) {
+            // Keep archive-reader-open while waiting for cloud sync to deliver the target book
+            document.body.classList.add('archives-open', 'archive-reader-open');
+            syncBookShelfVisibility();
+            syncViewModeButtons();
+          } else {
+            const savedLoc = loadSavedLocationMemory('archives');
+            if (!savedLoc || !applySavedViewState(savedLoc, { viewName: 'archives' })) {
+              if (savedLoc && savedLoc.bookKey) {
+                pendingBootSavedLocation = { viewName: 'archives', saved: savedLoc };
+              }
+              setShelfMode('archives', { skipUrlUpdate: true });
+            }
           }
         }
       } else if (initialView === 'system') {
         setViewMode(determineInitialViewMode());
         openSystemOverlay();
+      } else if (initialView === 'storage' || initialView === 'trash') {
+        setViewMode(determineInitialViewMode(), { skipSaveMemory: true });
+        switchLocation(initialView);
+        const savedLoc = loadSavedLocationMemory('editor');
+        if (savedLoc && savedLoc.location === initialView && typeof savedLoc.scrollY === 'number') {
+          restoreSavedScrollPosition({ scrollY: savedLoc.scrollY });
+        }
       } else {
         if (!applyPendingTargetBook({ viewName: 'editor' })) {
-          const savedLoc =
-            !pendingImportShareId && !pendingImportAllSharesMode
-              ? loadSavedLocationMemory('editor')
-              : null;
-          if (!savedLoc || !applySavedViewState(savedLoc, { viewName: 'editor' })) {
-            if (savedLoc && savedLoc.bookKey) {
-              pendingBootSavedLocation = { viewName: 'editor', saved: savedLoc };
+          if (pendingTargetBookKey) {
+            // Wait for cloud sync to deliver target book without snapping back to book mode
+            syncViewModeButtons();
+          } else {
+            const savedLoc =
+              !pendingImportShareId && !pendingImportAllSharesMode
+                ? loadSavedLocationMemory('editor')
+                : null;
+            const shelfSaved =
+              savedLoc && savedLoc.location !== 'storage' && savedLoc.location !== 'trash'
+                ? { ...savedLoc, viewMode: 'book', location: 'home' }
+                : null;
+            if (!shelfSaved || !applySavedViewState(shelfSaved, { viewName: 'editor' })) {
+              if (shelfSaved && shelfSaved.bookKey) {
+                pendingBootSavedLocation = { viewName: 'editor', saved: shelfSaved };
+              }
+              setViewMode(determineInitialViewMode());
             }
-            setViewMode(determineInitialViewMode());
           }
         }
       }

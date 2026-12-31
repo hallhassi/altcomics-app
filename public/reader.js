@@ -212,21 +212,19 @@
 
     restoreSignatureGroups(doc.body, doc);
     if (book) {
-      let descEl = book.querySelector(':scope > .book-description');
+      const descEl = book.querySelector(':scope > .book-description');
       const descText =
-        (descEl ? descEl.textContent : '') ||
-        (book.dataset && book.dataset.bookDescription ? book.dataset.bookDescription : '');
+        (book.dataset && book.dataset.bookDescription ? book.dataset.bookDescription : '') ||
+        (descEl ? descEl.textContent : '');
       const cleanDesc = String(descText || '')
         .replace(/\r\n?|\u2028|\u2029/g, '\n')
         .trim();
       if (cleanDesc) {
-        if (!descEl) {
-          descEl = doc.createElement('div');
-          descEl.className = 'book-description';
-        }
-        descEl.textContent = cleanDesc;
-        book.appendChild(descEl);
-      } else if (descEl) {
+        book.dataset.bookDescription = cleanDesc;
+      } else {
+        delete book.dataset.bookDescription;
+      }
+      if (descEl) {
         descEl.remove();
       }
     }
@@ -1006,6 +1004,10 @@
     ],
     check: [
       ['path', { d: 'M20 6 9 17l-5-5' }],
+    ],
+    house: [
+      ['path', { d: 'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8' }],
+      ['path', { d: 'M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }],
     ],
   };
 

@@ -83,9 +83,6 @@
       closeSystemBtn,
       saveBackupNowBtn,
       backupsList,
-      sharesUrlForm,
-      sharesUrlInput,
-      restoreShareUrlBtn,
       sharesStatus,
       sharesList,
       trafficRefreshBtn,
@@ -419,11 +416,19 @@
         return;
       }
       const user = cloud ? cloud.getCurrentUser() : null;
-      if (!cloud || !user || !user.emailVerified || typeof cloud.getIndexTraffic !== 'function') {
+      if (!cloud || !user || !user.emailVerified) {
         systemTrafficBody.replaceChildren();
         const msg = document.createElement('div');
         msg.className = 'system-traffic-empty';
         msg.textContent = 'sign in to view index traffic.';
+        systemTrafficBody.appendChild(msg);
+        return;
+      }
+      if (typeof cloud.getIndexTraffic !== 'function') {
+        systemTrafficBody.replaceChildren();
+        const msg = document.createElement('div');
+        msg.className = 'system-traffic-empty';
+        msg.textContent = 'reload page to view index traffic.';
         systemTrafficBody.appendChild(msg);
         return;
       }
@@ -766,9 +771,17 @@
 
           if (mode === 'book') {
             const firstReal = booksContainer.querySelector(':scope > .book:not(.pending-new-book)');
-            for (const { parts } of prepared) {
+            for (const { share, parts } of prepared) {
               const newBook = document.createElement('div');
               newBook.className = ['book', ...parts.bookCustomClasses].join(' ');
+              const restoredTitle = String((share && share.title) || '').trim();
+              if (
+                restoredTitle &&
+                !/^untitled(?:\s+book)?$/i.test(restoredTitle) &&
+                !/^\d{6}$/.test(restoredTitle)
+              ) {
+                newBook.dataset.bookName = restoredTitle.slice(0, 200);
+              }
               applyActiveShelfClass(newBook);
               for (const sig of parts.signatures) {
                 newBook.appendChild(sig);
@@ -833,39 +846,6 @@
       return true;
     }
 
-    async function importShareFromUrlInput(mode = 'book') {
-      if (!cloud || sharesBusy) return;
-      const shareId = parseShareIdFromInput(sharesUrlInput.value);
-      if (!shareId) {
-        sharesStatus.textContent = 'enter a valid share link or id.';
-        sharesUrlInput.focus();
-        return;
-      }
-      sharesBusy = true;
-      restoreShareUrlBtn.disabled = true;
-      sharesStatus.textContent = 'loading share...';
-      try {
-        const data = await cloud.loadShare(shareId);
-        if (!data || !data.bookHtml) {
-          sharesStatus.textContent = 'share link not found.';
-          return;
-        }
-        const ok = importShares([{ id: shareId, ...data }], mode);
-        if (ok) {
-          sharesUrlInput.value = '';
-          sharesStatus.textContent = '';
-        } else {
-          sharesStatus.textContent = 'nothing to restore from that share.';
-        }
-      } catch (err) {
-        console.error('Failed to import share URL:', err);
-        sharesStatus.textContent = 'unable to load share link.';
-      } finally {
-        sharesBusy = false;
-        restoreShareUrlBtn.disabled = false;
-      }
-    }
-
     async function renderSharesList() {
       if (!cloud) return;
       sharesStatus.textContent = '';
@@ -876,7 +856,7 @@
         sharesList.replaceChildren();
         const empty = document.createElement('div');
         empty.className = 'shares-empty';
-        empty.textContent = 'sign in to list your saved share links, or paste any share url above.';
+        empty.textContent = 'sign in to view saved share links.';
         sharesList.appendChild(empty);
         return;
       }
@@ -895,7 +875,7 @@
         if (loadedSharesCache.length === 0) {
           const empty = document.createElement('div');
           empty.className = 'shares-empty';
-          empty.textContent = 'no saved share links found. paste a share url above to restore one.';
+          empty.textContent = 'no saved share links yet.';
           sharesList.appendChild(empty);
           return;
         }
@@ -990,7 +970,7 @@
                 if (loadedSharesCache.length === 0) {
                   const empty = document.createElement('div');
                   empty.className = 'shares-empty';
-                  empty.textContent = 'no saved share links found. paste a share url above to restore one.';
+                  empty.textContent = 'no saved share links yet.';
                   sharesList.appendChild(empty);
                 }
               } catch (err) {
@@ -1012,7 +992,7 @@
         sharesList.replaceChildren();
         const msg = document.createElement('div');
         msg.className = 'shares-empty';
-        msg.textContent = 'unable to list share links. you can still paste a share url above.';
+        msg.textContent = 'unable to list share links.';
         sharesList.appendChild(msg);
       }
     }
@@ -1217,16 +1197,6 @@
       closeSystemBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         closeSystemOverlay();
-      });
-
-      restoreShareUrlBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        importShareFromUrlInput('book');
-      });
-
-      sharesUrlForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        importShareFromUrlInput('book');
       });
 
       systemBtn.addEventListener('click', (e) => {

@@ -1305,8 +1305,11 @@
         } catch (updateErr) {
           const code = updateErr && typeof updateErr.code === 'string' ? updateErr.code : '';
           const msg = updateErr instanceof Error ? updateErr.message : String(updateErr || '');
-          const isMissing = code === 'not-found' || /No document to update/i.test(msg);
-          if (!isMissing) throw updateErr;
+          const shouldCreate =
+            code === 'not-found' ||
+            code === 'permission-denied' ||
+            /No document to update|Missing or insufficient permissions/i.test(msg);
+          if (!shouldCreate) throw updateErr;
 
           try {
             await sdk.fsMod.setDoc(ref, {
