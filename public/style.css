@@ -65,6 +65,7 @@ body {
 }
 
 body.share-preview:not(.owner-chrome) .toplevel {
+  position: absolute;
   left: 0;
   right: auto;
 }
@@ -3021,7 +3022,7 @@ body:not(.share-preview):not(.archive-reader-open) .book > .book-description {
 }
 
 .public-theme-tools {
-  position: fixed;
+  position: absolute;
   top: 0;
   right: 0;
   z-index: 25;

@@ -171,6 +171,7 @@
       this.gcRunning = false;
       this.imageTier = 'full';
       this.preferThumbnails = false;
+      this._hydrateBatchCancels = new WeakMap();
     }
 
     setImageTier(tier) {
@@ -1438,6 +1439,13 @@
 
     hydrateImages(root, tierOrUseThumb = false) {
       if (!root) return;
+      if (this._hydrateBatchCancels) {
+        const prevCancel = this._hydrateBatchCancels.get(root);
+        if (typeof prevCancel === 'function') {
+          prevCancel();
+          this._hydrateBatchCancels.delete(root);
+        }
+      }
       const effectiveTier =
         typeof tierOrUseThumb === 'string' && IMAGE_TIERS.has(tierOrUseThumb)
           ? tierOrUseThumb
@@ -1445,25 +1453,67 @@
             ? 'thumb'
             : this.imageTier;
 
-      // When upgrading the main books container to full-res outside Book view,
-      // focus on the active book first so hidden books don't starve the visible page.
-      let scope = root;
-      if (
-        effectiveTier === 'full' &&
-        root.classList &&
-        root.classList.contains('books') &&
-        typeof document !== 'undefined' &&
-        document.body &&
-        !document.body.classList.contains('mode-book') &&
-        !document.body.classList.contains('share-preview')
-      ) {
+      // Narrow scope on the main books container so hidden books never stall the visible view.
+      let imgs = null;
+      const isBooksRoot = Boolean(root.classList && root.classList.contains('books'));
+      const body = typeof document !== 'undefined' ? document.body : null;
+      const inBookMode = Boolean(body && body.classList.contains('mode-book'));
+      const inSharePreview = Boolean(body && body.classList.contains('share-preview'));
+      if (isBooksRoot && body && !inBookMode && !inSharePreview) {
         const curBook = root.querySelector(':scope > .book.currentbook');
-        if (curBook) scope = curBook;
+        if (curBook) {
+          imgs = Array.from(curBook.querySelectorAll('img'));
+        }
+      } else if (isBooksRoot && inBookMode) {
+        const visibleBooks = root.querySelectorAll(
+          ':scope > .book:not(.shelf-hidden):not(.pending-new-book)'
+        );
+        imgs = [];
+        for (let i = 0; i < visibleBooks.length; i++) {
+          const bookImgs = visibleBooks[i].querySelectorAll('img');
+          for (let j = 0; j < bookImgs.length; j++) {
+            imgs.push(bookImgs[j]);
+          }
+        }
+      }
+      if (!imgs) {
+        imgs = Array.from(root.querySelectorAll('img'));
+      }
+      if (imgs.length === 0) return;
+
+      const inCloseUp = Boolean(
+        body &&
+          (body.classList.contains('mode-spread') ||
+            body.classList.contains('mode-page') ||
+            body.classList.contains('custom-zoomed') ||
+            inSharePreview)
+      );
+      const pendingImgs = [];
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        const targetTier = this.resolveImageTierForElement(img, tierOrUseThumb);
+        const isExtOnly =
+          !img.dataset.imgId &&
+          !img.dataset.r2Url &&
+          Boolean(img.dataset.extFull || img.dataset.extThumb);
+        const expectedTier =
+          isExtOnly &&
+          inCloseUp &&
+          !(
+            tierOrUseThumb === true ||
+            img.closest('.storage, .trash, .storage-class-view, .bookbutton, .signaturebutton')
+          )
+            ? 'full'
+            : targetTier;
+        if (img.dataset.imgTier === expectedTier && img.getAttribute('src')) {
+          continue;
+        }
+        pendingImgs.push(img);
       }
 
-      const imgs = Array.from(scope.querySelectorAll('img'));
-      if (imgs.length <= 1 || typeof window === 'undefined') {
-        imgs.forEach((img) => this.hydrateImage(img, tierOrUseThumb));
+      if (pendingImgs.length === 0) return;
+      if (pendingImgs.length <= 1 || typeof window === 'undefined') {
+        pendingImgs.forEach((img) => this.hydrateImage(img, tierOrUseThumb));
         return;
       }
 
@@ -1471,29 +1521,97 @@
       const vh = window.innerHeight || 768;
       const cx = vw / 2;
       const cy = vh / 2;
-      const scored = imgs.map((img, idx) => {
+      const visibleItems = [];
+      const offscreenItems = [];
+      for (let idx = 0; idx < pendingImgs.length; idx++) {
+        const img = pendingImgs[idx];
         const r = img.getBoundingClientRect();
+        const hasBox = r.width > 0 && r.height > 0;
         const visible =
-          r.width > 0 &&
-          r.height > 0 &&
+          hasBox &&
           r.right >= -vw * 0.5 &&
           r.left <= vw * 1.5 &&
           r.bottom >= -vh * 0.5 &&
           r.top <= vh * 1.5;
-        const dist =
-          r.width > 0 && r.height > 0
-            ? Math.hypot((r.left + r.right) / 2 - cx, (r.top + r.bottom) / 2 - cy)
-            : 1e9;
-        return { img, visible, dist, idx };
-      });
-      scored.sort((a, b) => {
-        if (a.visible !== b.visible) return a.visible ? -1 : 1;
+        const dist = hasBox
+          ? Math.hypot((r.left + r.right) / 2 - cx, (r.top + r.bottom) / 2 - cy)
+          : 1e9;
+        const missingSrc = !img.getAttribute('src');
+        const entry = { img, dist, idx, missingSrc };
+        if (visible) {
+          visibleItems.push(entry);
+        } else {
+          offscreenItems.push(entry);
+        }
+      }
+
+      const sortByPriority = (a, b) => {
+        if (a.missingSrc !== b.missingSrc) return a.missingSrc ? -1 : 1;
         if (a.dist !== b.dist) return a.dist - b.dist;
         return a.idx - b.idx;
-      });
-      for (const item of scored) {
-        this.hydrateImage(item.img, tierOrUseThumb);
+      };
+      visibleItems.sort(sortByPriority);
+      offscreenItems.sort(sortByPriority);
+
+      for (let i = 0; i < visibleItems.length; i++) {
+        this.hydrateImage(visibleItems[i].img, tierOrUseThumb);
       }
+
+      if (offscreenItems.length === 0) return;
+      const shouldChunk = effectiveTier === 'micro' || offscreenItems.length > 24;
+      if (!shouldChunk) {
+        for (let i = 0; i < offscreenItems.length; i++) {
+          this.hydrateImage(offscreenItems[i].img, tierOrUseThumb);
+        }
+        return;
+      }
+
+      const CHUNK_SIZE = 24;
+      let cursor = 0;
+      let canceled = false;
+      let scheduledHandle = null;
+      const useRaf = typeof requestAnimationFrame === 'function';
+      const expectedGlobalTier =
+        typeof tierOrUseThumb === 'string' || tierOrUseThumb === true ? null : this.imageTier;
+
+      const cancel = () => {
+        canceled = true;
+        if (scheduledHandle !== null) {
+          if (useRaf && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(scheduledHandle);
+          } else {
+            clearTimeout(scheduledHandle);
+          }
+          scheduledHandle = null;
+        }
+      };
+      if (this._hydrateBatchCancels) {
+        this._hydrateBatchCancels.set(root, cancel);
+      }
+
+      const runChunk = () => {
+        scheduledHandle = null;
+        if (canceled) return;
+        if (expectedGlobalTier !== null && this.imageTier !== expectedGlobalTier) {
+          if (this._hydrateBatchCancels && this._hydrateBatchCancels.get(root) === cancel) {
+            this._hydrateBatchCancels.delete(root);
+          }
+          return;
+        }
+        const end = Math.min(cursor + CHUNK_SIZE, offscreenItems.length);
+        for (; cursor < end; cursor++) {
+          const img = offscreenItems[cursor].img;
+          if (!img.isConnected) continue;
+          this.hydrateImage(img, tierOrUseThumb);
+        }
+        if (cursor < offscreenItems.length && !canceled) {
+          scheduledHandle = useRaf ? requestAnimationFrame(runChunk) : setTimeout(runChunk, 0);
+        } else if (this._hydrateBatchCancels && this._hydrateBatchCancels.get(root) === cancel) {
+          this._hydrateBatchCancels.delete(root);
+        }
+      };
+
+      scheduledHandle = useRaf ? requestAnimationFrame(runChunk) : setTimeout(runChunk, 0);
     }
 
     dehydrateImages(root) {

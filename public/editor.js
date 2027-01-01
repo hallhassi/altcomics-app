@@ -740,40 +740,41 @@
     clampDropdownAboveBottomDock(classesDrawer, classesBody, false);
   }
 
-  function syncBottomDockHeight() {
+  let lastBottomDockHeight = -1;
+  let lastLayoutVarsKey = '';
+  let lastOuterPadX = '';
+  let lastOuterPadY = '';
+  let pendingViewModeImageSyncRaf = 0;
+
+  function getCachedBottomDockHeight() {
+    if (lastBottomDockHeight >= 0) return lastBottomDockHeight;
+    return (
+      parseFloat(
+        (document.documentElement && document.documentElement.style.getPropertyValue('--bottom-dock-height')) ||
+          '0'
+      ) || 0
+    );
+  }
+
+  function syncBottomDockHeight({ skipLayoutSync = false } = {}) {
     if (typeof getStableViewportHeight === 'function') {
       getStableViewportHeight();
     }
-    if (isSharePreview || !isMobileDockLayout()) {
-      document.documentElement.style.setProperty('--bottom-dock-height', '0px');
-      if (typeof syncBookViewInnerWidth === 'function') {
-        syncBookViewInnerWidth();
-      }
-      if (typeof syncLayoutViewWidth === 'function') {
-        syncLayoutViewWidth();
-      }
-      if (typeof syncOuterPaddingVars === 'function') {
-        syncOuterPaddingVars();
-      }
-      return 0;
+    const h = isSharePreview || !isMobileDockLayout() ? 0 : bottomDock.offsetHeight || 0;
+    if (h !== lastBottomDockHeight) {
+      lastBottomDockHeight = h;
+      document.documentElement.style.setProperty('--bottom-dock-height', `${h}px`);
     }
-    const h = bottomDock.offsetHeight || 0;
-    document.documentElement.style.setProperty('--bottom-dock-height', `${h}px`);
-    if (typeof syncBookViewInnerWidth === 'function') {
-      syncBookViewInnerWidth();
-    }
-    if (typeof syncLayoutViewWidth === 'function') {
+    if (!skipLayoutSync && typeof syncLayoutViewWidth === 'function') {
       syncLayoutViewWidth();
-    }
-    if (typeof syncOuterPaddingVars === 'function') {
-      syncOuterPaddingVars();
     }
     return h;
   }
 
   function clampDropdownAboveBottomDock(anchorEl, bodyEl, alignLeft = false) {
     if (!anchorEl || !bodyEl) return;
-    const dockHeight = syncBottomDockHeight();
+    if (bodyEl === classesBody && !anchorEl.classList.contains('open')) return;
+    const dockHeight = syncBottomDockHeight({ skipLayoutSync: true });
     const anchorRect = anchorEl.getBoundingClientRect();
     const effectiveDock = alignLeft ? 0 : dockHeight;
     const bottomLimit = Math.max(0, window.innerHeight - effectiveDock);
@@ -1551,8 +1552,7 @@
   function syncLayoutViewWidth() {
     if (!booksContainer) return;
     const vpH = getStableViewportHeight();
-    const dockH =
-      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bottom-dock-height')) || 0;
+    const dockH = getCachedBottomDockHeight();
     // Unified book/layout view: groups are up to 80px wide (2 pages * 40px) with outer padding ring outside.
     // Scale page width uniformly across visible books so tallest group fits within viewport height.
     const maxGroupH = Math.max(120, vpH - dockH - 48);
@@ -1563,8 +1563,14 @@
     let unifiedPageW = maxPageW;
     let unifiedRowGap = 2;
     for (const b of books) {
-      b.style.removeProperty('--layout-page-width');
-      b.style.removeProperty('--layout-row-gap');
+      if (b.style.length > 0) {
+        if (b.style.getPropertyValue('--layout-page-width')) {
+          b.style.removeProperty('--layout-page-width');
+        }
+        if (b.style.getPropertyValue('--layout-row-gap')) {
+          b.style.removeProperty('--layout-row-gap');
+        }
+      }
       const rows = Math.max(1, Number(b.dataset.layoutMaxGroupRows || 1));
       const rowGap = rows * 2 + padBorderY > maxGroupH * 0.4 ? 1 : 2;
       if (rowGap < unifiedRowGap) unifiedRowGap = rowGap;
@@ -1578,12 +1584,16 @@
     }
 
     const colW = Math.round(unifiedPageW * 2 * 10) / 10;
-    booksContainer.style.setProperty('--layout-page-width', `${unifiedPageW}px`);
-    booksContainer.style.setProperty('--layout-row-gap', `${unifiedRowGap}px`);
-    booksContainer.style.setProperty('--book-col-width', `${colW}px`);
-    booksContainer.style.setProperty('--book-sig-width-draft', `${colW}px`);
-    booksContainer.style.setProperty('--book-sig-width-published', `${colW}px`);
-    booksContainer.style.setProperty('--book-sig-width-private', `${colW}px`);
+    const nextLayoutKey = `${unifiedPageW}|${unifiedRowGap}|${colW}`;
+    if (nextLayoutKey !== lastLayoutVarsKey) {
+      lastLayoutVarsKey = nextLayoutKey;
+      booksContainer.style.setProperty('--layout-page-width', `${unifiedPageW}px`);
+      booksContainer.style.setProperty('--layout-row-gap', `${unifiedRowGap}px`);
+      booksContainer.style.setProperty('--book-col-width', `${colW}px`);
+      booksContainer.style.setProperty('--book-sig-width-draft', `${colW}px`);
+      booksContainer.style.setProperty('--book-sig-width-published', `${colW}px`);
+      booksContainer.style.setProperty('--book-sig-width-private', `${colW}px`);
+    }
     syncOuterPaddingVars();
   }
 
@@ -1591,22 +1601,20 @@
     if (!document.documentElement) return;
     const vpW = (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 800;
     const vpH = getStableViewportHeight();
-    const dockH =
-      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bottom-dock-height')) || 0;
+    const dockH = getCachedBottomDockHeight();
     const curBook = getCurrentBook();
     const EDGE_GAP = 14;
     const maxFullOutlineW = Math.max(80, vpW - EDGE_GAP * 2);
     const maxThirdOutlineW = Math.max(0, vpW / 3 - EDGE_GAP * 2);
 
-    document.documentElement.style.setProperty('--outer-pad-y', `${OUTER_PAD_Y}px`);
+    const nextPadY = `${OUTER_PAD_Y}px`;
+    if (nextPadY !== lastOuterPadY) {
+      lastOuterPadY = nextPadY;
+      document.documentElement.style.setProperty('--outer-pad-y', nextPadY);
+    }
 
     let padX = OUTER_PAD_Y;
     if (isBookMode()) {
-      for (const b of getBooks()) {
-        for (const sig of getRealSignatures(b)) {
-          sig.style.removeProperty('--sig-outer-pad-x');
-        }
-      }
       const pageW =
         (booksContainer && parseFloat(booksContainer.style.getPropertyValue('--layout-page-width'))) || 40;
       const spreadW = Math.max(8, pageW * 2);
@@ -1615,11 +1623,15 @@
     } else if (isSpreadMode()) {
       let spreadW = 0;
       if (curBook) {
-        const firstSig = getRealSignatures(curBook).find(
-          (s) => !s.classList.contains('pending-new-sig') && s.getBoundingClientRect().width > 0
-        );
-        if (firstSig) {
-          spreadW = firstSig.getBoundingClientRect().width;
+        const sigs = getRealSignatures(curBook);
+        for (let i = 0; i < sigs.length; i++) {
+          const s = sigs[i];
+          if (s.classList.contains('pending-new-sig')) continue;
+          const w = s.getBoundingClientRect().width;
+          if (w > 0) {
+            spreadW = w;
+            break;
+          }
         }
       }
       if (!spreadW) {
@@ -1632,9 +1644,13 @@
       const scale = typeof getCustomZoomScale === 'function' ? getCustomZoomScale() || 1 : 1;
       let pageW = 0;
       if (curBook) {
-        const firstPage = getBookPages(curBook).find((p) => p.getBoundingClientRect().width > 0);
-        if (firstPage) {
-          pageW = firstPage.getBoundingClientRect().width / scale;
+        const pages = getBookPages(curBook);
+        for (let i = 0; i < pages.length; i++) {
+          const w = pages[i].getBoundingClientRect().width;
+          if (w > 0) {
+            pageW = w / scale;
+            break;
+          }
         }
       }
       if (!pageW) {
@@ -1645,7 +1661,11 @@
       const targetOutlineW = Math.max(pageW, Math.min(pageW * 1.5, maxFullOutlineW));
       padX = Math.max(0, Math.round(((targetOutlineW - pageW) / 2) * 10) / 10);
     }
-    document.documentElement.style.setProperty('--outer-pad-x', `${padX}px`);
+    const nextPadX = `${padX}px`;
+    if (nextPadX !== lastOuterPadX) {
+      lastOuterPadX = nextPadX;
+      document.documentElement.style.setProperty('--outer-pad-x', nextPadX);
+    }
   }
 
   function syncBookPageLayout(bookEl = null) {
@@ -1726,7 +1746,6 @@
       }
     }
 
-    syncBookViewInnerWidth();
     syncLayoutViewWidth();
   }
 
@@ -3770,10 +3789,20 @@
     if (isSharePreview) return;
     const allBooks = getBooks();
     let visibleCount = 0;
+    const revealedBooks = [];
     for (const b of allBooks) {
+      const wasHidden = b.classList.contains('shelf-hidden');
       const visible = isBookVisibleInCurrentView(b);
       b.classList.toggle('shelf-hidden', !visible);
-      if (visible) visibleCount += 1;
+      if (visible) {
+        visibleCount += 1;
+        if (wasHidden) revealedBooks.push(b);
+      }
+    }
+    if (revealedBooks.length > 0 && isBookMode()) {
+      for (const b of revealedBooks) {
+        storage.hydrateImages(b);
+      }
     }
     const shelf = getCurrentShelfMode();
     const inReaderShelf = isReaderShelfMode(shelf);
@@ -4326,7 +4355,7 @@
     }
   }
 
-  function syncViewModeButtons({ skipUrlSync = false } = {}) {
+  function syncViewModeButtons({ skipUrlSync = false, skipLayoutSync = false } = {}) {
     const isTrash = document.body.classList.contains('trash-open');
     const isStorage = document.body.classList.contains('storage-open');
     const isSystem = document.body.classList.contains('system-open');
@@ -4334,7 +4363,7 @@
     trashBtn.setAttribute('aria-pressed', isTrash ? 'true' : 'false');
     systemBtn.setAttribute('aria-pressed', isSystem ? 'true' : 'false');
     syncBreadcrumbUI();
-    syncBottomDockHeight();
+    syncBottomDockHeight({ skipLayoutSync });
     if (localBootDone && !skipUrlSync) {
       syncCurrentViewUrl();
     }
@@ -5381,20 +5410,18 @@
       'native-zoomed'
     );
     clearShiftToggle();
+    if (pendingViewModeImageSyncRaf) {
+      cancelAnimationFrame(pendingViewModeImageSyncRaf);
+      pendingViewModeImageSyncRaf = 0;
+    }
     viewMode = nextMode;
     document.body.classList.add(`mode-${viewMode}`);
     document.body.classList.toggle('native-zoomed', false);
-    syncViewModeButtons({ skipUrlSync: Boolean(opts.skipUrlUpdate) });
-    syncOuterPaddingVars();
-    syncZoomLowResMode();
+    syncViewModeButtons({ skipUrlSync: true, skipLayoutSync: true });
     if (!opts.skipUrlUpdate) {
       syncCurrentViewUrl();
     }
     scheduleSaveLocationMemory();
-    requestAnimationFrame(() => {
-      syncOuterPaddingVars();
-      syncZoomLowResMode();
-    });
 
     const applyPostModeSelection = () => {
       if (preservedClassSelection.length > 0) {
@@ -5463,6 +5490,7 @@
       ensureCurrentElement();
       syncBlankPageUI();
       syncSelectionActionsUI();
+      syncOuterPaddingVars();
 
       const scrollToPageGroup = (pageEl) => {
         if (!pageEl || !curBook || !curBook.contains(pageEl)) return false;
@@ -5473,13 +5501,12 @@
         return true;
       };
 
+      let scrolled = false;
       if (opts.targetPage && scrollToPageGroup(opts.targetPage)) {
-        return;
-      }
-      if (opts.targetSig && resolvedPage && scrollToPageGroup(resolvedPage)) {
-        return;
-      }
-      if (
+        scrolled = true;
+      } else if (opts.targetSig && resolvedPage && scrollToPageGroup(resolvedPage)) {
+        scrolled = true;
+      } else if (
         opts.useMemory &&
         mem &&
         mem.bookEl === curBook &&
@@ -5490,17 +5517,21 @@
       ) {
         if (scrollPageToViewportTop(mem.pageEl, mem.viewportTop)) {
           if (nextMode === 'page') recordPageModeScrollAnchor(mem.pageEl);
-          return;
+          scrolled = true;
         }
       }
-      if (resolvedPage) scrollToPageGroup(resolvedPage);
-      else {
-        window.scrollTo({ top: 0, behavior: 'instant' });
+      if (!scrolled) {
+        if (resolvedPage) scrollToPageGroup(resolvedPage);
+        else {
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        }
       }
+      syncZoomLowResMode();
       return;
     }
 
     if (nextMode === 'book') {
+      syncBlankPageUI();
       syncLayoutViewWidth();
       let targetBook =
         opts.targetBook && booksContainer.contains(opts.targetBook) && isBookVisibleInCurrentView(opts.targetBook)
@@ -5587,10 +5618,12 @@
       }
       if (typeof syncAllBookMetaUI === 'function') {
         syncAllBookMetaUI();
-        requestAnimationFrame(() => syncAllBookMetaUI());
       }
-      syncBlankPageUI();
       ensureCurrentElement();
+      pendingViewModeImageSyncRaf = requestAnimationFrame(() => {
+        pendingViewModeImageSyncRaf = 0;
+        syncZoomLowResMode();
+      });
     }
   }
 

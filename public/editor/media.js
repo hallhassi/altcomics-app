@@ -344,8 +344,8 @@
 
       let scopes = [];
       if (viewMode === 'book') {
-        scopes = Array.from(booksContainer.querySelectorAll(':scope > .book')).filter(
-          (b) => b.offsetParent !== null
+        scopes = Array.from(
+          booksContainer.querySelectorAll(':scope > .book:not(.shelf-hidden):not(.pending-new-book)')
         );
       } else {
         const curBook =
@@ -395,6 +395,11 @@
       if (customScale > 1.005) {
         return 'full';
       }
+      // Book mode caps page widths at 40px (<= tinyWidthThreshold 56px), so it always
+      // resolves to 'micro' without forcing layout reads across every book in the workspace.
+      if (viewMode === 'book') {
+        return 'micro';
+      }
       const zoomScale = getViewportZoomScale();
       if ((viewMode === 'page' || viewMode === 'spread') && zoomScale > ZOOM_HIGH_RES_THRESHOLD) {
         return 'full';
@@ -402,7 +407,7 @@
 
       const demand = measureVisibleImageDemand();
       if (demand.visibleCount === 0) {
-        return viewMode === 'book' ? 'micro' : 'thumb';
+        return 'thumb';
       }
 
       if (
@@ -433,43 +438,69 @@
       return 'thumb';
     }
 
+    function getActiveImageScopes() {
+      if (getViewMode() === 'book') {
+        return Array.from(
+          booksContainer.querySelectorAll(':scope > .book:not(.shelf-hidden):not(.pending-new-book)')
+        );
+      }
+      const curBook = booksContainer.querySelector(':scope > .book.currentbook');
+      return curBook ? [curBook] : [];
+    }
+
     function hydrateMissingFullResVisibleImages() {
-      const scope =
-        getViewMode() === 'book'
-          ? booksContainer
-          : booksContainer.querySelector(':scope > .book.currentbook') || booksContainer;
-      if (!scope) return;
+      const scopes = getActiveImageScopes();
+      if (scopes.length === 0) return;
       const vw = window.innerWidth || 1024;
       const vh = window.innerHeight || 768;
       const marginX = vw * 0.6;
       const marginY = vh * 0.8;
-      scope.querySelectorAll('img').forEach((img) => {
-        if (img.dataset.imgTier === 'full' && img.getAttribute('src')) return;
-        const r = img.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) return;
-        if (r.right < -marginX || r.left > vw + marginX || r.bottom < -marginY || r.top > vh + marginY) {
-          return;
-        }
-        storage.hydrateImage(img, 'full');
-      });
+      for (const scope of scopes) {
+        scope.querySelectorAll('img').forEach((img) => {
+          if (img.dataset.imgTier === 'full' && img.getAttribute('src')) return;
+          const r = img.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return;
+          if (r.right < -marginX || r.left > vw + marginX || r.bottom < -marginY || r.top > vh + marginY) {
+            return;
+          }
+          storage.hydrateImage(img, 'full');
+        });
+      }
     }
 
     function syncExternalGalleryImagesInView() {
-      const scope =
-        getViewMode() === 'book'
-          ? booksContainer
-          : booksContainer.querySelector(':scope > .book.currentbook') || booksContainer;
-      if (!scope) return;
-      scope.querySelectorAll('img[data-ext-full], img[data-ext-thumb]').forEach((img) => {
-        if (img.dataset.imgId || img.dataset.r2Url) return;
-        storage.hydrateImage(img, false);
-      });
+      const scopes = getActiveImageScopes();
+      for (const scope of scopes) {
+        scope.querySelectorAll('img[data-ext-full], img[data-ext-thumb]').forEach((img) => {
+          if (img.dataset.imgId || img.dataset.r2Url) return;
+          storage.hydrateImage(img, false);
+        });
+      }
+    }
+
+    function hasUnhydratedImagesInActiveScope(expectedTier) {
+      const scopes = getActiveImageScopes();
+      for (let s = 0; s < scopes.length; s++) {
+        const imgs = scopes[s].querySelectorAll('img');
+        for (let i = 0; i < imgs.length; i++) {
+          const img = imgs[i];
+          if (!img.dataset.imgId && !img.dataset.r2Url) continue;
+          if (!img.getAttribute('src') || img.dataset.imgTier !== expectedTier) {
+            return true;
+          }
+        }
+      }
+      return false;
     }
 
     function setImageQualityTier(tier) {
       const next = isSharePreview ? 'full' : tier;
       if (storage.imageTier === next) {
-        if (next === 'full') hydrateMissingFullResVisibleImages();
+        if (next === 'full') {
+          hydrateMissingFullResVisibleImages();
+        } else if (hasUnhydratedImagesInActiveScope(next)) {
+          storage.hydrateImages(booksContainer);
+        }
         syncExternalGalleryImagesInView();
         return;
       }
