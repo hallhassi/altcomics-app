@@ -13267,7 +13267,7 @@
       try {
         const data = cloud ? await cloud.loadShare(shareParam) : null;
         if (!data || !data.bookHtml) {
-          msg.textContent = 'Shared book not found.';
+          window.location.replace('./');
           return;
         }
         if (data.title) {
@@ -13282,7 +13282,7 @@
         temp.appendChild(parseHtmlForLiveDom(data.bookHtml));
         const bookEl = temp.querySelector('.book') || temp.firstElementChild;
         if (!bookEl) {
-          msg.textContent = 'Shared book not found.';
+          window.location.replace('./');
           return;
         }
 

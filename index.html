@@ -3205,14 +3205,14 @@
             booksEl.replaceChildren();
             document.body.classList.add('share-preview');
             if (!shareId) {
-              showNotice(['Shared book not found.']);
+              window.location.replace('./');
               return;
             }
             try {
               const cloud = window.BookApp && window.BookApp.cloud;
               const data = cloud && typeof cloud.loadShare === 'function' ? await cloud.loadShare(shareId) : null;
               if (!data || typeof data.bookHtml !== 'string' || !data.bookHtml.trim()) {
-                showNotice(['Shared book not found.']);
+                window.location.replace('./');
                 return;
               }
               renderBookPayload(data);
